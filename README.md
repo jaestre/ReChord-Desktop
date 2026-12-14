@@ -36,7 +36,6 @@ two UI shells (Classic desktop and Mobile) you can switch between in Settings.
 - Gapless track advancing, volume normalisation helpers and a live audio pipeline view with a fidelity score.
 
 **Music sources**
-- TIDAL add-on support with strict lossless verification (16-bit FLAC minimum - AAC is never relabelled as FLAC), add-on priority ordering and ON/OFF switches.
 - YouTube Music search, streaming and music-video playback through yt-dlp.
 - Local files: FLAC, M4A, MP3, OGG, WAV, DSF and more; video (MP4, MKV, AVI, WebM...).
 
