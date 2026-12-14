@@ -1,0 +1,246 @@
+use egui::{Color32, CornerRadius, Stroke, Style, Visuals};
+
+#[derive(Debug, Clone, Copy)]
+pub struct AdaptivePalette {
+    pub accent: Color32,
+    pub accent_soft: Color32,
+    pub button_fill: Color32,
+    pub bg_top: Color32,
+    pub bg_bottom: Color32,
+    pub card_fill: Color32,
+    pub card_stroke: Color32,
+    pub vinyl_primary: [f32; 3],
+    pub vinyl_secondary: [f32; 3],
+    pub vinyl_highlight: [f32; 3],
+}
+
+impl AdaptivePalette {
+    /// v1.04 "Disable blend effects": a neutral monochrome palette - player
+    /// icons, text and dark menus stay plain white/grey instead of being
+    /// tinted by the artwork colours.
+    pub fn monochrome() -> Self {
+        Self {
+            accent: Color32::WHITE,
+            accent_soft: Color32::from_gray(205),
+            button_fill: Color32::from_rgba_unmultiplied(58, 58, 62, 178),
+            bg_top: Color32::from_rgb(24, 24, 26),
+            bg_bottom: Color32::from_rgb(12, 12, 13),
+            card_fill: Color32::from_rgba_unmultiplied(34, 34, 36, 232),
+            card_stroke: Color32::from_rgba_unmultiplied(255, 255, 255, 26),
+            vinyl_primary: [0.55, 0.55, 0.57],
+            vinyl_secondary: [0.30, 0.30, 0.32],
+            vinyl_highlight: [0.92, 0.92, 0.94],
+        }
+    }
+}
+
+impl AdaptivePalette {
+    /// Cyan-tinted dark palette matching ReChord Android screenshots (Sources 4 & 5).
+    pub fn cyan_ocean() -> Self {
+        Self {
+            accent: Color32::from_rgb(78, 198, 240),
+            accent_soft: Color32::from_rgb(92, 166, 194),
+            button_fill: Color32::from_rgba_unmultiplied(44, 78, 94, 175),
+            bg_top: Color32::from_rgb(20, 32, 38),
+            bg_bottom: Color32::from_rgb(13, 19, 23),
+            card_fill: Color32::from_rgba_unmultiplied(36, 40, 44, 228),
+            card_stroke: Color32::from_rgba_unmultiplied(255, 255, 255, 24),
+            vinyl_primary: [0.16, 0.45, 0.58],
+            vinyl_secondary: [0.76, 0.20, 0.25],
+            vinyl_highlight: [0.85, 0.91, 0.94],
+        }
+    }
+
+    /// Deep violet DAP palette matching Source 8.
+    pub fn royal_violet() -> Self {
+        Self {
+            accent: Color32::from_rgb(194, 186, 245),
+            accent_soft: Color32::from_rgb(154, 146, 204),
+            button_fill: Color32::from_rgba_unmultiplied(92, 82, 146, 175),
+            bg_top: Color32::from_rgb(56, 42, 118),
+            bg_bottom: Color32::from_rgb(14, 13, 24),
+            card_fill: Color32::from_rgba_unmultiplied(34, 32, 48, 228),
+            card_stroke: Color32::from_rgba_unmultiplied(255, 255, 255, 24),
+            vinyl_primary: [0.35, 0.24, 0.72],
+            vinyl_secondary: [0.78, 0.40, 0.76],
+            vinyl_highlight: [0.92, 0.90, 0.98],
+        }
+    }
+
+    /// Warm charcoal / rose Poster palette matching Source 9.
+    pub fn bitxact_studio() -> Self {
+        Self {
+            accent: Color32::from_rgb(104, 152, 245),
+            accent_soft: Color32::from_rgb(164, 172, 188),
+            button_fill: Color32::from_rgba_unmultiplied(54, 56, 62, 190),
+            bg_top: Color32::from_rgb(38, 36, 36),
+            bg_bottom: Color32::from_rgb(16, 16, 18),
+            card_fill: Color32::from_rgba_unmultiplied(34, 34, 38, 232),
+            card_stroke: Color32::from_rgba_unmultiplied(255, 255, 255, 22),
+            vinyl_primary: [0.88, 0.62, 0.64],
+            vinyl_secondary: [0.22, 0.26, 0.34],
+            vinyl_highlight: [0.95, 0.93, 0.92],
+        }
+    }
+
+    /// Extracts an adaptive palette from an RGB8 album-art buffer (downsampled average + dominant chroma).
+    pub fn from_rgb_pixels(rgb: &[u8]) -> Self {
+        if rgb.len() < 3 {
+            return Self::cyan_ocean();
+        }
+        let mut r_sum = 0.0_f64;
+        let mut g_sum = 0.0_f64;
+        let mut b_sum = 0.0_f64;
+        let mut count = 0.0_f64;
+
+        let mut best_sat = -1.0_f32;
+        let mut dom = [0.32_f32, 0.72, 0.92];
+
+        for chunk in rgb.chunks_exact(3).step_by(7) {
+            let r = chunk[0] as f32 / 255.0;
+            let g = chunk[1] as f32 / 255.0;
+            let b = chunk[2] as f32 / 255.0;
+            r_sum += r as f64;
+            g_sum += g as f64;
+            b_sum += b as f64;
+            count += 1.0;
+
+            let max_c = r.max(g).max(b);
+            let min_c = r.min(g).min(b);
+            let sat = if max_c > 0.01 { (max_c - min_c) / max_c } else { 0.0 };
+            let lum = 0.299 * r + 0.587 * g + 0.114 * b;
+            let score = sat * (1.0 - (lum - 0.55).abs());
+            if score > best_sat {
+                best_sat = score;
+                dom = [r, g, b];
+            }
+        }
+
+        let avg = [
+            (r_sum / count.max(1.0)) as f32,
+            (g_sum / count.max(1.0)) as f32,
+            (b_sum / count.max(1.0)) as f32,
+        ];
+
+        let lift = |v: f32, min_v: f32| ((v * 0.85 + 0.15).max(min_v).min(1.0) * 255.0) as u8;
+        let dark = |v: f32, scale: f32| ((v * scale).clamp(0.04, 0.24) * 255.0) as u8;
+
+        Self {
+            accent: Color32::from_rgb(lift(dom[0], 0.35), lift(dom[1], 0.35), lift(dom[2], 0.35)),
+            accent_soft: Color32::from_rgb(lift(dom[0] * 0.8, 0.30), lift(dom[1] * 0.8, 0.30), lift(dom[2] * 0.8, 0.30)),
+            button_fill: Color32::from_rgba_unmultiplied(
+                dark(dom[0], 1.1).saturating_add(24),
+                dark(dom[1], 1.1).saturating_add(24),
+                dark(dom[2], 1.1).saturating_add(24),
+                178,
+            ),
+            bg_top: Color32::from_rgb(dark(avg[0], 0.35), dark(avg[1], 0.35), dark(avg[2], 0.35)),
+            bg_bottom: Color32::from_rgb(13, 15, 19),
+            card_fill: Color32::from_rgba_unmultiplied(32, 34, 38, 232),
+            card_stroke: Color32::from_rgba_unmultiplied(255, 255, 255, 22),
+            vinyl_primary: dom,
+            vinyl_secondary: [avg[0] * 0.55, avg[1] * 0.55, avg[2] * 0.55],
+            vinyl_highlight: [
+                (dom[0] * 0.6 + 0.4).min(1.0),
+                (dom[1] * 0.6 + 0.4).min(1.0),
+                (dom[2] * 0.6 + 0.4).min(1.0),
+            ],
+        }
+    }
+}
+
+
+pub fn install_multiscript_fonts(ctx: &egui::Context) {
+    const CANDIDATES: &[(&str, &str, u32)] = &[
+        ("ReChord Noto Sans", "NotoSans-Regular.ttf", 0), ("ReChord Noto Hebrew", "NotoSansHebrew-Regular.ttf", 0),
+        ("ReChord Noto Arabic", "NotoSansArabic-Regular.ttf", 0), ("ReChord Noto Armenian", "NotoSansArmenian-Regular.ttf", 0),
+        ("ReChord Noto Georgian", "NotoSansGeorgian-Regular.ttf", 0), ("ReChord Tahoma", "tahoma.ttf", 0),
+        ("ReChord Leelawadee", "LeelawUI.ttf", 0), ("ReChord Noto Lao", "NotoSansLao-Regular.ttf", 0),
+        ("ReChord Myanmar Text", "mmrtext.ttf", 0), ("ReChord Nirmala UI", "Nirmala.ttf", 0),
+        ("ReChord Malgun Gothic", "malgun.ttf", 0), ("ReChord Microsoft YaHei", "msyh.ttc", 0),
+        ("ReChord BIZ UDGothic", "BIZ-UDGothicR.ttc", 0), ("ReChord Ebrima", "ebrima.ttf", 0),
+        ("ReChord Nyala", "nyala.ttf", 0), ("ReChord Khmer UI", "KhmerUI.ttf", 0), ("ReChord Segoe UI Symbol", "seguisym.ttf", 0),
+    ];
+    let font_dir = std::env::var("WINDIR").map(std::path::PathBuf::from).unwrap_or_else(|_| std::path::PathBuf::from(r"C:\Windows")).join("Fonts");
+    let mut fonts = egui::FontDefinitions::default();
+    let mut any = false;
+    for (name, file, index) in CANDIDATES {
+        let Ok(bytes) = std::fs::read(font_dir.join(file)) else { continue };
+        let mut data = egui::FontData::from_owned(bytes); data.index = *index;
+        fonts.font_data.insert((*name).to_owned(), std::sync::Arc::new(data));
+        for family in [egui::FontFamily::Proportional, egui::FontFamily::Monospace] { fonts.families.entry(family).or_default().push((*name).to_owned()); }
+        any = true;
+    }
+    if any { ctx.set_fonts(fonts); }
+}
+
+/// Applies ReChord's clean dark glassmorphic visual defaults to `egui::Context`.
+pub fn apply_rechord_theme(ctx: &egui::Context) {
+    let mut style = Style::default();
+    let mut visuals = Visuals::dark();
+
+    visuals.panel_fill = Color32::from_rgb(14, 16, 20);
+    visuals.window_fill = Color32::from_rgb(24, 26, 30);
+    visuals.window_corner_radius = CornerRadius::same(20);
+    visuals.window_stroke = Stroke::new(1.0, Color32::from_white_alpha(24));
+    visuals.widgets.noninteractive.bg_fill = Color32::from_rgb(28, 30, 35);
+    visuals.widgets.inactive.bg_fill = Color32::from_rgb(38, 41, 48);
+    visuals.widgets.inactive.corner_radius = CornerRadius::same(12);
+    visuals.widgets.hovered.bg_fill = Color32::from_rgb(52, 56, 66);
+    visuals.widgets.hovered.corner_radius = CornerRadius::same(12);
+    visuals.widgets.active.bg_fill = Color32::from_rgb(66, 72, 84);
+    visuals.widgets.active.corner_radius = CornerRadius::same(12);
+    visuals.selection.bg_fill = Color32::from_rgba_unmultiplied(78, 198, 240, 68);
+    visuals.selection.stroke = Stroke::new(1.0, Color32::from_rgb(78, 198, 240));
+
+    style.visuals = visuals;
+    style.spacing.item_spacing = egui::vec2(8.0, 8.0);
+    style.spacing.button_padding = egui::vec2(12.0, 7.0);
+    ctx.set_style(style);
+}
+
+/// Paints a smooth vertical dark gradient backdrop matching the Android Now Playing canvas.
+pub fn paint_vertical_backdrop(painter: &egui::Painter, rect: egui::Rect, top: Color32, bottom: Color32) {
+    let mut mesh = egui::Mesh::default();
+    let tl = mesh.vertices.len() as u32;
+    mesh.colored_vertex(rect.left_top(), top);
+    mesh.colored_vertex(rect.right_top(), top);
+    mesh.colored_vertex(rect.right_bottom(), bottom);
+    mesh.colored_vertex(rect.left_bottom(), bottom);
+    mesh.add_triangle(tl, tl + 1, tl + 2);
+    mesh.add_triangle(tl, tl + 2, tl + 3);
+    painter.add(egui::Shape::mesh(mesh));
+}
+
+/// Linear blend between two colours (t = 0 -> a, t = 1 -> b), matching the
+/// artwork-derived shading language of the mobile app.
+pub fn mix_color(a: Color32, b: Color32, t: f32) -> Color32 {
+    let t = t.clamp(0.0, 1.0);
+    let l = |x: u8, y: u8| (x as f32 + (y as f32 - x as f32) * t).round() as u8;
+    Color32::from_rgba_unmultiplied(l(a.r(), b.r()), l(a.g(), b.g()), l(a.b(), b.b()), l(a.a(), b.a()))
+}
+
+/// The new "R" mark used by the Classic rail (the old vinyl logo is retired).
+pub fn paint_r_logo(painter: &egui::Painter, center: egui::Pos2, radius: f32, palette: &AdaptivePalette) {
+    painter.circle_filled(center, radius, Color32::from_rgb(24, 22, 30));
+    painter.circle_stroke(center, radius, Stroke::new(1.5, palette.accent.gamma_multiply(0.85)));
+    painter.circle_stroke(center, radius * 0.80, Stroke::new(1.0, Color32::from_white_alpha(24)));
+    painter.text(center, egui::Align2::CENTER_CENTER, "R", egui::FontId::proportional(radius * 1.15), Color32::WHITE);
+}
+
+/// The ReChord mark (vinyl disc + equalizer bars), drawn at any size.
+pub fn paint_rechord_logo(painter: &egui::Painter, center: egui::Pos2, radius: f32) {
+    painter.circle_filled(center, radius, Color32::from_rgb(22, 22, 28));
+    painter.circle_stroke(center, radius, Stroke::new(1.5, Color32::from_rgb(90, 90, 105)));
+    painter.circle_stroke(center, radius * 0.62, Stroke::new(1.0, Color32::from_white_alpha(40)));
+    let cols = [Color32::from_rgb(168, 85, 247), Color32::from_rgb(236, 72, 153), Color32::from_rgb(239, 68, 68)];
+    let hs = [0.58_f32, 0.88, 0.70];
+    for (i, (col, h)) in cols.iter().zip(hs.iter()).enumerate() {
+        let x = center.x + (i as f32 - 1.0) * radius * 0.42;
+        painter.rect_filled(
+            egui::Rect::from_center_size(egui::Pos2::new(x, center.y), egui::Vec2::new(radius * 0.20, radius * *h)),
+            egui::CornerRadius::same(1),
+            *col,
+        );
+    }
+}
