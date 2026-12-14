@@ -1,543 +1,5034 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-mod appicon;
-mod artist_signature;
-mod autostart;
-mod canvas;
-mod fullscreen;
-mod hls;
-mod proxy;
-mod renderer;
-mod recognize;
-mod airplay;
-mod art;
-mod audio;
-mod backend;
-mod bidi;
-mod cache;
-mod connect;
-mod deeplink;
-mod destination;
-mod discord;
-mod discord_artwork;
-mod discord_link;
-mod dash;
-mod downloads;
-mod hires;
-mod images;
-mod jam;
-mod innertube;
-mod jsc;
-mod lastfm;
-mod link;
-mod listening;
-mod local;
-mod logging;
-mod login;
-mod lyrics;
-mod media;
-mod model;
-mod motion;
-mod node;
-mod notify;
-mod opus;
-mod preset;
-mod providers;
-mod recommend;
-mod shader;
-mod sources;
-mod sponsorblock;
-mod stream;
-mod theme;
-mod transfer;
-mod translate;
-mod transition;
-mod tray;
-mod turnstile;
-mod ui;
-mod update;
-mod vault;
-mod video;
-mod webmusic;
-mod ytdlp;
-mod ytm;
-mod ytmapi;
+use std::path::PathBuf;
+use std::sync::{Arc, RwLock};
+use std::thread;
+use std::time::{Duration, Instant};
 
-use std::sync::{Arc, OnceLock};
+use crossbeam_channel::{unbounded, Receiver, Sender};
+use eframe::egui;
+use eframe::glow;
 
-use crossbeam_channel::unbounded;
+use rechord_pc::addons::AddonRegistry;
+use rechord_pc::audio::dac_detector::{
+ enumerate_output_devices, AudioOutputDevice, ExclusiveTimingPreference,
+};
+use rechord_pc::audio::peq::SharedPeqConfig;
+use rechord_pc::audio::player_controller::{PlaybackEvent, PlayerController, RepeatMode};
+use rechord_pc::audio::telemetry::{OutputBackend, PeqDspMode};
+use rechord_pc::integrations::discord_rpc::DiscordRpcManager;
+use rechord_pc::integrations::listen_together::{ListenRole, ListenTogetherManager};
+use rechord_pc::integrations::spotify::import_spotify_playlist;
+use rechord_pc::integrations::tidal::{
+ tidal_base_url, tidal_download_to, tidal_download_to_policy, tidal_search, tidal_search_interactive, TidalSearchItem,
+};
+use rechord_pc::integrations::youtube_music::{
+ cache_track_audio_locally, download_video_mp4, fetch_recommendation_items, fetch_video_recommendation_items, prebuffer_video_stream, resolve_video_stream_url, search_youtube_music_artist_photo, search_youtube_music_songs, search_youtube_music_videos,
+ YtmSearchItem,
+};
+use rechord_pc::library::{artist_key, extract_cover_art_bytes, primary_artist_name, upgrade_artwork_url, MediaKind, MediaLibrary, TrackEntry};
+use rechord_pc::lyrics::{resolve_lyrics, LyricsTimingCache, SyncedLyrics};
+use rechord_pc::storage::persistence::{load_config, save_config, AppConfig, data_root_dir};
+use rechord_pc::storage::secure_vault::{load_vault, save_vault, SecureSecrets};
+use rechord_pc::ui::addons_view::{show_addons_view, AddonsUiState};
+use rechord_pc::ui::audio_output_sheet::show_audio_output_sheet;
+use rechord_pc::ui::audio_pipeline_modal::show_audio_pipeline_modal;
+use rechord_pc::ui::badges::HiResBadges;
+use rechord_pc::ui::bottom_bar::show_persistent_bottom_bar;
+use rechord_pc::ui::explore_view::{show_explore_view, ExploreUiState};
+use rechord_pc::ui::icons::{draw_icon, IconKind};
+use rechord_pc::ui::library_view::{show_library_view, LibrarySection, LibraryUiState};
+use rechord_pc::ui::listen_together_modal::{
+ show_listen_together_modal, ListenTogetherUiState,
+};
+use rechord_pc::ui::overflow_menu::show_overflow_menu;
+use rechord_pc::ui::peq_panel::{show_peq_full_view, PeqUiState};
+use rechord_pc::ui::poster_layout::show_poster_now_playing;
+use rechord_pc::ui::right_drawer::{show_lyrics_panel, show_queue_panel, RightDrawerActions};
+use rechord_pc::ui::search_view::{show_search_view, SearchUiState};
+use rechord_pc::ui::settings_view::{show_settings_view, SettingsUiState};
+use rechord_pc::ui::setup_view::{show_setup_page, SetupUiState};
+use rechord_pc::ui::theme::{apply_rechord_theme, install_multiscript_fonts, mix_color, paint_vertical_backdrop, AdaptivePalette};
+use rechord_pc::ui::video_player_view::show_video_player_stage;
+use rechord_pc::ui::vinyl_appearance_view::show_vinyl_appearance_modal;
+use rechord_pc::ui::vinyl_now_playing::{show_vinyl_now_playing, TrackDisplayMeta};
+use rechord_pc::ui::vinyl_renderer::{
+ upload_rgba_to_gl_texture, VinylColorMode, VinylEngine, VinylFinish,
+};
+use rechord_pc::ui::{AppTab, NavHeader, PlayerLayout};
+use rechord_pc::video::VideoPlaybackEngine;
 
-/// Window size on first launch, and the smallest it may be (points).
-pub const DEFAULT_SIZE: [f32; 2] = [1200.0, 780.0];
-pub const MIN_SIZE: [f32; 2] = [760.0, 480.0];
+fn load_window_icon() -> std::sync::Arc<egui::IconData> {
+ match image::load_from_memory(include_bytes!("../assets/rechord_icon.png")) {
+ Ok(img) => {
+ let img = img.to_rgba8();
+ let (w, h) = (img.width(), img.height());
+ std::sync::Arc::new(egui::IconData {
+ rgba: img.into_raw(),
+ width: w,
+ height: h,
+ })
+ }
+ Err(_) => std::sync::Arc::new(egui::IconData {
+ rgba: vec![0, 0, 0, 255],
+ width: 1,
+ height: 1,
+ }),
+ }
+}
 
-static RESTART: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+#[cfg(feature = "tts")]
+const BUILD_TITLE: &str = "ReChord PC v1.08b - Bit-Perfect Audiophile Player";
+#[cfg(not(feature = "tts"))]
+const BUILD_TITLE: &str = "ReChord PC v1.08 - Bit-Perfect Audiophile Player";
 
-fn main() -> eframe::Result {
-    #[cfg(windows)]
-    update::wait_for_restart_parent();
-    #[cfg(windows)]
-    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--reset-install-profile")) {
-        std::process::exit(match vault::reset_install_profile() {
-            Ok(()) => 0,
-            Err(_) => 1,
+fn main() -> eframe::Result<()> {
+ let options = eframe::NativeOptions {
+ viewport: egui::ViewportBuilder::default()
+ .with_title(BUILD_TITLE)
+ .with_icon(load_window_icon())
+ .with_inner_size([1440.0 + 10.0 * 3.78, 900.0])
+ .with_min_inner_size([1024.0, 720.0]),
+ renderer: eframe::Renderer::Glow,
+ ..Default::default()
+ };
+
+ eframe::run_native(
+ "ReChord PC",
+ options,
+ Box::new(|cc| {
+ apply_rechord_theme(&cc.egui_ctx);
+ install_multiscript_fonts(&cc.egui_ctx);
+ let gl = cc
+ .gl
+ .as_ref()
+ .expect("ReChord PC requires the eframe `glow` OpenGL renderer");
+ let badges = HiResBadges::load(&cc.egui_ctx);
+ Ok(Box::new(ReChordApp::new(gl, badges)))
+ }),
+ )
+}
+
+#[derive(Debug, Clone)]
+struct AlbumPageState {
+ title: String,
+ artist: String,
+ subtitle: String,
+ cover_url: Option<String>,
+ tracks: Vec<YtmSearchItem>,
+ loading: bool,
+ error: String,
+ note: String,
+ query: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SearchTarget {
+ Album,
+ SearchTab,
+ ExploreTab,
+}
+
+enum BgTaskResult {
+ LyricsLoaded {
+ track_id: String,
+ lyrics: SyncedLyrics,
+ },
+ CoverArtLoaded {
+ track_id: String,
+ width: u32,
+ height: u32,
+ rgba: Vec<u8>,
+ rgb: Vec<u8>,
+ },
+ YtmSearchDone {
+ target: SearchTarget,
+ label: String,
+ res: Result<Vec<YtmSearchItem>, String>,
+ },
+ YtmTrackCached {
+ item: YtmSearchItem,
+ source_label: String,
+ result: Result<PathBuf, String>,
+ },
+ SpotifyImported(Result<(String, Vec<(String, String, String)>), String>),
+ ExploreFeaturedLoaded(Result<Vec<YtmSearchItem>, String>),
+ CoverDownloaded {
+ key: String,
+ result: Result<(u32, u32, Vec<u8>), String>,
+ },
+ TidalSearchDone(Result<Vec<TidalSearchItem>, String>),
+ TidalFileReady {
+ item: TidalSearchItem,
+ download_only: bool,
+ queue_next: bool,
+ result: Result<PathBuf, String>,
+ codec: String,
+ sample_rate: u32,
+ bit_depth: Option<u8>,
+ bitrate_kbps: u32,
+ },
+ CookieExtractDone(Result<String, String>),
+ TrackCachedNoPlay {
+ item: YtmSearchItem,
+ source_label: String,
+ result: Result<PathBuf, String>,
+ },
+ AlbumPlayAllCached {
+ shuffle: bool,
+ result: Result<Vec<TrackEntry>, String>,
+ },
+ GuestResolved(Option<YtmSearchItem>),
+ HostTrackResolved {
+ track_id: String,
+ video_id: Option<String>,
+ },
+ /// First cached recommendation after a search track ended (plays now
+ /// if the ended seed is still the current track).
+ RecommendationsLoaded {
+ seed_id: String,
+ entries: Vec<TrackEntry>,
+ },
+ /// Further cached recommendations, appended to the queue as they land.
+ RecommendationsAppended {
+ seed_id: String,
+ entries: Vec<TrackEntry>,
+ },
+ /// Recommendation fetch/cache failed — surface it instead of silently
+ /// doing nothing (the previous no-event-on-failure made this feature
+ /// look like it never triggered).
+ RecommendationsFailed {
+ seed_id: String,
+ msg: String,
+ },
+ QueuedTrackResolved {
+ queue_index: usize,
+ requested_id: String,
+ result: Result<TrackEntry, String>,
+ },
+ StreamDownloadDone {
+ result: Result<TrackEntry, String>,
+ },
+ LibraryScanDone {
+ tracks: Vec<TrackEntry>,
+ added: usize,
+ label: String,
+ },
+ YtmVideoPlayReady {
+ item: YtmSearchItem,
+ result: Result<PathBuf, String>,
+ },
+ VideoQueueLoaded {
+ seed_video_id: String,
+ items: Vec<YtmSearchItem>,
+ },
+ YtmVideoStreamReady {
+ item: YtmSearchItem,
+ video_url: String,
+ audio_path: PathBuf,
+ },
+ StreamedTrackReady(Result<TrackEntry, String>),
+ RelayHealthChecked(String),
+ VideoAudioReady {
+ track: TrackEntry,
+ video_path: PathBuf,
+ result: Result<PathBuf, String>,
+ },
+}
+
+struct ReChordApp {
+ config: AppConfig,
+ vault: SecureSecrets,
+ badges: HiResBadges,
+
+ active_tab: AppTab,
+ nav_back: Vec<AppTab>,
+ nav_forward: Vec<AppTab>,
+ layout: PlayerLayout,
+
+ show_lyrics_drawer: bool,
+ show_queue_drawer: bool,
+ narrow_drawer_prefer_queue: bool,
+ prev_dual_drawers: bool,
+ applied_min_inner_w: f32,
+
+ library: MediaLibrary,
+ library_ui: LibraryUiState,
+ search_ui: SearchUiState,
+ explore_ui: ExploreUiState,
+ addons: AddonRegistry,
+ addons_ui: AddonsUiState,
+ settings_ui: SettingsUiState,
+ setup_ui: SetupUiState,
+ setup_gate_active: bool,
+ library_scanning: bool,
+ scan_elapsed: f32,
+ peq_ui: PeqUiState,
+
+ shared_peq: SharedPeqConfig,
+ player: PlayerController,
+ video_engine: VideoPlaybackEngine,
+ video_frame_tex: Option<(egui::TextureHandle, usize, usize, u64)>,
+
+ devices: Vec<AudioOutputDevice>,
+ discord: DiscordRpcManager,
+ listen_together: ListenTogetherManager,
+ listen_ui: ListenTogetherUiState,
+ last_listen_poll: Instant,
+
+ vinyl: VinylEngine,
+ palette: AdaptivePalette,
+ base_palette: AdaptivePalette,
+ album_gl_tex: Option<glow::Texture>,
+ album_egui_tex: Option<egui::TextureHandle>,
+ loaded_art_track_id: Option<String>,
+
+ lyrics: SyncedLyrics,
+ lyrics_loading: bool,
+ loaded_lyrics_track_id: Option<String>,
+
+ spatial_audio: bool,
+ elapsed_anim_secs: f32,
+
+ show_overflow: bool,
+ show_audio_output: bool,
+ show_pipeline: bool,
+ show_vinyl_appearance: bool,
+ show_listen_together: bool,
+ show_spotify_import: bool,
+
+ // Album detail page + cover art pipeline
+ album_page: Option<AlbumPageState>,
+ album_cover_tex: Option<egui::TextureHandle>,
+ library_cover_tex: std::collections::HashMap<String, egui::TextureHandle>,
+ artist_photo_tex: std::collections::HashMap<String, egui::TextureHandle>,
+ album_cover_key: String,
+ cover_pending: std::collections::HashSet<String>,
+ cover_failed: std::collections::HashSet<String>,
+ last_host_publish_check: Instant,
+ last_guest_seek: Instant,
+ pending_play_all_tail: Vec<YtmSearchItem>,
+ video_audio_active: bool,
+ video_last_resync: Instant,
+ video_was_both_playing: bool,
+ space_down: bool,
+ last_space_toggle: Instant,
+ guest_resolve_key: String,
+ /// Host-side crossplay: YouTube videoIds resolved for the host's own
+ /// local tracks (keyed by library track id), so phone/BitChord guests —
+ /// who stream by videoId and receive nothing when it is empty (the
+ /// relay drops vid-less tracks) — can hear what the PC host is playing.
+ host_resolved_vids: std::collections::HashMap<String, String>,
+ host_resolve_tried: std::collections::HashSet<String>,
+ video_queue: Vec<YtmSearchItem>,
+ video_queue_seed: Option<YtmSearchItem>,
+ video_title: String,
+ rechord_icon_tex: Option<egui::TextureHandle>,
+ /// Seed track ids (library ids) for which recommendation auto-fill has
+ /// already been attempted, so queue-end refills fire at most once each.
+ rec_chain_seed_id: String,
+ rec_chain_added: usize,
+ rec_chain_in_flight: bool,
+ rec_chain_failed: bool,
+
+ bg_tx: Sender<BgTaskResult>,
+ bg_rx: Receiver<BgTaskResult>,
+}
+
+impl ReChordApp {
+ fn new(gl: &Arc<glow::Context>, badges: HiResBadges) -> Self {
+ let mut config = load_config();
+ let mut vault = load_vault();
+ // v1.05.03 is the A/B UI test build: open in Android mode once; the
+ // Appearance toggle keeps both shells available afterwards.
+ let force_android_ui = !config.android_ui_intro;
+ if force_android_ui {
+ config.android_ui_intro = true;
+ config.android_ui = true;
+ }
+
+ // One-time automatic migration of any legacy plaintext credentials into encrypted DPAPI vault!
+ if config.migrate_legacy_secrets_into(&mut vault) {
+ let _ = save_vault(&vault);
+ let _ = save_config(&config);
+ }
+
+ let mut library = MediaLibrary::load();
+ // A permanently deleted file must not linger in any category.
+ let _ = library.prune_missing_files();
+ let addons = AddonRegistry::load();
+
+ let shared_peq = Arc::new(RwLock::new(config.active_peq.clone()));
+ let mut player = PlayerController::new(Arc::clone(&shared_peq));
+ player.prefer_exclusive = config.prefer_exclusive_usb;
+ player.release_exclusive_on_pause = config.release_exclusive_on_pause;
+ player.lead_in_silence_ms = config.dac_lead_in_silence_ms;
+
+ let devices = enumerate_output_devices();
+ let chosen_dev = config
+ .active_device_id
+ .as_ref()
+ .and_then(|saved| devices.iter().find(|d| &d.id == saved))
+ .or_else(|| devices.first())
+ .cloned()
+ .unwrap_or_else(|| AudioOutputDevice {
+ id: "default".into(),
+ friendly_name: "This PC".into(),
+ adapter_name: "This PC".into(),
+ brand: "System Audio".into(),
+ model: "This PC".into(),
+ display_label: "This PC".into(),
+ is_external_usb_dac: false,
+ is_default: true,
+ supported_rates_hz: vec![44_100, 48_000],
+ max_bit_depth: 24,
+ timing_preference: ExclusiveTimingPreference::EventsExclusive,
+ hardware_profile: rechord_pc::audio::dac_detector::DacHardwareProfile::from_brand_and_model("System Audio", "This PC", false),
         });
-    }
-    // glibc gives each thread that allocates its own heap (up to 8 per core), and what a
-    // song frees in one isn't reused by the next song's threads: on Linux the app grew a
-    // few MB with every song. Two heaps keep the freed memory in use. And big blocks (a
-    // song's buffer, its pictures) go back to the system as soon as they're freed: glibc
-    // otherwise raises that limit past them after the first one and keeps them in its
-    // heaps. Before any thread starts; MALLOC_ARENA_MAX and MALLOC_MMAP_THRESHOLD_ still
-    // set them.
-    #[cfg(all(target_os = "linux", target_env = "gnu"))]
-    {
-        // SAFETY: only changes allocator settings, while the process is single-threaded.
-        if std::env::var_os("MALLOC_ARENA_MAX").is_none() {
-            unsafe { libc::mallopt(libc::M_ARENA_MAX, 2) };
-        }
-        if std::env::var_os("MALLOC_MMAP_THRESHOLD_").is_none() {
-            unsafe { libc::mallopt(libc::M_MMAP_THRESHOLD, 128 * 1024) };
-        }
-    }
-    // Child-process modes for the webview windows (see login.rs / turnstile.rs).
-    let mut args = std::env::args_os().skip(1);
-    if let (Some(flag), Some(dir)) = (args.next(), args.next()) {
-        if flag == login::FLAG || flag == login::SPOTIFY_FLAG || flag == login::DISCORD_FLAG || flag == turnstile::FLAG {
-            // The parent hands its proxy setting down through the environment.
-            proxy::init(std::path::Path::new(""));
-        }
-        // Children are separate processes: their warnings and panics land in their
-        // own log, not the main one (which the parent holds open).
-        if flag == login::FLAG {
-            logging::init_child(&data_dir(), "login");
-            login::child_main(login::Site::Google, dir.into());
-            return Ok(());
-        }
-        if flag == login::SPOTIFY_FLAG {
-            logging::init_child(&data_dir(), "spotify");
-            login::child_main(login::Site::Spotify, dir.into());
-            return Ok(());
-        }
-        if flag == login::DISCORD_FLAG {
-            logging::init_child(&data_dir(), "discord");
-            login::child_main(login::Site::Discord, dir.into());
-            return Ok(());
-        }
-        if flag == turnstile::FLAG {
-            logging::init_child(&data_dir(), "turnstile");
-            turnstile::child_main(dir.into());
-            return Ok(());
-        }
-    }
-    let x11 = settle_window_system();
-    // The single-instance hand-off, before anything slow: the first launch takes the
-    // per-user channel and serves it; a later one (the shortcut clicked again, a jam
-    // link) finds it taken, hands its message over and exits — or, when the holder
-    // turns out to be gone, takes the channel over and carries on. Before `init_logging`,
-    // which would truncate the running instance's log file.
-    let claim = deeplink::claim();
-    let mut show_requested = false;
-    let mut handed = false;
-    if claim.busy() {
-        if let Some(invite) = deeplink::from_args() {
-            handed = deeplink::forward(&invite.message());
-        } else {
-            handed = deeplink::forward_show();
-        }
-        show_requested = !handed && std::env::args_os().skip(1).any(|a| a == deeplink::SHOW_FLAG);
-        if !handed {
-            // Nobody answered: the holder died mid-startup. Keep its channel for us.
-            deeplink::take_over();
-        }
-    }
-    if handed {
-        return Ok(());
-    }
-    if let Some(code) = deeplink::from_args() {
-        deeplink::push(code);
-    }
-    logging::init(&data_dir());
-    if x11 {
-        log::info!("window: X11 (XWayland), for Close to tray or Keep on top on Wayland");
-    }
-    guard_settings(&data_dir());
-    if show_requested {
-        if claim.busy() {
-            // The holder was there but didn't answer; `take_over` has the channel now.
-            log::warn!("--show: the running copy didn't answer; starting");
-        } else {
-            log::info!("--show: no running copy to hand the window to; starting");
-        }
-    }
-    update::clean_portable();
-    stream::init_dev_hooks();
-    proxy::init(&data_dir());
 
-    // Dev hook: YTM_BACKGROUND opens the window off-screen, unfocused and off the
-    // taskbar, so automated test runs don't pop up over whatever the user is doing.
-    let background = std::env::var_os("YTM_BACKGROUND").is_some();
-    ui::init_titlebar(&data_dir());
-    let mut viewport = egui::ViewportBuilder::default()
-        .with_title("BitChord")
-        .with_app_id("bitchord")
-        .with_inner_size(DEFAULT_SIZE)
-        .with_min_inner_size(MIN_SIZE)
-        // Windows, and Linux where the desktop draws none: the app draws its own title
-        // bar (see `ui::titlebar`).
-        .with_decorations(!ui::custom_titlebar())
-        // macOS: its frame, without its title strip; the traffic lights go on the app's
-        // top row (see `ui::titlebar`).
-        .with_fullsize_content_view(ui::titlebar_inset())
-        .with_titlebar_shown(!ui::titlebar_inset())
-        .with_title_shown(!ui::titlebar_inset())
-        .with_icon(appicon::get(appicon::load(&data_dir())).icon_data().expect("bundled icons are valid PNGs"));
-    if background {
-        viewport = viewport.with_position([-4000.0, 0.0]).with_inner_size([1920.0, 1057.0]).with_active(false).with_taskbar(false);
-    }
-    let renderer = renderer::init(&data_dir());
-    // The pill's window is see-through around its shape, which only OpenGL's can be.
-    if ui::init_pill(&data_dir(), renderer) {
-        viewport = viewport.with_transparent(true);
-    }
-    let options = eframe::NativeOptions {
-        viewport,
-        renderer: match renderer {
-            renderer::Renderer::OpenGl => eframe::Renderer::Glow,
-            renderer::Renderer::Wgpu => eframe::Renderer::Wgpu,
-        },
-        persist_window: !background,
-        // Settings live with the rest of the data: beside the portable exe, or a
-        // YTM_DATA_DIR profile (e.g. a clean signed-out one for screenshots).
-        persistence_path: Some(data_dir().join("app.ron")),
-        // No MSAA/depth/stencil: egui doesn't need them and they cost VRAM.
-        multisampling: 0,
-        depth_buffer: 0,
-        stencil_buffer: 0,
-        // Dev hooks: YTM_FPS paces frames itself (see `ui::pace`), so vsync is off;
-        // YTM_NO_VSYNC turns it off as a driver forcing it off would.
-        glow_options: eframe::egui_glow::GlowConfiguration {
-            vsync: std::env::var_os("YTM_FPS").is_none() && std::env::var_os("YTM_NO_VSYNC").is_none(),
-            ..Default::default()
-        },
-        wgpu_options: renderer::wgpu_options(),
-        ..Default::default()
-    };
+ player.active_device_id = Some(chosen_dev.id.clone());
+ if let Some(&saved_vol) = config.per_dac_volume.get(&chosen_dev.id) {
+ player.set_volume(saved_vol);
+ } else {
+ player.set_volume(if chosen_dev.is_external_usb_dac { 1.0 } else { 0.72 });
+ }
 
-    // Set once the window and GPU context are up: a GL error after that (a failed
-    // `swap_buffers` an hour in) isn't one at start-up and shouldn't switch renderers.
-    let started = std::cell::Cell::new(false);
-    let run = eframe::run_native(
-        "BitChord",
-        options,
-        Box::new(|cc| {
-            started.set(true);
-            // The fallback drew: keep it, as a wgpu failure keeps OpenGL, so later launches
-            // don't fail on OpenGL first and Settings shows what's in use.
-            if renderer::retrying() && cc.wgpu_render_state.is_some() {
-                log::info!("renderer: {} works where OpenGL didn't; keeping it", renderer::api_name());
-                let _ = renderer::save(&data_dir(), renderer::Renderer::Wgpu);
-            }
-            let ctx = cc.egui_ctx.clone();
-            theme::install_style(&ctx);
-            theme::install_fonts(&ctx, "inter");
+ if let Ok(mut snap) = player.telemetry.write() {
+ snap.device_brand = chosen_dev.brand.clone();
+ snap.device_name = chosen_dev.display_label.clone();
+ snap.is_external_usb_dac = chosen_dev.is_external_usb_dac;
+ snap.backend = if chosen_dev.is_external_usb_dac && config.prefer_exclusive_usb {
+ OutputBackend::WasapiExclusivePolled
+ } else {
+ OutputBackend::SharedOsMixer
+ };
+ snap.exclusive_lock_held = false;
+ snap.output_valid_bits = chosen_dev.max_bit_depth.min(24);
+ }
 
-            // Background threads wake the UI through this; set once the context exists.
-            static CTX: OnceLock<egui::Context> = OnceLock::new();
-            let _ = CTX.set(ctx.clone());
-            let wake = || {
-                if let Some(c) = CTX.get() {
-                    c.request_repaint();
-                }
-            };
+ let mut vinyl = VinylEngine::new(gl);
+ vinyl.finish = VinylFinish::from_index(config.vinyl_finish_index);
+ vinyl.color_mode = VinylColorMode::from_index(config.vinyl_color_mode_index);
+ vinyl.custom_color = config.vinyl_custom_color;
 
-            // Jam links from later launches arrive over the channel claimed at startup:
-            // this is where their wake-up meets the UI.
-            deeplink::set_wake(Arc::new(move || wake()));
-            // Before the first frame, which then draws in the desktop's light or dark style.
-            #[cfg(target_os = "linux")]
-            theme::follow_system_scheme(wake);
-            // Whether song notifications can show here (Windows: a Start menu entry).
-            notify::look_up();
-            // Keep `bitchord:` links pointing at this copy; dev builds leave it alone
-            // (even with YTM_UPDATE_FORCE).
-            if update::installed() && !cfg!(debug_assertions) {
-                deeplink::register_protocol();
-            }
+ let layout = if config.layout_is_poster {
+ PlayerLayout::Poster
+ } else {
+ PlayerLayout::Vinyl
+ };
 
-            let volume = cc
-                .storage
-                .and_then(|s| s.get_string("volume"))
-                .and_then(|v| v.parse().ok())
-                .unwrap_or(0.8f32);
-            // The slider is logarithmic unless turned off. A volume saved before that
-            // existed was linear: move it to where it sounds the same.
-            let log_setting = cc.storage.and_then(|s| s.get_string("log_volume"));
-            let log_volume = log_setting.as_deref().is_none_or(|v| v == "1");
-            let volume = if log_setting.is_none() { volume.cbrt() } else { volume };
-            // Dev hook: YTM_MUTE starts silent and never persists the volume.
-            let volume = if std::env::var_os("YTM_MUTE").is_some() { 0.0 } else { volume };
+ let discord = DiscordRpcManager::new(
+ config.discord_rpc_enabled,
+ vault.effective_discord_id().to_string(),
+ );
 
-            let device = destination::Destination::parse(&cc.storage.and_then(|s| s.get_string("output_device")).unwrap_or_default());
-            // Before the audio engine, which looks for picked network speakers if it may.
-            destination::set_allowed(cc.storage.and_then(|s| s.get_string("local_network")).is_some_and(|v| v == "1"));
+ if config.listen_together_device_id.trim().is_empty() {
+ config.listen_together_device_id =
+ rechord_pc::integrations::listen_together::generate_persistent_device_id();
+ let _ = save_config(&config);
+ }
+ let listen_together = ListenTogetherManager::new_with_device(
+ config.listen_together_enabled,
+ &config.listen_together_relay_url,
+ &config.listen_together_nickname,
+ &config.listen_together_device_id,
+ );
 
-            let (audio_tx, audio_rx) = unbounded();
-            let audio = audio::spawn(volume, log_volume, device, audio_tx, wake);
+ let mut library_ui = LibraryUiState::default();
+ library_ui.sort_mode = config.library_sort_mode;
 
-            let data_dir = data_dir();
-            let (resp_tx, resp_rx) = unbounded();
-            let backend = backend::Backend::new(data_dir, resp_tx, audio.clone(), Arc::new(wake))?;
+ let (bg_tx, bg_rx) = unbounded();
+ let initial_tab = if config.android_ui { AppTab::Home } else { AppTab::NowPlaying };
 
-            egui_extras::install_image_loaders(&ctx);
-            ctx.add_bytes_loader(Arc::new(images::HttpImages::new(backend.clone())));
+ let mut app = Self {
+ config,
+ vault,
+ badges,
+ active_tab: initial_tab,
+ nav_back: Vec::new(),
+ nav_forward: Vec::new(),
+ layout,
+ show_lyrics_drawer: false,
+ show_queue_drawer: false,
+ narrow_drawer_prefer_queue: false,
+ prev_dual_drawers: false,
+ applied_min_inner_w: 0.0,
+ library,
+ library_ui,
+ search_ui: SearchUiState::default(),
+ explore_ui: ExploreUiState::default(),
+ addons,
+ addons_ui: AddonsUiState::default(),
+ settings_ui: SettingsUiState::default(),
+ setup_ui: SetupUiState::default(),
+ setup_gate_active: false,
+ library_scanning: false,
+ scan_elapsed: 0.0,
+ peq_ui: PeqUiState::default(),
+ shared_peq,
+ player,
+ video_engine: VideoPlaybackEngine::new(),
+ video_frame_tex: None,
+ devices,
+ discord,
+ listen_together,
+ listen_ui: ListenTogetherUiState::default(),
+ last_listen_poll: Instant::now(),
+ vinyl,
+ palette: AdaptivePalette::cyan_ocean(),
+ base_palette: AdaptivePalette::cyan_ocean(),
+ album_gl_tex: None,
+ album_egui_tex: None,
+ loaded_art_track_id: None,
+ lyrics: SyncedLyrics::default(),
+ lyrics_loading: false,
+ loaded_lyrics_track_id: None,
+ spatial_audio: false,
+ elapsed_anim_secs: 0.0,
+ show_overflow: false,
+ show_audio_output: false,
+ show_pipeline: false,
+ show_vinyl_appearance: false,
+ show_listen_together: false,
+ show_spotify_import: false,
+ album_page: None,
+ album_cover_tex: None,
+ library_cover_tex: std::collections::HashMap::new(),
+ artist_photo_tex: std::collections::HashMap::new(),
+ album_cover_key: String::new(),
+ cover_pending: std::collections::HashSet::new(),
+ cover_failed: std::collections::HashSet::new(),
+ last_host_publish_check: Instant::now(),
+ last_guest_seek: Instant::now(),
+ pending_play_all_tail: Vec::new(),
+ video_audio_active: false,
+ video_last_resync: Instant::now(),
+ video_was_both_playing: false,
+ space_down: false,
+ last_space_toggle: Instant::now(),
+ guest_resolve_key: String::new(),
+ host_resolved_vids: std::collections::HashMap::new(),
+ host_resolve_tried: std::collections::HashSet::new(),
+ video_queue: Vec::new(),
+ video_queue_seed: None,
+ video_title: String::new(),
+ rechord_icon_tex: None,
+ rec_chain_seed_id: String::new(),
+ rec_chain_added: 0,
+ rec_chain_in_flight: false,
+ rec_chain_failed: false,
+ bg_tx,
+ bg_rx,
+ };
 
-            // Which GL driver this is, for reports of drawing problems (Windows on ARM runs
-            // GL through Mesa's D3D12 layer), and for the title bar's driver workaround.
-            let gl_vendor = cc.gl.as_ref().map(|gl| {
-                use eframe::glow::HasContext;
-                // SAFETY: plain string queries on the current context.
-                let (vendor, renderer, version) = unsafe { (gl.get_parameter_string(eframe::glow::VENDOR), gl.get_parameter_string(eframe::glow::RENDERER), gl.get_parameter_string(eframe::glow::VERSION)) };
-                log::info!("gl: {renderer} ({version}, {vendor})");
-                vendor
-            });
+ if !app.library.tracks.is_empty() {
+ app.player.queue = app.library.tracks.iter().take(200).cloned().collect();
+ }
+ if force_android_ui {
+ app.persist_config();
+ }
+ // v0.09 account policy: no build ships logged in. One-time migration
+ // clears pre-existing links (vault + config) and disables Discord RPC;
+ // afterwards links persist in the DPAPI vault until explicit Logout.
+ if !app.config.accounts_v09_reset_done {
+ app.config.accounts_v09_reset_done = true;
+ app.config.discord_rpc_enabled = false;
+ app.config.ytm_cookie_header.clear();
+ app.config.spotify_access_token.clear();
+ app.vault.ytm_cookie_header.clear();
+ app.vault.spotify_access_token.clear();
+ let _ = rechord_pc::storage::secure_vault::save_vault(&app.vault);
+ app.persist_config();
+ app.discord.enabled = false;
+ }
 
-            let (media_tx, media_rx) = unbounded();
-            if let Some(h) = hwnd(cc) {
-                appicon::set_hwnd(h);
-                fullscreen::set_hwnd(h);
-                ui::set_titlebar_hwnd(h, gl_vendor.as_deref());
-                ui::set_mini_hwnd(h);
-                // eframe sets only the small icon; the taskbar button wants the big one.
-                appicon::set_window_icon(appicon::get(appicon::load(backend.data_dir())));
-            }
-            #[cfg(target_os = "macos")]
-            if let Ok(h) = raw_window_handle::HasWindowHandle::window_handle(cc)
-                && let raw_window_handle::RawWindowHandle::AppKit(h) = h.as_raw()
-            {
-                ui::set_titlebar_view(h.ns_view.as_ptr());
-            }
-            #[cfg(target_os = "macos")]
-            ui::init_macos_menu(wake);
-            let media = media::Media::new(hwnd(cc), media_tx, media::Direct::new(audio.clone()), wake);
+ // v0.93: force manual login for Discord/YouTube Music/Spotify on builds moving forward.
+ // Clears stored login/link data so no stale auto-link survives.
+ if !app.config.accounts_v093_reset_done {
+ app.config.accounts_v093_reset_done = true;
+ app.config.discord_rpc_enabled = false;
+ app.config.ytm_cookie_header.clear();
+ app.config.spotify_access_token.clear();
+ app.config.discord_client_id.clear();
+ app.vault.ytm_cookie_header.clear();
+ app.vault.spotify_access_token.clear();
+ app.vault.discord_client_id.clear();
+ let _ = rechord_pc::storage::secure_vault::save_vault(&app.vault);
+ app.persist_config();
+ app.discord.enabled = false;
+ let _ = app.discord.disconnect();
+ }
 
-            if let Some(rs) = &cc.wgpu_render_state {
-                let info = rs.adapter.get_info();
-                log::info!("wgpu: {} ({:?}, driver {} {})", info.name, info.backend, info.driver, info.driver_info);
-            }
-            // The animated background needs the GPU context; without it the UI falls back
-            // to a flat gradient.
-            let shader = std::env::var_os("YTM_NO_SHADER").is_none();
-            let bg = match (&cc.gl, &cc.wgpu_render_state) {
-                (Some(gl), _) if shader => shader::Background::new(gl).map_err(|e| log::warn!("background shader unavailable: {e:#}")).ok(),
-                (_, Some(rs)) if shader => Some(shader::Background::new_wgpu(rs)),
-                _ => None,
-            };
-            // The glass surfaces' blur backend, matched to the renderer this run draws
-            // with; a context that won't support it leaves the surfaces frosted without
-            // blur (ui/glass.rs).
-            let glass = ui::glass::Glass::install(&ctx, cc.gl.as_deref(), cc.wgpu_render_state.as_ref());
+ // v0.096 pre-final: ship with no add-ons and no linked accounts. One-time
+ // reset; later launches keep whatever the user links through the setup page.
+ if !app.config.prefinal_v096_reset_done {
+ app.config.prefinal_v096_reset_done = true;
+ app.config.discord_rpc_enabled = false;
+ app.config.ytm_cookie_header.clear();
+ app.config.spotify_access_token.clear();
+ app.config.discord_client_id.clear();
+ app.config.tidal_manifest_url.clear();
+ app.config.tidal_addon_json.clear();
+ app.vault.ytm_cookie_header.clear();
+ app.vault.spotify_access_token.clear();
+ app.vault.discord_client_id.clear();
+ app.vault.addon_secrets.clear();
+ app.addons = rechord_pc::addons::AddonRegistry::default_with_lrclib();
+ let _ = app.addons.save();
+ let _ = rechord_pc::storage::secure_vault::save_vault(&app.vault);
+ app.persist_config();
+ app.discord.enabled = false;
+ let _ = app.discord.disconnect();
+ }
 
-            Ok(Box::new(ui::App::new(
-                backend,
-                audio,
-                ui::Channels { resp_rx, audio_rx, media_rx },
-                media,
-                bg,
-                glass,
-                // `--no-tray`: a session with "Close to tray" off, so × quits for real
-                // (for when the tray icon can't be trusted).
-                std::env::args_os().skip(1).any(|a| a == deeplink::NO_TRAY_FLAG),
-                cc.storage,
-            )))
-        }),
-    );
-    if let Err(error) = &run {
-        match renderer {
-            renderer::Renderer::Wgpu if renderer::retrying() => {
-                log::error!("renderer: {} fallback failed: {error}", renderer::api_name());
-            }
-            // A wgpu window that won't open would fail the same way at every launch: go
-            // back to OpenGL for the next one.
-            renderer::Renderer::Wgpu => {
-                log::error!("renderer: {} failed to start; switching back to OpenGL", renderer::api_name());
-                let _ = renderer::save(&data_dir(), renderer::Renderer::OpenGl);
-            }
-            // Start a fresh process: eframe's event loop and GPU state cannot be reset
-            // after a failed OpenGL startup.
-            renderer::Renderer::OpenGl if !started.get()
-                && !renderer::retrying()
-                && matches!(error, eframe::Error::Glutin(_) | eframe::Error::NoGlutinConfigs(..) | eframe::Error::OpenGL(_))
-                && renderer::available() =>
-            {
-                log::warn!("renderer: OpenGL failed to start ({error}); trying {}", renderer::api_name());
-                // Pass on this launch's arguments, such as a jam link waiting to be joined.
-                let args = renderer::retry_args(std::env::args_os().skip(1));
-                match update::relaunch(&args) {
-                    Ok(()) => return Ok(()),
-                    Err(e) => log::error!("renderer: could not launch the fallback: {e:#}"),
-                }
-            }
-            _ => {}
-        }
-    }
-    if run.is_ok() && RESTART.load(std::sync::atomic::Ordering::Relaxed) {
-        log::info!("restarting");
-        if let Err(e) = update::relaunch(&[]) {
-            log::error!("could not restart BitChord: {e:#}");
-            return Err(eframe::Error::AppCreation(e.into()));
-        }
-    }
-    run
+ // v0.097 pre-final: empty Media Library, no Saved PEQ files, PEQ off by default.
+ if !app.config.prefinal_v097_reset_done {
+ app.config.prefinal_v097_reset_done = true;
+ app.library.watched_folders.clear();
+ app.library.tracks.clear();
+ app.library.playlists.clear();
+ let _ = app.library.save();
+ app.player.stop_playback();
+ app.player.queue.clear();
+ app.player.current_index = None;
+ app.library_ui.selected_playlist = None;
+ app.library_ui.editing_playlist = None;
+ app.library_ui.renaming_playlist = None;
+ app.library_ui.pending_delete_playlist = None;
+ let clean_peq = rechord_pc::audio::peq::PeqConfig::peace_10_band_flat();
+ app.config.active_peq = clean_peq.clone();
+ if let Ok(mut shared) = app.shared_peq.write() { *shared = clean_peq; }
+ if let Ok(entries) = std::fs::read_dir(rechord_pc::storage::persistence::peq_presets_dir()) {
+ for entry in entries.flatten() {
+ let path = entry.path();
+ if path.extension().and_then(|e| e.to_str()).map(|e| e.eq_ignore_ascii_case("txt")).unwrap_or(false) {
+ let _ = std::fs::remove_file(path);
+ }
+ }
+ }
+ app.persist_config();
+ }
+
+ // Production-shaped clean build for every pre-1.0 build. Bumping
+ // PRODUCTION_CLEAN_BUILD clears accounts/add-ons/PEQ/library once per build,
+ // which is what makes the first-run setup page appear after an update.
+ if app.config.clean_state_build < rechord_pc::storage::persistence::PRODUCTION_CLEAN_BUILD {
+ app.config.clean_state_build = rechord_pc::storage::persistence::PRODUCTION_CLEAN_BUILD;
+ app.config.discord_rpc_enabled = false;
+ app.config.ytm_cookie_header.clear();
+ app.config.spotify_access_token.clear();
+ app.config.discord_client_id.clear();
+ app.config.tidal_manifest_url.clear();
+ app.config.tidal_addon_json.clear();
+ app.vault.ytm_cookie_header.clear();
+ app.vault.spotify_access_token.clear();
+ app.vault.discord_client_id.clear();
+ app.vault.addon_secrets.clear();
+ app.addons = rechord_pc::addons::AddonRegistry::default_with_lrclib();
+ let _ = app.addons.save();
+ let _ = rechord_pc::storage::secure_vault::save_vault(&app.vault);
+ app.library.watched_folders.clear();
+ app.library.tracks.clear();
+ app.library.playlists.clear();
+ let _ = app.library.save();
+ app.player.stop_playback();
+ app.player.queue.clear();
+ app.player.current_index = None;
+ app.library_ui.selected_playlist = None;
+ app.library_ui.editing_playlist = None;
+ app.library_ui.renaming_playlist = None;
+ app.library_ui.pending_delete_playlist = None;
+ let clean_peq = rechord_pc::audio::peq::PeqConfig::peace_10_band_flat();
+ app.config.active_peq = clean_peq.clone();
+ if let Ok(mut shared) = app.shared_peq.write() { *shared = clean_peq; }
+ if let Ok(entries) = std::fs::read_dir(rechord_pc::storage::persistence::peq_presets_dir()) {
+ for entry in entries.flatten() {
+ let path = entry.path();
+ if path.extension().and_then(|e| e.to_str()).map(|e| e.eq_ignore_ascii_case("txt")).unwrap_or(false) {
+ let _ = std::fs::remove_file(path);
+ }
+ }
+ }
+ app.settings_ui.pending_ytm_link = false;
+ app.discord.enabled = false;
+ let _ = app.discord.disconnect();
+ app.persist_config();
+ }
+
+ // No linked YouTube Music or Spotify account -> mandatory setup prompt.
+ app.setup_gate_active = !app.vault.has_ytm() && !app.vault.has_spotify();
+
+ app.refresh_palette();
+ app
+ }
+
+ /// v1.05 rebuild: Media Library submenu in the nav rail
+ /// (Music > Songs/Albums/Artists/Playlists, then Videos).
+ fn show_library_submenu(&mut self, ui: &mut egui::Ui) {
+ let pal = self.palette;
+ let header_row = |ui: &mut egui::Ui, label: &str| {
+ let (rect, _) = ui.allocate_exact_size(egui::Vec2::new(ui.available_width(), 22.0), egui::Sense::hover());
+ ui.painter().text(egui::Pos2::new(rect.left() + 12.0, rect.center().y), egui::Align2::LEFT_CENTER, label, egui::FontId::proportional(12.0), egui::Color32::from_gray(200));
+ };
+ let item_row = |ui: &mut egui::Ui, icon: IconKind, label: &str, indent: f32, selected: bool| -> bool {
+ let (rect, resp) = ui.allocate_exact_size(egui::Vec2::new(ui.available_width(), 24.0), egui::Sense::click());
+ if selected || resp.hovered() {
+ ui.painter().rect_filled(rect, egui::CornerRadius::same(7), if selected { pal.accent.gamma_multiply(0.20) } else { egui::Color32::from_white_alpha(8) });
+ }
+ draw_icon(ui.painter(), icon, egui::Pos2::new(rect.left() + indent - 14.0, rect.center().y), 6.5, if selected { pal.accent } else { egui::Color32::from_gray(150) });
+ ui.painter().text(egui::Pos2::new(rect.left() + indent, rect.center().y), egui::Align2::LEFT_CENTER, label, egui::FontId::proportional(11.8), if selected { egui::Color32::WHITE } else { egui::Color32::from_gray(175) });
+ resp.clicked()
+ };
+ let sec_icon = |s: LibrarySection| match s {
+ LibrarySection::Songs => IconKind::Play,
+ LibrarySection::Albums => IconKind::LibraryGrid,
+ LibrarySection::Artists => IconKind::PeopleGroup,
+ LibrarySection::Playlists => IconKind::QueueList,
+ LibrarySection::Videos => IconKind::LayoutSwitch,
+ };
+ let mut clicked: Option<LibrarySection> = None;
+ header_row(ui, "Music");
+ for sec in [LibrarySection::Songs, LibrarySection::Albums, LibrarySection::Artists, LibrarySection::Playlists] {
+ let sel = self.library_ui.section == sec
+ && self.library_ui.open_album.is_none()
+ && self.library_ui.open_artist.is_none()
+ && (sec != LibrarySection::Playlists || self.library_ui.selected_playlist.is_none());
+ if item_row(ui, sec_icon(sec), sec.label(), 30.0, sel) { clicked = Some(sec); }
+ }
+ ui.add_space(2.0);
+ if item_row(ui, IconKind::LayoutSwitch, "Videos", 14.0, self.library_ui.section == LibrarySection::Videos) { clicked = Some(LibrarySection::Videos); }
+ if let Some(sec) = clicked { self.library_ui.open_section(sec); }
+ ui.add_space(4.0);
+ }
+
+ /// v1.05.03 A/B: Android-style chrome - floating bottom tab bar plus a
+ /// media dock, replacing the desktop bottom bar while the mode is on.
+ fn show_android_chrome(&mut self, ctx: &egui::Context) {
+ let pal = self.palette;
+ egui::TopBottomPanel::bottom("android_tab_bar")
+ .exact_height(58.0)
+ .frame(egui::Frame::new().fill(egui::Color32::from_rgb(16, 18, 24)).inner_margin(egui::Margin::symmetric(6, 4)))
+ .show(ctx, |ui| {
+ // Search lives in the top-right bar; the middle tab is the PEQ.
+ let tabs = [
+ (AppTab::Home, IconKind::Home, "Home"),
+ (AppTab::Library, IconKind::RecordCrate, "Library"),
+ (AppTab::ParametricEq, IconKind::SlidersEq, "EQ"),
+ (AppTab::Explore, IconKind::Binoculars, "Explore"),
+ (AppTab::Settings, IconKind::SettingsGear, "Settings"),
+ ];
+ let w = ui.available_width() / tabs.len() as f32;
+ let mut clicked: Option<AppTab> = None;
+ ui.horizontal(|ui| {
+ for (tab, icon, label) in tabs {
+ let (rect, resp) = ui.allocate_exact_size(egui::Vec2::new(w, 50.0), egui::Sense::click());
+ let sel = self.active_tab == tab;
+ if sel { ui.painter().rect_filled(rect.shrink2(egui::Vec2::new(w * 0.24, 5.0)), egui::CornerRadius::same(16), pal.accent.gamma_multiply(0.20)); }
+ draw_icon(ui.painter(), icon, egui::Pos2::new(rect.center().x, rect.center().y - 6.0), 8.0, if sel { pal.accent } else { egui::Color32::from_gray(175) });
+ ui.painter().text(egui::Pos2::new(rect.center().x, rect.center().y + 14.0), egui::Align2::CENTER_CENTER, label, egui::FontId::proportional(9.5), if sel { egui::Color32::WHITE } else { egui::Color32::from_gray(155) });
+ if resp.clicked() { clicked = Some(tab); }
+ }
+ });
+ if let Some(t) = clicked { self.navigate_to(t); }
+ });
+ // v1.08: the media dock is always present, even with nothing playing.
+ let cur = self.player.current_track().cloned();
+ let is_playing = self.player.is_playing;
+ let shuffle_on = self.player.shuffle;
+ let repeat_mode = self.player.repeat;
+ egui::TopBottomPanel::bottom("android_mini_player")
+ .exact_height(66.0)
+ .frame(egui::Frame::new().fill(egui::Color32::from_rgb(20, 22, 28)).inner_margin(egui::Margin::symmetric(10, 6)))
+ .show(ctx, |ui| {
+ let full = ui.max_rect();
+ let bar_bg = ui.interact(full, ui.id().with("android_mini_bar_bg"), egui::Sense::click());
+ // Left: artwork + titles.
+ let art = egui::Rect::from_center_size(egui::Pos2::new(full.left() + 32.0, full.center().y), egui::Vec2::splat(42.0));
+ if let Some(tex) = &self.album_egui_tex {
+ ui.put(art, egui::Image::new((tex.id(), art.size())).corner_radius(egui::CornerRadius::same(8)));
+ } else {
+ ui.painter().rect_filled(art, egui::CornerRadius::same(8), pal.button_fill);
+ draw_icon(ui.painter(), IconKind::Play, art.center(), 8.0, pal.accent);
+ }
+ let title = cur.as_ref().map(|t| t.title.clone()).unwrap_or_else(|| "Nothing playing".into());
+ let subtitle = cur.as_ref().map(|t| t.artist.clone()).unwrap_or_else(|| "Pick a song to start".into());
+ ui.painter().text(egui::Pos2::new(art.right() + 10.0, full.center().y - 8.0), egui::Align2::LEFT_CENTER, truncate_dock(&title, 24), egui::FontId::proportional(12.0), egui::Color32::WHITE);
+ ui.painter().text(egui::Pos2::new(art.right() + 10.0, full.center().y + 8.0), egui::Align2::LEFT_CENTER, truncate_dock(&subtitle, 26), egui::FontId::proportional(9.5), egui::Color32::from_gray(155));
+
+ let icon_at = |ui: &mut egui::Ui, salt: u8, center: egui::Pos2, kind: IconKind, active: bool, enabled: bool| -> bool {
+ let r = egui::Rect::from_center_size(center, egui::Vec2::splat(28.0));
+ let resp = ui.interact(r, ui.id().with(("dock_btn", salt)), egui::Sense::click());
+ if resp.hovered() { ui.painter().rect_filled(r, egui::CornerRadius::same(8), egui::Color32::from_white_alpha(14)); }
+ let col = if !enabled { egui::Color32::from_gray(90) } else if resp.hovered() { egui::Color32::WHITE } else if active { pal.accent } else { egui::Color32::from_gray(215) };
+ draw_icon(ui.painter(), kind, center, 9.0, col);
+ resp.clicked() && enabled
+ };
+
+ // Center: Shuffle - Rewind - Play/Pause - Fast Forward - Repeat.
+ let (cy, cx) = (full.center().y, full.center().x);
+ let has_track = cur.is_some();
+ if icon_at(ui, 1, egui::Pos2::new(cx - 104.0, cy), IconKind::Shuffle, shuffle_on, true) {
+ if self.player.shuffle { self.player.disable_smart_shuffle_restore_order(); } else { self.player.enable_smart_shuffle_sync(); }
+ }
+ if icon_at(ui, 2, egui::Pos2::new(cx - 52.0, cy), IconKind::PrevTrack, false, has_track) { self.player.prev_track(); }
+ let play_rect = egui::Rect::from_center_size(egui::Pos2::new(cx, cy), egui::Vec2::splat(36.0));
+ let play_resp = ui.interact(play_rect, ui.id().with("dock_play_big"), egui::Sense::click());
+ ui.painter().circle_filled(play_rect.center(), 18.0, if play_resp.hovered() { egui::Color32::WHITE } else { egui::Color32::from_gray(235) });
+ draw_icon(ui.painter(), if is_playing { IconKind::Pause } else { IconKind::Play }, play_rect.center(), 10.0, egui::Color32::from_rgb(16, 18, 22));
+ if play_resp.clicked() { self.player.toggle_play_pause(); self.sync_discord_presence(); }
+ if icon_at(ui, 3, egui::Pos2::new(cx + 52.0, cy), IconKind::NextTrack, false, has_track) { self.player.next_track(); }
+ if icon_at(ui, 4, egui::Pos2::new(cx + 104.0, cy), IconKind::from_repeat_mode(repeat_mode), repeat_mode != RepeatMode::Off, true) { self.player.repeat = self.player.repeat.cycle(); }
+
+ // Right: Audio output - Lyrics - Listen Together - Play Queue.
+ if icon_at(ui, 5, egui::Pos2::new(full.right() - 120.0, cy), IconKind::Headphones, false, true) { self.show_audio_output = !self.show_audio_output; }
+ if icon_at(ui, 6, egui::Pos2::new(full.right() - 86.0, cy), IconKind::LyricsBubble, false, true) { self.show_lyrics_drawer = !self.show_lyrics_drawer; self.narrow_drawer_prefer_queue = false; }
+ if icon_at(ui, 7, egui::Pos2::new(full.right() - 52.0, cy), IconKind::PeopleGroup, false, true) { self.show_listen_together = true; }
+ if icon_at(ui, 8, egui::Pos2::new(full.right() - 18.0, cy), IconKind::QueueList, false, true) { self.show_queue_drawer = !self.show_queue_drawer; self.narrow_drawer_prefer_queue = true; }
+
+ // Anywhere on the bar (outside its buttons) returns to the player screen.
+ if bar_bg.clicked() && cur.is_some() { self.navigate_to(AppTab::NowPlaying); }
+ });
+ }
+
+ /// v1.05.03 A/B: Android-style Home - shelves built from the Media Library.
+ fn show_home_tab(&mut self, ui: &mut egui::Ui, nav: &mut NavHeader) {
+ let pal = self.palette;
+ let icon_tex = self.rechord_icon_texture(ui.ctx()).id();
+ let albums = self.library.album_groups();
+ let artists = self.library.artist_summaries();
+ let mut recent: Vec<TrackEntry> = self.library.tracks.iter().filter(|t| t.last_played_epoch_secs > 0).cloned().collect();
+ recent.sort_by(|a, b| b.last_played_epoch_secs.cmp(&a.last_played_epoch_secs));
+ recent.truncate(10);
+ let favorites: Vec<TrackEntry> = self.library.tracks.iter().filter(|t| t.favorite).cloned().collect();
+ // "Your Listening Experience": live usage stats (also feed the Smart Mixes).
+ let mut plays_by_artist: std::collections::BTreeMap<String, u32> = std::collections::BTreeMap::new();
+ let mut plays_by_album: std::collections::BTreeMap<String, u32> = std::collections::BTreeMap::new();
+ let mut plays_by_song: std::collections::BTreeMap<String, u32> = std::collections::BTreeMap::new();
+ let (mut total_plays, mut total_secs) = (0u32, 0f64);
+ for t in &self.library.tracks {
+ let pc = t.play_count;
+ total_plays += pc;
+ total_secs += t.duration_secs * pc as f64;
+ if pc > 0 {
+ *plays_by_artist.entry(primary_artist_name(&t.artist).to_string()).or_insert(0) += pc;
+ if !t.album.trim().is_empty() { *plays_by_album.entry(t.album.clone()).or_insert(0) += pc; }
+ *plays_by_song.entry(format!("{} · {}", t.title, primary_artist_name(&t.artist))).or_insert(0) += pc;
+ }
+ }
+ let best_of = |m: &std::collections::BTreeMap<String, u32>| m.iter().max_by(|a, b| a.1.cmp(b.1).then_with(|| b.0.cmp(a.0))).map(|(k, _)| k.clone()).unwrap_or_else(|| "Nothing yet".into());
+ let (top_artist, top_album, top_song) = (best_of(&plays_by_artist), best_of(&plays_by_album), best_of(&plays_by_song));
+ let listened_min = (total_secs / 60.0).round() as u64;
+ let (track_count, album_count, artist_count) = (self.library.tracks.len(), albums.len(), artists.len());
+ let lt_live = self.listen_together.role == ListenRole::Hosting;
+ let room_code = self.listen_together.room_code.clone();
+
+ let (mut cover_req, mut photo_req, mut open_album, mut open_artist, mut play_list): (Vec<(String, TrackEntry)>, Vec<String>, Option<String>, Option<String>, Option<(Vec<TrackEntry>, bool)>) = (Vec::new(), Vec::new(), None, None, None);
+
+ ui.add_space(8.0);
+ // Android-style fading wash behind the header.
+ let wash_rect = egui::Rect::from_min_size(ui.cursor().min, egui::Vec2::new(ui.available_width(), 132.0));
+ paint_vertical_backdrop(ui.painter(), wash_rect, pal.accent.gamma_multiply(0.20), egui::Color32::TRANSPARENT);
+ ui.horizontal(|ui| {
+ nav.show(ui);
+ ui.label(egui::RichText::new("Home").size(26.0).strong().color(egui::Color32::WHITE));
+ ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+ // v1.08: the retired logo's spot is now the TIDAL-style search bar.
+ let (pill, pill_resp) = ui.allocate_exact_size(egui::Vec2::new(220.0, 28.0), egui::Sense::click());
+ ui.painter().rect_filled(pill, egui::CornerRadius::same(14), egui::Color32::from_rgb(30, 33, 40));
+ draw_icon(ui.painter(), IconKind::SearchGlass, egui::Pos2::new(pill.left() + 16.0, pill.center().y), 7.0, egui::Color32::from_gray(180));
+ ui.painter().text(egui::Pos2::new(pill.left() + 30.0, pill.center().y), egui::Align2::LEFT_CENTER, "Search", egui::FontId::proportional(11.5), egui::Color32::from_gray(150));
+ if pill_resp.clicked() { self.navigate_to(AppTab::Search); }
+ });
+ });
+ ui.label(egui::RichText::new(format!("{track_count} tracks · {album_count} albums · {artist_count} artists")).size(12.0).color(egui::Color32::from_gray(160)));
+ ui.add_space(4.0);
+ ui.horizontal(|ui| {
+ if ui.add(egui::Button::new(egui::RichText::new(if lt_live { format!("● Listen Room: {room_code}") } else { "Listen Together".into() }).size(12.0).color(if lt_live { egui::Color32::from_rgb(92, 224, 148) } else { egui::Color32::from_gray(205) })).fill(egui::Color32::from_rgb(24, 28, 36)).corner_radius(egui::CornerRadius::same(10))).clicked() {
+ self.show_listen_together = true;
+ }
+ });
+ ui.add_space(8.0);
+ ui.horizontal(|ui| {
+ if ui.add(egui::Button::new(egui::RichText::new("▶ Shuffle library").strong().color(egui::Color32::from_rgb(14, 16, 20))).fill(pal.accent).corner_radius(egui::CornerRadius::same(12))).clicked() {
+ play_list = Some((albums.iter().flat_map(|g| g.tracks.clone()).collect::<Vec<TrackEntry>>(), true));
+ }
+ if ui.button("♥ Favorites").clicked() {
+ play_list = Some((favorites.clone(), false));
+ }
+ if ui.button("Import from Spotify").clicked() {
+ self.show_spotify_import = true;
+ }
+ });
+ ui.add_space(4.0);
+
+ egui::ScrollArea::vertical().id_salt("android_home_scroll").auto_shrink([false, false]).show(ui, |ui| {
+ let covers = &self.library_cover_tex;
+ // Your Listening Experience - the Android library's live stat cards.
+ ui.add_space(4.0);
+ ui.label(egui::RichText::new("Your Listening Experience").size(16.0).strong().color(egui::Color32::WHITE));
+ ui.add_space(4.0);
+ egui::ScrollArea::horizontal().id_salt("home_stats_shelf").show(ui, |ui| {
+ ui.horizontal(|ui| {
+ home_stat_card(ui, &pal, Some(icon_tex), "MINUTES LISTENED", &format!("{listened_min}"), &format!("{total_plays} plays · All time"));
+ home_stat_card(ui, &pal, Some(icon_tex), "TOP ARTIST", &top_artist, "by plays");
+ home_stat_card(ui, &pal, Some(icon_tex), "TOP SONG", &top_song, "by plays");
+ home_stat_card(ui, &pal, Some(icon_tex), "TOP ALBUM", &top_album, "by plays");
+ });
+ });
+ ui.add_space(10.0);
+ // Albums shelf
+ ui.add_space(4.0);
+ ui.label(egui::RichText::new("Albums").size(16.0).strong().color(egui::Color32::WHITE));
+ ui.add_space(2.0);
+ egui::ScrollArea::horizontal().id_salt("home_albums_shelf").show(ui, |ui| {
+ ui.horizontal(|ui| {
+ for g in albums.iter().take(12) {
+ let (rect, resp) = ui.allocate_exact_size(egui::Vec2::new(136.0, 178.0), egui::Sense::click());
+ let cover = egui::Rect::from_min_size(rect.min, egui::Vec2::splat(128.0));
+ if let Some(tex) = covers.get(&g.cover_key()) {
+ ui.painter().image(tex.id(), cover, egui::Rect::from_min_max(egui::Pos2::ZERO, egui::Pos2::new(1.0, 1.0)), egui::Color32::WHITE);
+ } else {
+ ui.painter().rect_filled(cover, egui::CornerRadius::same(10), pal.button_fill);
+ let ini: String = g.name.split_whitespace().take(2).filter_map(|w| w.chars().next()).collect::<String>().to_uppercase();
+ ui.painter().text(cover.center(), egui::Align2::CENTER_CENTER, ini, egui::FontId::proportional(30.0), egui::Color32::from_white_alpha(190));
+ if cover.intersects(ui.clip_rect()) && cover_req.len() < 12 && !cover_req.iter().any(|(k, _)| k == &g.cover_key()) {
+ if let Some(t) = g.cover_track() { cover_req.push((g.cover_key(), t.clone())); }
+ }
+ }
+ ui.painter().text(egui::Pos2::new(cover.left(), cover.bottom() + 5.0), egui::Align2::LEFT_TOP, truncate_dock(&g.name, 18), egui::FontId::proportional(12.0), egui::Color32::WHITE);
+ ui.painter().text(egui::Pos2::new(cover.left(), cover.bottom() + 22.0), egui::Align2::LEFT_TOP, truncate_dock(&g.artist, 20), egui::FontId::proportional(10.0), egui::Color32::from_gray(155));
+ if resp.clicked() { open_album = Some(g.cover_key()); }
+ }
+ });
+ });
+ ui.add_space(10.0);
+ // Artists shelf
+ ui.label(egui::RichText::new("Artists").size(16.0).strong().color(egui::Color32::WHITE));
+ ui.add_space(2.0);
+ egui::ScrollArea::horizontal().id_salt("home_artists_shelf").show(ui, |ui| {
+ ui.horizontal(|ui| {
+ for a in artists.iter().take(14) {
+ let name = &a.name;
+ let songs = a.songs;
+ let (rect, resp) = ui.allocate_exact_size(egui::Vec2::new(116.0, 138.0), egui::Sense::click());
+ let avatar = egui::Rect::from_center_size(egui::Pos2::new(rect.center().x, rect.top() + 50.0), egui::Vec2::splat(96.0));
+ if let Some(tex) = self.artist_photo_tex.get(&artist_key(name)) {
+ ui.put(avatar, egui::Image::new((tex.id(), avatar.size())).corner_radius(egui::CornerRadius::same(48)));
+ } else {
+ ui.painter().circle_filled(avatar.center(), 48.0, mix_color(pal.button_fill, pal.accent, 0.30));
+ let ini: String = name.split_whitespace().take(2).filter_map(|w| w.chars().next()).collect::<String>().to_uppercase();
+ ui.painter().text(avatar.center(), egui::Align2::CENTER_CENTER, ini, egui::FontId::proportional(30.0), egui::Color32::WHITE);
+ if photo_req.len() < 3 && !photo_req.contains(name) { photo_req.push(name.clone()); }
+ }
+ ui.painter().circle_stroke(avatar.center(), 48.0, egui::Stroke::new(1.0_f32, egui::Color32::from_white_alpha(22)));
+ ui.painter().text(egui::Pos2::new(rect.center().x, avatar.bottom() + 8.0), egui::Align2::CENTER_TOP, truncate_dock(name, 15), egui::FontId::proportional(11.0), egui::Color32::from_gray(210));
+ ui.painter().text(egui::Pos2::new(rect.center().x, avatar.bottom() + 22.0), egui::Align2::CENTER_TOP, format!("{songs} songs"), egui::FontId::proportional(9.5), egui::Color32::from_gray(140));
+ if resp.clicked() { open_artist = Some(name.clone()); }
+ }
+ });
+ });
+ // Recently played shelf
+ if !recent.is_empty() {
+ ui.add_space(10.0);
+ ui.label(egui::RichText::new("Recently played").size(16.0).strong().color(egui::Color32::WHITE));
+ ui.add_space(2.0);
+ for t in recent.iter() {
+ let (rect, resp) = ui.allocate_exact_size(egui::Vec2::new(ui.available_width(), 44.0), egui::Sense::click());
+ if resp.hovered() { ui.painter().rect_filled(rect, egui::CornerRadius::same(8), egui::Color32::from_white_alpha(12)); }
+ let thumb = egui::Rect::from_center_size(egui::Pos2::new(rect.left() + 22.0, rect.center().y), egui::Vec2::splat(36.0));
+ let key = format!("{}|{}|{}", t.album.trim().to_lowercase(), primary_artist_name(&t.artist).trim().to_lowercase(), t.year.clone().unwrap_or_default());
+ if let Some(tex) = covers.get(&key) {
+ ui.painter().image(tex.id(), thumb, egui::Rect::from_min_max(egui::Pos2::ZERO, egui::Pos2::new(1.0, 1.0)), egui::Color32::WHITE);
+ } else {
+ ui.painter().rect_filled(thumb, egui::CornerRadius::same(6), pal.button_fill);
+ let ini: String = t.title.split_whitespace().take(2).filter_map(|w| w.chars().next()).collect::<String>().to_uppercase();
+ ui.painter().text(thumb.center(), egui::Align2::CENTER_CENTER, ini, egui::FontId::proportional(13.0), egui::Color32::from_white_alpha(170));
+ if cover_req.len() < 12 && !cover_req.iter().any(|(k, _)| k == &key) { cover_req.push((key.clone(), t.clone())); }
+ }
+ ui.painter().text(egui::Pos2::new(rect.left() + 48.0, rect.center().y - 7.0), egui::Align2::LEFT_CENTER, truncate_dock(&t.title, 40), egui::FontId::proportional(12.5), egui::Color32::WHITE);
+ ui.painter().text(egui::Pos2::new(rect.left() + 48.0, rect.center().y + 8.0), egui::Align2::LEFT_CENTER, truncate_dock(&t.artist, 30), egui::FontId::proportional(10.0), egui::Color32::from_gray(150));
+ if resp.clicked() { play_list = Some((vec![t.clone()], false)); }
+ }
+ }
+ });
+ for (key, track) in cover_req { self.spawn_library_cover_load(key, &track); }
+ for artist in photo_req { self.spawn_artist_photo_load(&artist); }
+ if let Some(k) = open_album { self.library_ui.open_section(LibrarySection::Albums); self.library_ui.open_album_page(k); self.navigate_to(AppTab::Library); }
+ if let Some(a) = open_artist { self.library_ui.open_section(LibrarySection::Artists); self.library_ui.open_artist_page(a); self.navigate_to(AppTab::Library); }
+ if let Some((tracks, shuffle)) = play_list {
+ if !tracks.is_empty() {
+ self.video_engine.stop();
+ self.player.play_queue(tracks, 0);
+ if shuffle { self.player.enable_smart_shuffle_sync(); }
+ self.navigate_to(AppTab::NowPlaying);
+ }
+ }
+ if self.show_spotify_import {
+ let mut open = true;
+ let mut do_import = false;
+ egui::Window::new("Import from Spotify").collapsible(false).resizable(false).open(&mut open).anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO).show(ui.ctx(), |ui| {
+ ui.label(egui::RichText::new("Paste a Spotify playlist link. Matching songs are added to your library.").size(11.5).color(egui::Color32::from_gray(170)));
+ ui.add(egui::TextEdit::singleline(&mut self.settings_ui.spotify_playlist_url).hint_text("https://open.spotify.com/playlist/...").desired_width(360.0));
+ ui.horizontal(|ui| {
+ if ui.button("Import").clicked() && !self.settings_ui.spotify_playlist_url.trim().is_empty() { do_import = true; }
+ });
+ if !self.settings_ui.spotify_status.is_empty() { ui.label(egui::RichText::new(&self.settings_ui.spotify_status).size(11.5).color(egui::Color32::from_gray(190))); }
+ });
+ if do_import { let url = self.settings_ui.spotify_playlist_url.clone(); self.start_spotify_import(url); self.show_spotify_import = false; }
+ if !open { self.show_spotify_import = false; }
+ }
+ }
+
+ fn start_spotify_import(&mut self, url: String) {
+ self.settings_ui.spotify_status = "Importing Spotify playlist...".into();
+ let tx = self.bg_tx.clone();
+ let token = self.vault.spotify_access_token.clone();
+ thread::spawn(move || {
+ let res = import_spotify_playlist(&url, &token).map(|(n, list)| {
+ (n, list.into_iter().map(|t| (t.title, t.artist, t.album)).collect())
+ });
+ let _ = tx.send(BgTaskResult::SpotifyImported(res));
+ });
+ }
+
+ fn rechord_icon_texture(&mut self, ctx: &egui::Context) -> egui::TextureHandle {
+ if let Some(tex) = &self.rechord_icon_tex { return tex.clone(); }
+ let tex = match image::load_from_memory(include_bytes!("../assets/rechord_icon.png")) {
+ Ok(img) => {
+ let rgba = img.to_rgba8();
+ ctx.load_texture("rechord_app_icon", egui::ColorImage::from_rgba_unmultiplied([rgba.width() as usize, rgba.height() as usize], rgba.as_raw()), egui::TextureOptions::LINEAR)
+ }
+ Err(_) => ctx.load_texture("rechord_app_icon", egui::ColorImage::from_rgba_unmultiplied([1, 1], &[0, 0, 0, 0]), egui::TextureOptions::LINEAR),
+ };
+ self.rechord_icon_tex = Some(tex.clone());
+ tex
+ }
+
+ fn navigate_to(&mut self, tab: AppTab) {
+ if self.active_tab != tab {
+ self.show_audio_output = false;
+ self.nav_back.push(self.active_tab);
+ if self.nav_back.len() > 32 {
+ self.nav_back.remove(0);
+ }
+ self.nav_forward.clear();
+ self.active_tab = tab;
+ }
+ }
+
+ /// v1.05 rebuild: Back/Forward first walk the Media Library sub-menu
+ /// history; only when it is empty do they fall back to tab history.
+ fn go_back(&mut self) {
+ if self.active_tab == AppTab::Library && self.library_ui.sub_back() { return; }
+ self.navigate_back();
+ }
+ fn go_forward(&mut self) {
+ if self.active_tab == AppTab::Library && self.library_ui.sub_forward() { return; }
+ self.navigate_forward();
+ }
+
+ fn navigate_back(&mut self) {
+ if let Some(prev) = self.nav_back.pop() {
+ self.nav_forward.push(self.active_tab);
+ self.active_tab = prev;
+ }
+ }
+
+ fn navigate_forward(&mut self) {
+ if let Some(next) = self.nav_forward.pop() {
+ self.nav_back.push(self.active_tab);
+ self.active_tab = next;
+ }
+ }
+
+ /// v1.06 rebuild: persistent artist-photo cache path. Hashing the name keeps
+ /// it collision-free on disk while the readable slug keeps it debuggable.
+ fn artist_photo_cache_path(name: &str) -> PathBuf {
+ use std::hash::{Hash, Hasher};
+ let mut h = std::collections::hash_map::DefaultHasher::new();
+ name.trim().to_lowercase().hash(&mut h);
+ let slug: String = name.trim().to_lowercase().chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '_' }).take(40).collect();
+ data_root_dir().join("cache").join("artists").join(format!("{slug}_{:08x}.img", h.finish() as u32))
+ }
+
+ /// v1.06.02: pulls an artist's YouTube Music photo and caches it as a texture.
+ /// Identity is `artist_key`, so spelling variants share one photo; a photo
+ /// that is already cached is never queried or replaced again.
+ fn spawn_artist_photo_load(&mut self, artist: &str) {
+ let name = artist.trim().to_string();
+ let photo_key = artist_key(&name);
+ if name.is_empty() || self.artist_photo_tex.contains_key(&photo_key) { return; }
+ let key = format!("artistphoto:{photo_key}");
+ if self.cover_pending.contains(&key) || self.cover_failed.contains(&key) { return; }
+ self.cover_pending.insert(key.clone());
+ let tx = self.bg_tx.clone();
+ let cookie = self.vault.ytm_cookie_header.clone();
+ thread::spawn(move || {
+ let cache_file = Self::artist_photo_cache_path(&photo_key);
+ let result = (|| -> Result<(u32, u32, Vec<u8>), String> {
+ // Disk cache first: an artist image is pulled once, not every launch.
+ let bytes = match std::fs::read(&cache_file) {
+ Ok(b) if !b.is_empty() => b,
+ _ => {
+ let url = search_youtube_music_artist_photo(&name, &cookie).ok_or("no YouTube Music artist photo")?;
+ let resp = ureq::get(&url).call().map_err(|e| e.to_string())?;
+ let mut bytes = Vec::new();
+ std::io::Read::read_to_end(&mut resp.into_reader(), &mut bytes).map_err(|e| e.to_string())?;
+ // Persist immediately so a newly discovered artist never lags again.
+ if let Some(dir) = cache_file.parent() { let _ = std::fs::create_dir_all(dir); }
+ let _ = std::fs::write(&cache_file, &bytes);
+ bytes
+ }
+ };
+ let img = image::load_from_memory(&bytes).map_err(|e| e.to_string())?.thumbnail(256, 256);
+ let rgba = img.to_rgba8();
+ Ok((rgba.width(), rgba.height(), rgba.into_raw()))
+ })();
+ let _ = tx.send(BgTaskResult::CoverDownloaded { key, result });
+ });
+ }
+
+ /// v1.05: loads an album-grid/page cover off-thread - embedded art first,
+ /// then the TIDAL/YouTube artwork URL - keyed "libcover:<album key>".
+ fn spawn_library_cover_load(&mut self, album_key: String, track: &TrackEntry) {
+ let key = format!("libcover:{album_key}");
+ if self.library_cover_tex.contains_key(&album_key) || self.cover_pending.contains(&key) || self.cover_failed.contains(&key) {
+ return;
+ }
+ let path_opt = track.file_path.as_ref().map(PathBuf::from);
+ let url_opt = track.cover_url.clone().map(|u| upgrade_artwork_url(&u)).filter(|u| !u.is_empty());
+ if path_opt.is_none() && url_opt.is_none() {
+ return;
+ }
+ self.cover_pending.insert(key.clone());
+ let tx = self.bg_tx.clone();
+ thread::spawn(move || {
+ let raw = path_opt
+ .as_deref()
+ .and_then(extract_cover_art_bytes)
+ .or_else(|| {
+ url_opt.and_then(|u| {
+ let resp = ureq::get(&u).call().ok()?;
+ let mut buf = Vec::new();
+ std::io::Read::read_to_end(&mut resp.into_reader(), &mut buf).ok()?;
+ Some(buf)
+ })
+ });
+ let result = (|| -> Result<(u32, u32, Vec<u8>), String> {
+ let bytes = raw.ok_or("no cover art")?;
+ let img = image::load_from_memory(&bytes).map_err(|e| e.to_string())?.thumbnail(512, 512);
+ let rgba = img.to_rgba8();
+ Ok((rgba.width(), rgba.height(), rgba.into_raw()))
+ })();
+ let _ = tx.send(BgTaskResult::CoverDownloaded { key, result });
+ });
+ }
+
+ /// Downloads cover art off-thread (key "album:<url>") and delivers
+ /// decoded RGBA via `CoverDownloaded`.
+ fn spawn_cover_download(&mut self, key: String, url: String) {
+ let url = upgrade_artwork_url(&url);
+ if url.is_empty() {
+ return;
+ }
+ if let Some(u) = key.strip_prefix("album:") {
+ if self.album_cover_key == u {
+ return;
+ }
+ self.album_cover_key = u.to_string();
+ self.album_cover_tex = None;
+ }
+ if self.cover_pending.contains(&key) || self.cover_failed.contains(&key) {
+ return;
+ }
+ self.cover_pending.insert(key.clone());
+ let is_card_thumb = key.starts_with("feat:");
+ let tx = self.bg_tx.clone();
+ thread::spawn(move || {
+ static COVER_AGENT: std::sync::OnceLock<ureq::Agent> = std::sync::OnceLock::new();
+ let agent = COVER_AGENT.get_or_init(|| {
+ ureq::AgentBuilder::new()
+ .timeout_connect(Duration::from_secs(6))
+ .timeout_read(Duration::from_secs(10))
+ .build()
+ });
+ let result = (|| -> Result<(u32, u32, Vec<u8>), String> {
+ let resp = agent
+ .get(&url)
+ .set("User-Agent", "ReChord-PC/1.0.0")
+ .call()
+ .map_err(|e| e.to_string())?;
+ let mut reader = resp.into_reader();
+ let mut bytes = Vec::new();
+ std::io::Read::read_to_end(&mut reader, &mut bytes).map_err(|e| e.to_string())?;
+ let img = image::load_from_memory(&bytes).map_err(|e| e.to_string())?;
+ let processed = if is_card_thumb && (img.width() > 320 || img.height() > 320) {
+ img.thumbnail(320, 320)
+ } else {
+ img
+ };
+ let rgba = processed.to_rgba8();
+ Ok((rgba.width(), rgba.height(), rgba.into_raw()))
+ })();
+ let _ = tx.send(BgTaskResult::CoverDownloaded { key, result });
+ });
+ }
+
+ fn persist_config(&mut self) {
+ if let Ok(peq) = self.shared_peq.read() {
+ self.config.active_peq = peq.clone();
+ }
+ self.config.active_device_id = self.player.active_device_id.clone();
+ self.config.vinyl_finish_index = self.vinyl.finish as usize;
+ self.config.vinyl_color_mode_index = self.vinyl.color_mode as usize;
+ self.config.vinyl_custom_color = self.vinyl.custom_color;
+ self.config.layout_is_poster = self.layout == PlayerLayout::Poster;
+ self.config.library_sort_mode = self.library_ui.sort_mode;
+ let _ = save_config(&self.config);
+ }
+
+ fn play_track_or_video(&mut self, track: TrackEntry) {
+ if track.is_video() {
+ self.player.stop_playback();
+ self.video_audio_active = false;
+ if let Some(ref path_str) = track.file_path {
+ let video_path = PathBuf::from(path_str);
+ let tx = self.bg_tx.clone();
+ let cache_dir = data_root_dir().join("cache").join("video_audio");
+ let track_for_audio = track.clone();
+ let vp = video_path.clone();
+ thread::spawn(move || {
+ let res = rechord_pc::video::extract_audio_to_cache(&vp, &cache_dir);
+ let _ = tx.send(BgTaskResult::VideoAudioReady {
+ track: track_for_audio,
+ video_path: vp,
+ result: res,
+ });
+ });
+ self.navigate_to(AppTab::NowPlaying);
+ }
+ } else {
+ self.video_engine.stop();
+ self.video_audio_active = false;
+ self.player.play_queue(vec![track], 0);
+ self.navigate_to(AppTab::NowPlaying);
+ }
+ }
+
+ fn select_device(&mut self, id: &str) {
+ if let Some(dev) = self.devices.iter().find(|d| d.id == id).cloned() {
+ if let Some(prev_id) = self.player.active_device_id.clone() {
+ self.config
+ .per_dac_volume
+ .insert(prev_id, self.player.volume_01);
+ }
+
+ let target_vol = self
+ .config
+ .per_dac_volume
+ .get(&dev.id)
+ .copied()
+ .unwrap_or(if dev.is_external_usb_dac { 1.0 } else { 0.72 });
+ self.player.set_volume(target_vol);
+
+ let use_exclusive = dev.is_external_usb_dac && self.config.prefer_exclusive_usb;
+ if let Ok(mut snap) = self.player.telemetry.write() {
+ snap.device_brand = dev.brand.clone();
+ snap.device_name = dev.display_label.clone();
+ snap.is_external_usb_dac = dev.is_external_usb_dac;
+ snap.backend = if use_exclusive {
+ OutputBackend::WasapiExclusivePolled
+ } else {
+ OutputBackend::SharedOsMixer
+ };
+ snap.output_valid_bits = dev.max_bit_depth.min(24);
+ }
+ if dev.is_external_usb_dac {
+ self.spatial_audio = false;
+ }
+ self.player
+ .switch_output_device(Some(dev.id), use_exclusive);
+ self.persist_config();
+ }
+ }
+
+ fn sync_discord_presence(&mut self) {
+ if let Some(track) = self.player.current_track().cloned() {
+ if track.is_video() {
+ self.discord.clear();
+ return;
+ }
+ let quality = if let Ok(snap) = self.player.telemetry.read() {
+ snap.quality_tier_label().to_string()
+ } else {
+ track.quality_short()
+ };
+ self.discord.update_now_playing(
+ &track.title,
+ &track.artist,
+ &quality,
+ self.player.is_playing,
+ );
+ } else {
+ self.discord.clear();
+ }
+ }
+
+ fn sync_listen_together(&mut self) {
+ // If the relay worker died (room purged / terminal relay error),
+ // stop advertising its room code before mirroring anything.
+ self.listen_together.reconcile_worker_exit();
+ self.listen_together.sync_active_relay();
+ // Mirror relay-driven room code/status (updated on the relay thread)
+ // into the UI-facing fields read by the modal/sidebar/settings.
+ if let Ok(st) = self.listen_together.shared_state.read() {
+ if !st.room_code.is_empty() && self.listen_together.room_code != st.room_code {
+ self.listen_together.room_code = st.room_code.clone();
+ }
+ }
+ self.listen_together.status_text = self.listen_together.status_shared_string();
+ // Retire stale transient feedback ("Creating your room…", "Joining
+ // room…") once the relay reports Connected — otherwise the modal
+ // kept showing the red "Creating…" warning forever next to a live
+ // room code, making a working room look broken.
+ if self.listen_together.status_text.starts_with("Connected to room")
+ && (self.listen_ui.feedback.starts_with("Creating your room")
+ || self.listen_ui.feedback.starts_with("Joining room"))
+ {
+ self.listen_ui.feedback.clear();
+ }
+ // Terminal relay errors must clear optimistic feedback too —
+ // otherwise "Joining room …" hides "No party with that code" in
+ // the modal and the join looks like a hang instead of a rejection.
+ let relay_status = &self.listen_together.status_text;
+ if (self.listen_together.status_is_terminal_error() || relay_status.starts_with("No party")
+ || relay_status.starts_with("That party")
+ || relay_status.contains("denied"))
+ && !self.listen_ui.feedback.is_empty()
+ {
+ self.listen_ui.feedback.clear();
+ }
+
+ if self.listen_together.role == ListenRole::Hosting {
+ if self.last_host_publish_check.elapsed() >= Duration::from_millis(200) {
+ self.last_host_publish_check = Instant::now();
+ if let Some(idx) = self.player.current_index {
+ let mut queue = self.player.queue.clone();
+ let pos = self.player.position_ms();
+ let playing = self.player.is_playing;
+ // Crossplay: the relay drops tracks whose videoId is empty
+ // (its TrackFromWire returns nil), so a phone/BitChord guest
+ // joining a PC host that is playing a local file sees an
+ // empty room. Resolve a YouTube Music id for the host track
+ // in the background (once per library track) and publish
+ // with it; guests then stream the same song from YouTube.
+ if let Some(track) = queue.get(idx).cloned() {
+ let has_vid = track
+ .youtube_video_id
+ .as_deref()
+ .map(|v| !v.is_empty())
+ .unwrap_or(false);
+ if !has_vid {
+ if let Some(vid) = self.host_resolved_vids.get(&track.id).cloned() {
+ queue[idx].youtube_video_id = Some(vid);
+ } else if !self.host_resolve_tried.contains(&track.id) {
+ self.host_resolve_tried.insert(track.id.clone());
+ let tx = self.bg_tx.clone();
+ let cookie = self.vault.ytm_cookie_header.clone();
+ let q = format!("{} {}", track.artist, track.title);
+ let track_id = track.id.clone();
+ thread::spawn(move || {
+ let mut res = search_youtube_music_songs(&q, &cookie)
+ .ok()
+ .and_then(|mut v| {
+ if v.is_empty() { None } else { Some(v.swap_remove(0).video_id) }
+ });
+ // A local file needs SOME YouTube id to be shared; widen the
+ // query to full video search when the music search is empty.
+ if res.is_none() {
+ res = search_youtube_music_videos(&q, &cookie)
+ .ok()
+ .and_then(|mut v| if v.is_empty() { None } else { Some(v.swap_remove(0).video_id) });
+ }
+ let _ = tx.send(BgTaskResult::HostTrackResolved {
+ track_id,
+ video_id: res,
+ });
+ });
+ }
+ }
+ }
+ self.listen_together
+ .publish_host_playback(&queue, idx, playing, pos);
+ }
+ }
+ } else if matches!(self.listen_together.role, ListenRole::Joined { .. })
+ && self.last_listen_poll.elapsed() >= Duration::from_secs(1)
+ {
+ self.last_listen_poll = Instant::now();
+ if let Some(Ok(remote)) = self.listen_together.poll_joined_room() {
+ let cur = self.player.current_track().cloned();
+ let same_track = cur
+ .as_ref()
+ .map(|t| {
+ t.title.eq_ignore_ascii_case(&remote.track_title)
+ && t.artist.eq_ignore_ascii_case(&remote.track_artist)
+ })
+ .unwrap_or(false);
+ let remote_key = format!(
+ "{}|{}",
+ remote.track_title.to_lowercase(),
+ remote.track_artist.to_lowercase()
+ );
+ if !remote.track_title.is_empty()
+ && !same_track
+ && self.guest_resolve_key != remote_key
+ {
+ self.guest_resolve_key = remote_key.clone();
+ if let Some(local) = self
+ .library
+ .tracks
+ .iter()
+ .find(|t| {
+ t.title.eq_ignore_ascii_case(&remote.track_title)
+ && t.artist.eq_ignore_ascii_case(&remote.track_artist)
+ })
+ .cloned()
+ {
+ self.player.play_queue(vec![local], 0);
+ } else if let Some(vid) = remote
+ .youtube_video_id
+ .clone()
+ .filter(|v| !v.is_empty())
+ {
+ let item = YtmSearchItem { is_video: false,
+ video_id: vid,
+ title: remote.track_title.clone(),
+ artist: remote.track_artist.clone(),
+ album: remote.track_album.clone(),
+ duration_str: String::new(),
+ duration_secs: remote.duration_ms as f64 / 1000.0,
+ thumbnail_url: None,
+ };
+ self.spawn_play_ytm_item(item);
+ } else {
+ let tx = self.bg_tx.clone();
+ let cookie = self.vault.ytm_cookie_header.clone();
+ let q = format!("{} {}", remote.track_artist, remote.track_title);
+ thread::spawn(move || {
+ let res = search_youtube_music_songs(&q, &cookie)
+ .ok()
+ .and_then(|mut v| {
+ if v.is_empty() {
+ None
+ } else {
+ Some(v.swap_remove(0))
+ }
+ });
+ let _ = tx.send(BgTaskResult::GuestResolved(res));
+ });
+ }
+ }
+ if !same_track {
+ self.last_guest_seek = Instant::now();
+ } else {
+ if remote.is_playing != self.player.is_playing
+ && self.player.current_track().is_some()
+ {
+ self.player.toggle_play_pause();
+ }
+ let local_ms = self.player.position_ms();
+ let drift = local_ms.abs_diff(remote.position_ms);
+ if drift > 1500
+ && remote.duration_ms > 0
+ && self.last_guest_seek.elapsed() >= Duration::from_millis(2500)
+ {
+ self.last_guest_seek = Instant::now();
+ self.player.seek_to_ms(remote.position_ms);
+ }
+ }
+ }
+ }
+ }
+
+ /// Auto-fill on queue end for search-originated tracks: when a YouTube
+ /// Music search play ends with the queue exhausted (QueueEnded only
+ /// fires under sequential + RepeatOff — repeat/shuffle never end the
+ /// queue), fetch related songs (other artists first), cache the first
+ /// in the background and start it, then keep appending more as they
+ /// download. Recommended tracks are themselves ytm:: entries, so their
+ /// own endings refill again (radio-style chaining); each seed is
+ /// attempted once. Manual Stop never emits QueueEnded, so stopping
+ /// playback always stops the chain.
+ fn is_stream_seed_eligible(seed: &TrackEntry) -> bool {
+ seed.id.starts_with("ytm::")
+ || seed.id.starts_with("tidal::")
+ || seed
+ .youtube_video_id
+ .as_deref()
+ .map(|v| !v.is_empty())
+ .unwrap_or(false)
+ || seed.source_label.contains("Add-on")
+ || seed.source_label.contains("YouTube")
+ || seed.source_label.contains("Recommended")
+ || seed.source_label.starts_with("Spotify")
+ }
+
+ fn maybe_start_recommendations(&mut self, start_immediately_if_stopped: bool) {
+ if self.video_engine.is_active() {
+ return;
+ }
+ // Anchor the chain to the track the queue started from, not to whatever
+ // is playing now: otherwise every track becomes a new seed and the
+ // queue grows without bound.
+ let Some(seed) = self.player.queue.first().cloned() else {
+ return;
+ };
+ if !Self::is_stream_seed_eligible(&seed) {
+ return;
+ }
+ if self.rec_chain_seed_id != seed.id {
+ self.rec_chain_seed_id = seed.id.clone();
+ self.rec_chain_added = 0;
+ self.rec_chain_in_flight = false;
+ self.rec_chain_failed = false;
+ }
+ if self.rec_chain_in_flight || self.rec_chain_failed {
+ return;
+ }
+ // Rule: searched song as track 1 + 49 recommendations, then 50 more
+ // whenever 5 or fewer songs remain.
+ let batch = if self.rec_chain_added == 0 { 49 } else { 50 };
+ let seed_vid = seed
+ .youtube_video_id
+ .clone()
+ .filter(|v| !v.is_empty())
+ .or_else(|| seed.id.strip_prefix("ytm::").map(|s| s.to_string()))
+ .filter(|v| !v.is_empty())
+ .unwrap_or_default();
+ let tx = self.bg_tx.clone();
+ let cookie = self.vault.ytm_cookie_header.clone();
+ let tidal_base = rechord_pc::integrations::tidal::tidal_base_url(
+ &self.config.tidal_manifest_url,
+ &self.config.tidal_addon_json,
+ );
+ let addons_snap = self.addons.clone();
+ let vault_snap = self.vault.clone();
+ let seed_id = seed.id.clone();
+ let seed_artist = seed.artist.clone();
+ let seed_title = seed.title.clone();
+ self.rec_chain_in_flight = true;
+
+ thread::spawn(move || {
+ let items = fetch_recommendation_items(&seed_vid, &seed_artist, &seed_title, &cookie);
+ if items.is_empty() {
+ let _ = tx.send(BgTaskResult::RecommendationsFailed {
+ seed_id,
+ msg: "No related songs found for this track.".to_string(),
+ });
+ return;
+ }
+ let cache_dir = rechord_pc::storage::persistence::data_root_dir().join("cache");
+ let make_tidal_stub = |it: &YtmSearchItem| -> TrackEntry {
+ if !tidal_base.trim().is_empty() {
+ if let Ok(hits) = rechord_pc::integrations::tidal::tidal_search_exact(&tidal_base, &it.title, &it.artist, &it.album, it.duration_secs) {
+ if let Some(t) = hits.into_iter().next() {
+ let is_hires = rechord_pc::integrations::tidal::is_hires_quality(&t.audio_quality);
+ let is_flac = t.format.eq_ignore_ascii_case("flac") || is_hires || t.audio_quality.eq_ignore_ascii_case("LOSSLESS");
+ return TrackEntry {
+ id: format!("tidal::{}", t.opaque_id),
+ title: if t.title.is_empty() { it.title.clone() } else { t.title },
+ artist: if t.artist.is_empty() { it.artist.clone() } else { t.artist },
+ album: if t.album.is_empty() { it.album.clone() } else { t.album },
+ genre: String::new(), year: None, track_number: None,
+ duration_secs: if t.duration_secs > 0.0 { t.duration_secs } else { it.duration_secs },
+ format: if is_flac { "FLAC".into() } else { t.format.to_uppercase() },
+ sample_rate: if is_hires { 96_000 } else { 44_100 },
+ bit_depth: if is_flac { Some(if is_hires { 24 } else { 16 }) } else { None },
+ bitrate_kbps: if is_hires { 4608 } else if is_flac { 1411 } else { 320 },
+ channels: 2, media_kind: rechord_pc::library::MediaKind::Audio,
+ video_width: 0, video_height: 0, video_fps: 0.0, video_is_hdr: false,
+ file_path: None, stream_url: None,
+ youtube_video_id: Some(it.video_id.clone()),
+ source_label: "Recommended \u{00b7} Add-on".into(),
+ favorite: false, star_rating: 0, play_count: 0, last_played_epoch_secs: 0, added_epoch_secs: 0,
+ cover_url: t.artwork_url.or_else(|| it.thumbnail_url.clone()),
+ };
+ }
+ }
+ }
+ it.to_track_entry(None, "Recommended (Add-on / YTM)")
+ };
+
+ if start_immediately_if_stopped {
+ let mut first_ready: Option<TrackEntry> = None;
+ let mut rest_entries = Vec::new();
+ let mut last_err = String::new();
+ for item in items.into_iter().take(batch) {
+ if first_ready.is_none() {
+ match resolve_recommendation_audio(
+ &item.title, &item.artist, &item.album, &item.video_id,
+ item.duration_secs, item.thumbnail_url.clone(),
+ &tidal_base, &addons_snap, &vault_snap, &cache_dir,
+ ) {
+ Ok(entry) => first_ready = Some(entry),
+ Err(e) => last_err = e,
+ }
+ } else {
+ rest_entries.push(make_tidal_stub(&item));
+ }
+ }
+ if let Some(first) = first_ready {
+ let mut all = vec![first];
+ all.extend(rest_entries);
+ let _ = tx.send(BgTaskResult::RecommendationsLoaded { seed_id, entries: all });
+ } else {
+ let _ = tx.send(BgTaskResult::RecommendationsFailed {
+ seed_id,
+ msg: format!("Could not stream recommended songs: {last_err}"),
+ });
+ }
+ } else {
+ let top_items: Vec<YtmSearchItem> = items.into_iter().take(batch).collect();
+ let mut queued_entries = Vec::with_capacity(top_items.len());
+ if let Some(first) = top_items.first() {
+ if let Ok(ready) = resolve_recommendation_audio(
+ &first.title, &first.artist, &first.album, &first.video_id,
+ first.duration_secs, first.thumbnail_url.clone(),
+ &tidal_base, &addons_snap, &vault_snap, &cache_dir,
+ ) {
+ queued_entries.push(ready);
+ } else {
+ queued_entries.push(make_tidal_stub(first));
+ }
+ }
+ for chunk in top_items.iter().skip(1).collect::<Vec<_>>().chunks(5) {
+ let resolved_chunk: Vec<TrackEntry> = std::thread::scope(|s| {
+ let handles: Vec<_> = chunk
+ .iter()
+ .map(|&it| s.spawn(|| make_tidal_stub(it)))
+ .collect();
+ handles
+ .into_iter()
+ .filter_map(|h| h.join().ok())
+ .collect()
+ });
+ queued_entries.extend(resolved_chunk);
+ }
+ let _ = tx.send(BgTaskResult::RecommendationsAppended { seed_id, entries: queued_entries });
+ }
+ });
+ }
+
+ fn spawn_resolve_queued_track(&mut self, queue_index: usize, track: TrackEntry) {
+ let tidal_base = rechord_pc::integrations::tidal::tidal_base_url(
+ &self.config.tidal_manifest_url,
+ &self.config.tidal_addon_json,
+ );
+ self.search_ui.caching_video_id = track.youtube_video_id.clone();
+ self.search_ui.status_text = if tidal_base.trim().is_empty() {
+ format!("Buffering \"{}\" from YouTube Music\u{2026}", track.title)
+ } else {
+ format!("Resolving \"{}\" via Add-on (16/24-bit FLAC)\u{2026}", track.title)
+ };
+ let tx = self.bg_tx.clone();
+ let addons_snap = self.addons.clone();
+ let vault_snap = self.vault.clone();
+ let cache_dir = rechord_pc::storage::persistence::data_root_dir().join("cache");
+ let vid = track
+ .youtube_video_id
+ .clone()
+ .or_else(|| track.id.strip_prefix("ytm::").map(|s| s.to_string()))
+ .unwrap_or_default();
+ let requested_id = track.id.clone();
+
+ thread::spawn(move || {
+ let res = resolve_recommendation_audio(
+ &track.title,
+ &track.artist,
+ &track.album,
+ &vid,
+ track.duration_secs,
+ track.cover_url.clone(),
+ &tidal_base,
+ &addons_snap,
+ &vault_snap,
+ &cache_dir,
+ );
+ let _ = tx.send(BgTaskResult::QueuedTrackResolved {
+ queue_index,
+ requested_id,
+ result: res,
+ });
+ });
+ }
+
+ fn start_library_scan(&mut self, label: String) {
+ if self.library_scanning {
+ return;
+ }
+ self.library_scanning = true;
+ let tx = self.bg_tx.clone();
+ let folders = self.library.watched_folders.clone();
+ let tracks = self.library.tracks.clone();
+ thread::spawn(move || {
+ // Pure scan off the UI thread: the window keeps painting (and the
+ // Loading.gif spinner keeps spinning) instead of "Not Responding".
+ let (tracks, added) = MediaLibrary::scan_folders(&folders, &tracks);
+ let _ = tx.send(BgTaskResult::LibraryScanDone { tracks, added, label });
+ });
+ }
+
+ fn spawn_stream_download(&mut self, track: TrackEntry) {
+ let Some(vid) = track
+ .youtube_video_id
+ .clone()
+ .filter(|v| !v.is_empty())
+ .or_else(|| track.id.strip_prefix("ytm::").map(|s| s.to_string()))
+ else {
+ self.search_ui.status_text = format!("Cannot download \"{}\": no YouTube id.", track.title);
+ return;
+ };
+ let dest_dir = self.config.effective_downloads_dir_for(&self.library.watched_folders);
+ let cap_720p = self.config.video_quality_cap_720p;
+ let cache_dir = data_root_dir().join("cache");
+ let tx = self.bg_tx.clone();
+ let addons_snap = self.addons.clone();
+ let vault_snap = self.vault.clone();
+ self.search_ui.status_text =
+ format!("Downloading \"{}\" to {}...", track.title, dest_dir.display());
+ thread::spawn(move || {
+ let res = (|| -> Result<TrackEntry, String> {
+ std::fs::create_dir_all(&dest_dir)
+ .map_err(|e| format!("Cannot create downloads folder: {e}"))?;
+ let artist = rechord_pc::integrations::tidal::sanitize_filename(&track.artist);
+ let title = rechord_pc::integrations::tidal::sanitize_filename(&track.title);
+ if track.is_video() {
+ let cached = download_video_mp4(&vid, &cache_dir.join("videos"), cap_720p)?;
+ let dest = dest_dir.join(format!("{artist} - {title}.mp4"));
+ if cached != dest {
+ std::fs::copy(&cached, &dest)
+ .map_err(|e| format!("Could not copy video download: {e}"))?;
+ }
+ let mut entry = rechord_pc::library::probe_local_video_entry(&dest, &track.id);
+ entry.title = track.title.clone();
+ entry.artist = track.artist.clone();
+ entry.album = track.album.clone();
+ entry.cover_url = track.cover_url.clone();
+ entry.youtube_video_id = Some(vid);
+ entry.source_label = "Downloaded \u{00b7} YouTube".into();
+ return Ok(entry);
+ }
+ let addon_hit = addons_snap.resolve_hires_stream(
+ &vault_snap,
+ &track.title,
+ &track.artist,
+ &track.album,
+ &vid,
+ );
+ let url = addon_hit.as_ref().map(|(_, u)| u.as_str());
+ let cached = cache_track_audio_locally(&vid, url)?;
+ let src = track.source_label.to_lowercase();
+ let is_hifi = track.id.starts_with("tidal::")
+ || src.contains("tidal")
+ || src.contains("qobuz")
+ || src.contains("deezer")
+ || src.contains("flac");
+ if is_hifi {
+ let ext = cached.extension().and_then(|e| e.to_str()).unwrap_or("flac");
+ let dest = dest_dir.join(format!("{artist} - {title}.{ext}"));
+ if cached != dest {
+ std::fs::copy(&cached, &dest)
+ .map_err(|e| format!("Could not copy download: {e}"))?;
+ }
+ let mut entry = rechord_pc::library::probe_audio_file(&dest, &track.id);
+ entry.title = track.title.clone();
+ entry.artist = track.artist.clone();
+ entry.album = track.album.clone();
+ entry.cover_url = track.cover_url.clone();
+ entry.youtube_video_id = Some(vid);
+ entry.source_label = "Downloaded \u{00b7} Add-on".into();
+ return Ok(entry);
+ }
+ // YouTube / Spotify music downloads are saved as MP3.
+ let dest = dest_dir.join(format!("{artist} - {title}.mp3"));
+ let status = rechord_pc::platform::process_utils::hidden_command("ffmpeg")
+ .args([
+ "-y", "-hide_banner", "-loglevel", "error",
+ "-i", cached.to_str().unwrap_or(""),
+ "-vn", "-codec:a", "libmp3lame", "-q:a", "2",
+ dest.to_str().unwrap_or(""),
+ ])
+ .status()
+ .map_err(|e| format!("Could not launch ffmpeg ({e})."))?;
+ if !status.success() {
+ return Err("ffmpeg failed to convert the download to MP3.".into());
+ }
+ let mut entry = rechord_pc::library::probe_audio_file(&dest, &track.id);
+ entry.title = track.title.clone();
+ entry.artist = track.artist.clone();
+ entry.album = track.album.clone();
+ entry.cover_url = track.cover_url.clone();
+ entry.youtube_video_id = Some(vid);
+ entry.source_label = "Downloaded \u{00b7} YouTube Music".into();
+ entry.favorite = track.favorite;
+ entry.star_rating = track.star_rating;
+ Ok(entry)
+ })();
+ let _ = tx.send(BgTaskResult::StreamDownloadDone { result: res });
+ });
+ }
+
+ fn precache_next_video(&mut self, current_video_id: &str) {
+ // Warm the cache for the next video result so its Play starts instantly
+ // (download_video_mp4 returns the cached MP4 when it already exists).
+ // v1.04: the visible Video Radio chain is the authority on what plays next.
+ let next = self
+ .video_queue
+ .first()
+ .cloned()
+ .or_else(|| {
+ self.search_ui
+ .remote_results
+ .iter()
+ .skip_while(|it| it.video_id != current_video_id)
+ .skip(1)
+ .find(|it| it.is_video)
+ .cloned()
+ });
+ let Some(item) = next else { return };
+ let cache_dir = data_root_dir().join("cache").join("videos");
+ let cap_720p = self.config.video_quality_cap_720p;
+ thread::spawn(move || {
+ let _ = download_video_mp4(&item.video_id, &cache_dir, cap_720p);
+ });
+ }
+
+ fn on_track_started(&mut self, track: TrackEntry) {
+ self.library.increment_play_count(&track.id);
+ let _ = self.library.save();
+ self.sync_discord_presence();
+
+ if track.is_video() {
+ self.video_title = track.title.clone();
+ if let Some(ref p) = track.file_path {
+ self.video_engine.play_video(&PathBuf::from(p), 0.0);
+ }
+ } else if !self.video_audio_active {
+ // Stop the video stage for normal audio tracks — but NOT when this
+ // track change IS the video's own extracted audio (that stop killed
+ // the video right after it started, leaving the vinyl UI up).
+ self.video_engine.stop();
+ }
+
+ if self.loaded_lyrics_track_id.as_deref() != Some(track.id.as_str()) {
+ self.spawn_lyrics_fetch(&track);
+ }
+ if self.loaded_art_track_id.as_deref() != Some(track.id.as_str()) {
+ self.spawn_cover_art_load(&track);
+ }
+ let remaining = self
+ .player
+ .current_index
+ .map(|cur| self.player.queue.len().saturating_sub(cur + 1))
+ .unwrap_or(0);
+ // Only chain from a track that can actually play; a queued placeholder
+ // still being resolved must not trigger a recommendation takeover.
+ let playable = track.file_path.is_some() || track.stream_url.is_some();
+ if playable && remaining <= 5 {
+ self.maybe_start_recommendations(false);
+ }
+ }
+
+ fn spawn_lyrics_fetch(&mut self, track: &TrackEntry) {
+ self.loaded_lyrics_track_id = Some(track.id.clone());
+ self.lyrics_loading = true;
+ self.lyrics = SyncedLyrics::default();
+
+ let tx = self.bg_tx.clone();
+ let tid = track.id.clone();
+ let path_opt = track.file_path.as_ref().map(PathBuf::from);
+ let title = track.title.clone();
+ let artist = track.artist.clone();
+ let album = track.album.clone();
+ let dur = track.duration_secs;
+
+ thread::spawn(move || {
+ let lyrics = resolve_lyrics(path_opt.as_deref(), &title, &artist, &album, dur);
+ let _ = tx.send(BgTaskResult::LyricsLoaded {
+ track_id: tid,
+ lyrics,
+ });
+ });
+ }
+
+ fn spawn_cover_art_load(&mut self, track: &TrackEntry) {
+ self.loaded_art_track_id = Some(track.id.clone());
+ let tx = self.bg_tx.clone();
+ let tid = track.id.clone();
+ let path_opt = track.file_path.as_ref().map(PathBuf::from);
+ let url_opt = track
+ .cover_url
+ .clone()
+ .map(|u| upgrade_artwork_url(&u))
+ .filter(|u| !u.is_empty());
+
+ thread::spawn(move || {
+ let raw_bytes = path_opt
+ .as_deref()
+ .and_then(extract_cover_art_bytes)
+ .or_else(|| {
+ url_opt.and_then(|u| {
+ let resp = ureq::get(&u).call().ok()?;
+ let mut buf = Vec::new();
+ std::io::Read::read_to_end(&mut resp.into_reader(), &mut buf).ok()?;
+ Some(buf)
+ })
+ });
+
+ if let Some(bytes) = raw_bytes {
+ if let Ok(img) = image::load_from_memory(&bytes) {
+ // Fit the artwork to the disc: crop the largest centred square so
+ // non-square YouTube thumbnails are never stretched, then keep up
+ // to 2048 px so a maximised player on a 65-inch TV stays sharp.
+ let img = center_square(img);
+ let resized = img.thumbnail(2048, 2048);
+ let rgba_img = resized.to_rgba8();
+ let rgb_img = resized.to_rgb8();
+ let (w, h) = rgba_img.dimensions();
+ let _ = tx.send(BgTaskResult::CoverArtLoaded {
+ track_id: tid,
+ width: w,
+ height: h,
+ rgba: rgba_img.into_raw(),
+ rgb: rgb_img.into_raw(),
+ });
+ }
+ }
+ });
+ }
+
+ fn spawn_remote_search(&mut self, target: SearchTarget, label: String, query: String) {
+ match target {
+ SearchTarget::SearchTab => {
+ self.search_ui.searching_remote = true;
+ self.search_ui.status_text = format!("Searching for \"{query}\"...");
+ }
+ SearchTarget::Album => {}
+ SearchTarget::ExploreTab => {
+ self.explore_ui.searching = true;
+ self.explore_ui.active_curated_label = label.clone();
+ self.explore_ui.mixes_page = 0;
+ self.explore_ui.status_text = format!("Loading \"{label}\" from YouTube Music & Add-ons...");
+ }
+ }
+ let tx = self.bg_tx.clone();
+ let cookie = self.vault.ytm_cookie_header.clone();
+ thread::spawn(move || {
+ let mut items = search_youtube_music_songs(&query, &cookie).unwrap_or_default();
+ if target == SearchTarget::SearchTab {
+ if let Ok(mut videos) = search_youtube_music_videos(&query, &cookie) {
+ items.append(&mut videos);
+ }
+ }
+ let res = if items.is_empty() { Err("No results from YouTube Music.".to_string()) } else { Ok(items) };
+ let _ = tx.send(BgTaskResult::YtmSearchDone { target, label, res });
+ });
+ }
+
+ fn spawn_play_ytm_item(&mut self, item: YtmSearchItem) {
+ self.explore_ui.caching_video_id = Some(item.video_id.clone());
+ self.search_ui.caching_video_id = Some(item.video_id.clone());
+ let tidal_base = rechord_pc::integrations::tidal::tidal_base_url(
+ &self.config.tidal_manifest_url,
+ &self.config.tidal_addon_json,
+ );
+ self.explore_ui.status_text = if tidal_base.trim().is_empty() {
+ format!("Buffering \"{}\" from YouTube Music\u{2026}", item.title)
+ } else {
+ format!("Resolving \"{}\" via Add-on (16/24-bit FLAC)\u{2026}", item.title)
+ };
+ self.search_ui.status_text = self.explore_ui.status_text.clone();
+
+ let tx = self.bg_tx.clone();
+ let addons_snap = self.addons.clone();
+ let vault_snap = self.vault.clone();
+ let cache_dir = data_root_dir().join("cache");
+ thread::spawn(move || {
+ // Task 3 Fix: Always prefer TIDAL 16-bit/24-bit FLAC add-on before falling back to YTM/yt-dlp!
+ if let Some(opaque_id) = item.video_id.strip_prefix("tidal:") {
+ let t_item = rechord_pc::integrations::tidal::TidalSearchItem {
+ opaque_id: opaque_id.to_string(),
+ title: item.title.clone(),
+ artist: item.artist.clone(),
+ album: item.album.clone(),
+ duration_secs: item.duration_secs,
+ artwork_url: item.thumbnail_url.clone(),
+ format: "flac".into(),
+ audio_quality: "HI_RES_LOSSLESS".into(),
+ };
+ if let Ok(dl) = rechord_pc::integrations::tidal::tidal_download_to(&tidal_base, &t_item, &cache_dir) {
+ let probed = rechord_pc::library::probe_audio_file(&dl.path, &format!("tidal::{opaque_id}"));
+ let entry = TrackEntry {
+ id: format!("tidal::{opaque_id}"),
+ title: item.title, artist: item.artist, album: item.album, genre: String::new(), year: None, track_number: None,
+ duration_secs: if item.duration_secs > 0.0 { item.duration_secs } else { probed.duration_secs },
+ format: rechord_pc::integrations::tidal::tidal_format_label(&dl.codec).unwrap_or_else(|| probed.format.clone()),
+ sample_rate: if dl.sample_rate > 0 { dl.sample_rate } else { probed.sample_rate },
+ bit_depth: if rechord_pc::integrations::tidal::is_lossy_codec(&dl.codec) { None } else { dl.bit_depth.or(probed.bit_depth) },
+ bitrate_kbps: if dl.bitrate_kbps > 0 { dl.bitrate_kbps } else { probed.bitrate_kbps },
+ channels: if probed.channels > 0 { probed.channels } else { 2 },
+ media_kind: rechord_pc::library::MediaKind::Audio, video_width: 0, video_height: 0, video_fps: 0.0, video_is_hdr: false,
+ file_path: Some(dl.path.to_string_lossy().to_string()), stream_url: None, youtube_video_id: None,
+ source_label: "Add-on".into(), favorite: false, star_rating: 0, play_count: 0,
+ last_played_epoch_secs: 0, added_epoch_secs: std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0),
+ cover_url: item.thumbnail_url,
+ };
+ let _ = tx.send(BgTaskResult::StreamedTrackReady(Ok(entry)));
+ return;
+ }
+ }
+ let res = resolve_recommendation_audio(
+ &item.title,
+ &item.artist,
+ &item.album,
+ &item.video_id,
+ item.duration_secs,
+ item.thumbnail_url,
+ &tidal_base,
+ &addons_snap,
+ &vault_snap,
+ &cache_dir,
+ );
+ let _ = tx.send(BgTaskResult::StreamedTrackReady(res));
+ });
+ }
+
+ fn refill_video_queue(&mut self) {
+ // Rule: the played video + 50 recommended videos, refilled by 50 when
+ // 5 or fewer remain. Fetch runs off the UI thread.
+ if self.video_queue.len() > 5 {
+ return;
+ }
+ let Some(seed) = self.video_queue_seed.clone() else { return };
+ let tx = self.bg_tx.clone();
+ let cookie = self.vault.ytm_cookie_header.clone();
+ thread::spawn(move || {
+ let items = fetch_video_recommendation_items(&seed.video_id, &seed.artist, &seed.title, &cookie);
+ let _ = tx.send(BgTaskResult::VideoQueueLoaded { seed_video_id: seed.video_id, items });
+ });
+ }
+
+ fn spawn_play_ytm_video(&mut self, item: YtmSearchItem) {
+ self.search_ui.caching_video_id = Some(item.video_id.clone());
+ self.search_ui.status_text = format!("Buffering video \"{}\" from YouTube\u{2026}", item.title);
+ let tx = self.bg_tx.clone();
+ let cap_720p = self.config.video_quality_cap_720p;
+ let cache_dir = data_root_dir().join("cache").join("videos");
+ let next_video_id = self.video_queue.first().map(|v| v.video_id.clone());
+ thread::spawn(move || {
+ // Small audio track first, then start the video from a seekable URL so
+ // FFmpeg buffers progressively instead of waiting for the whole MP4.
+ let audio = cache_track_audio_locally(&item.video_id, None)
+ .or_else(|_| { std::thread::sleep(std::time::Duration::from_millis(500)); cache_track_audio_locally(&item.video_id, None) });
+ match audio {
+ Ok(audio_path) => match resolve_video_stream_url(&item.video_id, cap_720p) {
+ Ok(video_url) => {
+ // v1.04: pre-buffer ~40% of the MP4 before playback starts, and keep
+ // downloading the rest; when fully buffered, the next video is warmed.
+ let play_url = match prebuffer_video_stream(&item.video_id, &video_url, &cache_dir, 0.40, std::time::Duration::from_secs(6), next_video_id.as_deref(), cap_720p) {
+ Ok(p) => p.to_string_lossy().to_string(),
+ Err(_) => video_url,
+ };
+ let _ = tx.send(BgTaskResult::YtmVideoStreamReady { item, video_url: play_url, audio_path });
+ }
+ Err(_) => {
+ // URL streaming unavailable: download the MP4 and play it locally.
+ let res = download_video_mp4(&item.video_id, &cache_dir, cap_720p);
+ let _ = tx.send(BgTaskResult::YtmVideoPlayReady { item, result: res });
+ }
+ },
+ Err(e) => {
+ // Audio fetch failed (often a transient 403): fall back to the full MP4,
+ // which carries its own audio.
+ let res = download_video_mp4(&item.video_id, &cache_dir, cap_720p)
+ .map_err(|e2| format!("{e}; fallback failed: {e2}"));
+ let _ = tx.send(BgTaskResult::YtmVideoPlayReady { item, result: res });
+ }
+ }
+ });
+ }
+
+ fn drain_background_events(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+ let mut playback_events = Vec::new();
+ while let Ok(ev) = self.player.events_rx.try_recv() {
+ playback_events.push(ev);
+ }
+ for ev in playback_events {
+ match ev {
+ PlaybackEvent::TrackChanged(t) => self.on_track_started(t),
+ PlaybackEvent::NeedsStreamResolve { queue_index, track } => {
+ self.spawn_resolve_queued_track(queue_index, track);
+ }
+ PlaybackEvent::PlaybackError(err) => {
+ // v0.094: surface decode/device errors instead of silently
+ // advancing to a track that looks like it is playing.
+ self.player.last_error = Some(err.clone());
+ self.player.is_playing = false;
+ self.search_ui.status_text = format!("Playback error: {err}");
+ self.explore_ui.status_text = format!("Playback error: {err}");
+ }
+ PlaybackEvent::QueueEnded => {
+ self.discord.clear();
+ self.maybe_start_recommendations(true);
+ }
+ }
+ }
+
+ // Upload newest decoded video frame into egui texture when playing video.
+ // Clone the frame under the read lock, then release it BEFORE the
+ // ColorImage conversion + GPU texture upload: holding the lock across
+ // the upload stalled the decoder thread's writes (and delayed its
+ // pause/stop acknowledgements) for the whole upload.
+ if self.video_engine.is_active() {
+ let last_seq = self.video_frame_tex.as_ref().map(|(_, _, _, seq)| *seq);
+ let new_frame = self
+ .video_engine
+ .latest_frame
+ .read()
+ .ok()
+ .and_then(|slot| {
+ slot.as_ref()
+ .filter(|f| Some(f.frame_seq) != last_seq)
+ .cloned()
+ });
+ if let Some(f) = new_frame {
+ let color_img =
+ egui::ColorImage::from_rgba_unmultiplied([f.width, f.height], &f.rgba);
+ match &mut self.video_frame_tex {
+ Some((handle, w, h, seq)) if *w == f.width && *h == f.height => {
+ handle.set(color_img, egui::TextureOptions::LINEAR);
+ *seq = f.frame_seq;
+ }
+ _ => {
+ let handle = ctx.load_texture(
+ "rechord_live_video_frame",
+ color_img,
+ egui::TextureOptions::LINEAR,
+ );
+ self.video_frame_tex = Some((handle, f.width, f.height, f.frame_seq));
+ }
+ }
+ }
+ }
+
+ while let Ok(res) = self.bg_rx.try_recv() {
+ match res {
+ BgTaskResult::LyricsLoaded { track_id, lyrics } => {
+ if self.loaded_lyrics_track_id.as_deref() == Some(track_id.as_str()) {
+ self.lyrics = lyrics;
+ self.lyrics_loading = false;
+ }
+ }
+ BgTaskResult::CoverArtLoaded {
+ track_id,
+ width,
+ height,
+ rgba,
+ rgb,
+ } => {
+ if self.loaded_art_track_id.as_deref() == Some(track_id.as_str()) {
+ self.base_palette = AdaptivePalette::from_rgb_pixels(&rgb);
+ self.refresh_palette();
+ if let Some(gl) = frame.gl() {
+ self.album_gl_tex = Some(upload_rgba_to_gl_texture(
+ gl,
+ self.album_gl_tex,
+ width,
+ height,
+ &rgba,
+ ));
+ }
+ let color_img = egui::ColorImage::from_rgba_unmultiplied(
+ [width as usize, height as usize],
+ &rgba,
+ );
+ self.album_egui_tex = Some(ctx.load_texture(
+ format!("album_art_{track_id}"),
+ color_img,
+ egui::TextureOptions::LINEAR,
+ ));
+ }
+ }
+ BgTaskResult::CoverDownloaded { key, result } => {
+ self.cover_pending.remove(&key);
+ match result {
+ Ok((w, h, rgba)) if w > 0 && h > 0 && rgba.len() == (w as usize) * (h as usize) * 4 => {
+ let tex = ctx.load_texture(
+ &key,
+ egui::ColorImage::from_rgba_unmultiplied(
+ [w as usize, h as usize],
+ &rgba,
+ ),
+ egui::TextureOptions::LINEAR,
+ );
+ if let Some(url) = key.strip_prefix("album:") {
+ if self.album_cover_key == url {
+ self.album_cover_tex = Some(tex);
+ }
+ } else if let Some(title) = key.strip_prefix("feat:") {
+ self.explore_ui
+ .card_textures
+ .insert(title.to_string(), tex);
+ } else if let Some(album_key) = key.strip_prefix("libcover:") {
+ self.library_cover_tex.insert(album_key.to_string(), tex);
+ } else if let Some(artist) = key.strip_prefix("artistphoto:") {
+ // Freeze rule: never replace a photo that has already been placed.
+ if !self.artist_photo_tex.contains_key(artist) {
+ self.artist_photo_tex.insert(artist.to_string(), tex);
+ }
+ }
+ }
+ _ => {
+ if self.cover_failed.len() < 512 {
+ self.cover_failed.insert(key);
+ }
+ }
+ }
+ }
+ BgTaskResult::TidalSearchDone(res) => {
+ match res {
+ Ok(items) => {
+ self.search_ui.status_text =
+ format!("Add-on: {} result(s).", items.len());
+ self.search_ui.tidal_results = items;
+ }
+ Err(e) => {
+ self.search_ui.status_text = format!("Add-on search failed: {e}");
+ }
+ }
+ }
+ BgTaskResult::TidalFileReady {
+ item,
+ download_only,
+ queue_next,
+ result,
+ codec,
+ sample_rate,
+ bit_depth,
+ bitrate_kbps,
+ } => {
+ self.search_ui.tidal_busy_item = None;
+ match result {
+ Ok(path) => {
+ // Honest queue metadata from the ACTUAL downloaded
+ // bytes: the add-on's reported codec/rates first,
+ // then a local probe of the file. (Previously every
+ // TIDAL entry was hardcoded M4A/0.0k — including
+ // genuine FLAC-in-MP4 DASH — which also persisted
+ // into the library.)
+ let probed =
+ rechord_pc::library::probe_audio_file(&path, &format!("tidal::{}", item.opaque_id));
+ let mut track = TrackEntry {
+ id: format!("tidal::{}", item.opaque_id),
+ title: item.title.clone(),
+ artist: item.artist.clone(),
+ album: item.album.clone(),
+ genre: String::new(), year: None,
+ track_number: None,
+ duration_secs: if item.duration_secs > 0.0 {
+ item.duration_secs
+ } else {
+ probed.duration_secs
+ },
+ format: rechord_pc::integrations::tidal::tidal_format_label(&codec)
+ .unwrap_or_else(|| probed.format.clone()),
+ sample_rate: if sample_rate > 0 {
+ sample_rate
+ } else {
+ probed.sample_rate
+ },
+ // Lossy codecs have no meaningful bit depth
+ // (the server synthesises 16) — leave None so
+ // the label reads "AAC 44.1k", not "AAC 16/44.1k".
+ bit_depth: if rechord_pc::integrations::tidal::is_lossy_codec(&codec) {
+ None
+ } else {
+ bit_depth.or(probed.bit_depth)
+ },
+ bitrate_kbps: if bitrate_kbps > 0 {
+ bitrate_kbps
+ } else {
+ probed.bitrate_kbps
+ },
+ channels: 2,
+ media_kind: rechord_pc::library::MediaKind::Audio,
+ video_width: 0,
+ video_height: 0,
+ video_fps: 0.0,
+ video_is_hdr: false,
+ file_path: Some(path.to_string_lossy().to_string()),
+ stream_url: None,
+ youtube_video_id: None,
+ source_label: if download_only {
+ format!("Add-on download: {}", path.display())
+ } else if queue_next {
+ "Add-on queue".into()
+ } else {
+ "Add-on stream".into()
+ },
+ favorite: false,
+ star_rating: 0,
+ play_count: 0,
+ last_played_epoch_secs: 0, added_epoch_secs: std::time::SystemTime::now()
+ .duration_since(std::time::UNIX_EPOCH)
+ .map(|d| d.as_secs())
+ .unwrap_or(0),
+ cover_url: item.artwork_url.clone(),
+ };
+ if probed.channels > 0 {
+ track.channels = probed.channels;
+ }
+ if download_only {
+ self.library.upsert_track(track.clone());
+ let _ = self.library.save();
+ }
+ // If the search row promised FLAC but TIDAL served
+ // no lossless rendition, say so instead of quietly
+ // substituting AAC (the fallback still plays).
+ let lossy_substitution = rechord_pc::integrations::tidal::is_lossy_codec(&codec)
+ && item.format.eq_ignore_ascii_case("flac");
+ if download_only {
+ self.search_ui.status_text = if lossy_substitution {
+ format!(
+ "Downloaded \"{}\" to {} (AAC — no lossless rendition of this track)",
+ item.title,
+ path.display()
+ )
+ } else {
+ format!("Downloaded \"{}\" to {}", item.title, path.display())
+ };
+ } else if queue_next {
+ self.player.enqueue_next(track);
+ self.search_ui.status_text = format!("Queued \"{}\" to play next.", item.title);
+ } else {
+ self.player.play_queue(vec![track], 0);
+ self.navigate_to(AppTab::NowPlaying);
+ self.search_ui.status_text = if lossy_substitution {
+ format!(
+ "Add-on returned AAC for \"{}\" (no lossless rendition) — playing lossy fallback.",
+ item.title
+ )
+ } else {
+ format!("Streaming \"{}\" via add-on.", item.title)
+ };
+ }
+ }
+ Err(e) => {
+ self.search_ui.status_text = format!(
+ "Add-on {} failed: {e}",
+ if download_only { "download" } else { "stream" }
+ );
+ }
+ }
+ }
+ BgTaskResult::CookieExtractDone(res) => {
+ match res {
+ Ok(header) => {
+ self.config.ytm_cookie_header = header.clone();
+ self.vault.ytm_cookie_header = header;
+ let _ = rechord_pc::storage::secure_vault::save_vault(&self.vault);
+ self.persist_config();
+ self.settings_ui.pending_ytm_link = false;
+ self.explore_ui.ytm_link_pending = false;
+ self.explore_ui.status_text =
+ "Signed in to YouTube Music from your browser cookie.".into();
+ self.settings_ui.status_notice =
+ "YouTube Music linked from browser sign-in.".into();
+ self.setup_gate_active = false;
+ self.setup_ui.status = "YouTube Music linked.".into();
+ self.navigate_to(AppTab::Settings);
+ }
+ Err(e) => {
+ let msg = format!(
+ "Automatic sign-in failed ({e}). Stay signed in in the browser, then click Finish linking again."
+ );
+ self.explore_ui.status_text = msg.clone();
+ self.settings_ui.status_notice = msg.clone();
+ self.setup_ui.status = msg;
+ }
+ }
+ }
+ BgTaskResult::TrackCachedNoPlay { item, source_label, result } => {
+ match result {
+ Ok(path) => {
+ let track = item.to_track_entry(Some(path), &source_label);
+ self.library.upsert_track(track);
+ let _ = self.library.save();
+ if let Some(page) = &mut self.album_page {
+ page.note = format!("Downloaded \"{}\" to your library.", item.title);
+ page.error.clear();
+ }
+ }
+ Err(e) => {
+ if let Some(page) = &mut self.album_page {
+ page.error = e;
+ page.note.clear();
+ }
+ }
+ }
+ }
+ BgTaskResult::AlbumPlayAllCached { shuffle, result } => {
+ match result {
+ Ok(entries) if !entries.is_empty() => {
+ if shuffle {
+ self.player.shuffle = true;
+ }
+ self.player.play_queue(entries, 0);
+ }
+ Ok(_) => {
+ if let Some(page) = &mut self.album_page {
+ page.error = "No playable tracks could be loaded.".into();
+ }
+ }
+ Err(e) => {
+ if let Some(page) = &mut self.album_page {
+ page.error = e;
+ }
+ }
+ }
+ }
+ BgTaskResult::GuestResolved(item) => {
+ if let Some(item) = item {
+ self.spawn_play_ytm_item(item);
+ }
+ }
+ BgTaskResult::HostTrackResolved { track_id, video_id } => {
+ if let Some(vid) = video_id {
+ if !vid.is_empty() {
+ self.host_resolved_vids.insert(track_id, vid);
+ }
+ }
+ }
+ BgTaskResult::RecommendationsLoaded { seed_id, entries } => {
+ if seed_id != self.rec_chain_seed_id {
+ // A new chain started while this batch was downloading.
+ } else {
+ self.rec_chain_in_flight = false;
+ // Only take over if playback is still sitting on the
+ // ended seed track (the user may have started something
+ // else while the first recommendation was downloading).
+ let still_on_seed = self
+ .player
+ .current_track()
+ .map(|t| t.id == seed_id)
+ .unwrap_or(false);
+ if still_on_seed && !entries.is_empty() {
+ self.rec_chain_added += entries.len();
+ self.player.play_queue(entries, 0);
+ }
+ }
+ }
+ BgTaskResult::RecommendationsAppended { seed_id, entries } => {
+ if seed_id == self.rec_chain_seed_id {
+ self.rec_chain_in_flight = false;
+ let mut added = 0usize;
+ for e in entries {
+ if !self.player.queue.iter().any(|t| t.id == e.id) {
+ self.player.enqueue_back(e);
+ added += 1;
+ }
+ }
+ self.rec_chain_added += added;
+ if added == 0 {
+ self.rec_chain_failed = true;
+ }
+ }
+ }
+ BgTaskResult::RecommendationsFailed { seed_id, msg } => {
+ if seed_id == self.rec_chain_seed_id {
+ self.search_ui.status_text = msg;
+ self.rec_chain_in_flight = false;
+ self.rec_chain_failed = true;
+ }
+ }
+ BgTaskResult::LibraryScanDone { tracks, added, label } => {
+ self.library_scanning = false;
+ self.library.tracks = tracks;
+ let _ = self.library.save();
+ self.settings_ui.status_notice =
+ format!("{label} \u{2014} {added} new tracks ({} total).", self.library.tracks.len());
+ }
+ BgTaskResult::StreamDownloadDone { result } => {
+ match result {
+ Ok(entry) => {
+ self.search_ui.status_text =
+ format!("Downloaded \"{}\" to your library.", entry.title);
+ self.explore_ui.status_text = self.search_ui.status_text.clone();
+ for t in &mut self.player.queue {
+ if t.id == entry.id {
+ *t = entry.clone();
+ }
+ }
+ self.library.upsert_track(entry);
+ let _ = self.library.save();
+ }
+ Err(e) => {
+ self.search_ui.status_text = format!("Download failed: {e}");
+ }
+ }
+ }
+ BgTaskResult::YtmVideoPlayReady { item, result } => {
+ self.search_ui.caching_video_id = None;
+ match result {
+ Ok(path) => {
+ let id = format!("video::{}", item.video_id);
+ self.video_title = item.title.clone();
+ let mut entry = rechord_pc::library::probe_local_video_entry(&path, &id);
+ entry.title = item.title;
+ entry.artist = item.artist;
+ entry.album = item.album;
+ entry.cover_url = item.thumbnail_url;
+ entry.youtube_video_id = Some(item.video_id.clone());
+ entry.source_label = "YouTube Video".into();
+ self.play_track_or_video(entry);
+ self.precache_next_video(&item.video_id);
+ }
+ Err(e) => self.search_ui.status_text = format!("Could not play video: {e}"),
+ }
+ }
+ BgTaskResult::VideoQueueLoaded { seed_video_id, items } => {
+ let current_matches = self.video_queue_seed.as_ref().map(|s| s.video_id == seed_video_id).unwrap_or(false);
+ if current_matches {
+ for it in items {
+ if it.video_id == seed_video_id { continue; }
+ if self.video_queue.iter().any(|q| q.video_id == it.video_id) { continue; }
+ self.video_queue.push(it);
+ if self.video_queue.len() >= 50 { break; }
+ }
+ }
+ }
+ BgTaskResult::YtmVideoStreamReady { item, video_url, audio_path } => {
+ self.search_ui.caching_video_id = None;
+ self.search_ui.status_text = format!("Playing video \"{}\".", item.title);
+ self.video_title = item.title.clone();
+ self.video_engine.stop();
+ self.video_engine.play_video(std::path::Path::new(&video_url), 0.0);
+ let mut audio = rechord_pc::library::probe_audio_file(&audio_path, &format!("video-audio::{}", item.video_id));
+ audio.title = item.title.clone();
+ audio.artist = item.artist.clone();
+ audio.album = item.album.clone();
+ audio.cover_url = item.thumbnail_url.clone();
+ audio.youtube_video_id = Some(item.video_id.clone());
+ audio.source_label = "YouTube Video".into();
+ self.video_audio_active = true;
+ self.player.play_queue(vec![audio], 0);
+ self.navigate_to(AppTab::NowPlaying);
+ self.precache_next_video(&item.video_id);
+ self.video_queue_seed = Some(item.clone());
+ self.refill_video_queue();
+ }
+ BgTaskResult::QueuedTrackResolved { queue_index, requested_id, result } => {
+ self.search_ui.caching_video_id = None;
+ match result {
+ Ok(resolved) => {
+ let slot_matches = self.player.queue.get(queue_index).map(|t| t.id == requested_id).unwrap_or(false);
+ if !slot_matches {
+ // A newer play replaced this slot while it was resolving.
+ } else if resolved.file_path.is_none() && resolved.stream_url.is_none() {
+ // Never re-enter resolve for an entry that still has no audio.
+ self.search_ui.status_text = format!("Could not play \"{}\": no audio source.", resolved.title);
+ self.player.stop_playback();
+ self.player.last_error = Some("Resolved track has no audio source.".into());
+ } else {
+ self.search_ui.status_text = format!(
+ "Playing \"{}\" ({}).",
+ resolved.title,
+ resolved.quality_short()
+ );
+ self.player.update_resolved_track(queue_index, &requested_id, resolved, true);
+ }
+ }
+ Err(e) => {
+ // Stop on the failed track instead of skipping through the whole queue
+ // (the old auto-skip turned every failed resolve into a play loop).
+ self.search_ui.status_text = format!("Could not play track: {e}");
+ let slot_matches = self.player.queue.get(queue_index).map(|t| t.id == requested_id).unwrap_or(false);
+ if self.player.current_index == Some(queue_index) && slot_matches {
+ self.player.stop_playback();
+ self.player.last_error = Some(e);
+ }
+ }
+ }
+ }
+ BgTaskResult::VideoAudioReady { track, video_path, result } => {
+ match result {
+ Ok(audio_path) => {
+ // Delay frames by the DAC lead-in so lip-sync starts
+ // aligned with the first audible sample.
+ let delay_ms = if self.player.prefer_exclusive {
+ self.config.dac_lead_in_silence_ms as u64
+ } else {
+ 0
+ };
+ self.video_engine
+ .play_video_delayed(&video_path, 0.0, delay_ms);
+ let mut at = track.clone();
+ at.file_path = Some(audio_path.to_string_lossy().to_string());
+ at.media_kind = rechord_pc::library::MediaKind::Audio;
+ at.source_label =
+ format!("Video audio \u{00b7} {}", track.source_label);
+ self.video_audio_active = true;
+ self.player.play_queue(vec![at], 0);
+ }
+ Err(e) => {
+ self.video_engine.play_video(&video_path, 0.0);
+ self.video_audio_active = false;
+ self.video_engine.status_message =
+ format!("Video playing without audio: {e}");
+ }
+ }
+ }
+ BgTaskResult::ExploreFeaturedLoaded(res) => {
+ self.explore_ui.featured_loading = false;
+ if let Ok(items) = res {
+ if !items.is_empty() {
+ self.explore_ui.live_featured = items
+ .iter()
+ .map(|it| {
+ let tag = if it.album.contains("Add-on") {
+ it.album.to_uppercase()
+ } else if it.album == "SPOTIFY" {
+ "SPOTIFY".into()
+ } else {
+ "YOUTUBE MUSIC".into()
+ };
+ rechord_pc::ui::explore_view::LiveFeaturedItem {
+ title: it.title.clone(),
+ artist: it.artist.clone(),
+ thumb_url: it.thumbnail_url.clone(),
+ video_id: it.video_id.clone(),
+ query: format!("{} {}", it.artist, it.title),
+ tag,
+ }
+ })
+ .collect();
+ if self.explore_ui.results.is_empty() {
+ self.explore_ui.results = items;
+ }
+ }
+ }
+ }
+ BgTaskResult::StreamedTrackReady(res) => {
+ self.explore_ui.caching_video_id = None;
+ self.search_ui.caching_video_id = None;
+ let tail = std::mem::take(&mut self.pending_play_all_tail);
+ match res {
+ Ok(entry) => {
+ self.explore_ui.status_text = format!(
+ "Playing \"{}\" ({}) from {}.",
+ entry.title,
+ entry.quality_short(),
+ entry.source_label
+ );
+ self.search_ui.status_text = self.explore_ui.status_text.clone();
+ self.video_engine.stop();
+ self.video_audio_active = false;
+ let mut queue = vec![entry];
+ for it in tail {
+ queue.push(it.to_track_entry(None, "Explore Queue (Add-on / YTM)"));
+ }
+ self.player.play_queue(queue, 0);
+ if self.active_tab != AppTab::AlbumDetail
+ && !matches!(self.listen_together.role, ListenRole::Joined { .. })
+ {
+ self.navigate_to(AppTab::NowPlaying);
+ }
+ }
+ Err(e) => {
+ self.explore_ui.status_text = format!("Stream failed: {e}");
+ self.search_ui.status_text = self.explore_ui.status_text.clone();
+ }
+ }
+ }
+ BgTaskResult::RelayHealthChecked(msg) => {
+ self.listen_ui.feedback = msg;
+ }
+ BgTaskResult::YtmSearchDone { target, label, res } => match target {
+ SearchTarget::SearchTab => {
+ self.search_ui.searching_remote = false;
+ match res {
+ Ok(items) => {
+ self.search_ui.status_text =
+ format!("Found {} remote results.", items.len());
+ self.search_ui.remote_results = items;
+ }
+ Err(e) => self.search_ui.status_text = e,
+ }
+ }
+ SearchTarget::Album => {
+ if let Some(page) = &mut self.album_page {
+ page.loading = false;
+ match res {
+ Ok(mut items) => {
+ let q = page.query.clone();
+ items.sort_by(|x, y| {
+ let sx = rechord_pc::integrations::tidal::search_match_score(&q, &x.title, &x.artist);
+ let sy = rechord_pc::integrations::tidal::search_match_score(&q, &y.title, &y.artist);
+ sy.cmp(&sx)
+ });
+ page.tracks = items;
+ }
+ Err(e) => {
+ page.error = e;
+ }
+ }
+ }
+ }
+ SearchTarget::ExploreTab => {
+ self.explore_ui.searching = false;
+ match res {
+ Ok(items) => {
+ self.explore_ui.status_text =
+ format!("Loaded {} curated tracks for \"{label}\".", items.len());
+ self.explore_ui.results = items;
+ }
+ Err(e) => self.explore_ui.status_text = e,
+ }
+ }
+ },
+ BgTaskResult::YtmTrackCached {
+ item,
+ source_label,
+ result,
+ } => {
+ self.explore_ui.caching_video_id = None;
+ self.search_ui.caching_video_id = None;
+ match result {
+ Ok(cached_path) => {
+ let track = item.to_track_entry(Some(cached_path), &source_label);
+ self.video_engine.stop();
+ self.player.play_queue(vec![track], 0);
+ if self.active_tab != AppTab::AlbumDetail {
+ self.navigate_to(AppTab::NowPlaying);
+ }
+ self.explore_ui.status_text =
+ format!("Playing \"{}\" ({source_label}).", item.title);
+ }
+ Err(e) => {
+ self.explore_ui.status_text = e.clone();
+ self.search_ui.status_text = e;
+ }
+ }
+ }
+ BgTaskResult::SpotifyImported(res) => match res {
+ Ok((pl_name, imported)) => {
+ self.library.create_playlist(&pl_name);
+ let mut matched_local = 0;
+ for (title, artist, album) in &imported {
+ let local_match = self.library.tracks.iter().find(|t| {
+ t.title.eq_ignore_ascii_case(title)
+ && t.artist.to_lowercase().contains(&artist.to_lowercase())
+ });
+ if let Some(m) = local_match {
+ let id = m.id.clone();
+ self.library.add_to_playlist(&pl_name, &id);
+ matched_local += 1;
+ } else {
+ let stub_id = format!(
+ "spotify::{}::{}",
+ artist.to_lowercase(),
+ title.to_lowercase()
+ );
+ self.library.upsert_track(TrackEntry {
+ id: stub_id.clone(),
+ title: title.clone(),
+ artist: artist.clone(),
+ album: album.clone(),
+ genre: String::new(), year: None,
+ track_number: None,
+ duration_secs: 200.0,
+ format: "SPOTIFY".into(),
+ sample_rate: 48_000,
+ bit_depth: None,
+ bitrate_kbps: 0,
+ channels: 2,
+ media_kind: MediaKind::Audio,
+ video_width: 0,
+ video_height: 0,
+ video_fps: 0.0,
+ video_is_hdr: false,
+ file_path: None,
+ stream_url: None,
+ youtube_video_id: None,
+ source_label: format!("Spotify: {pl_name}"),
+ favorite: false,
+ star_rating: 0,
+ play_count: 0,
+ last_played_epoch_secs: 0, added_epoch_secs: 0,
+ cover_url: None,
+ });
+ self.library.add_to_playlist(&pl_name, &stub_id);
+ }
+ }
+ let _ = self.library.save();
+ let status = format!(
+ "Imported \"{pl_name}\" ({} tracks, {} matched locally).",
+ imported.len(),
+ matched_local
+ );
+ self.explore_ui.spotify_status = status.clone();
+ self.settings_ui.spotify_status = status;
+ }
+ Err(e) => { self.explore_ui.spotify_status = e.clone(); self.settings_ui.spotify_status = e; }
+ },
+ }
+ }
+ }
+
+ fn refresh_palette(&mut self) {
+ // v1.05.02: Liquid Glass was retired. "Disable blend effects" still swaps
+ // the artwork palette for a monochrome one.
+ self.palette = self.base_palette;
+ if self.config.disable_blend_effects {
+ self.palette = AdaptivePalette::monochrome();
+ }
+ }
+
+ fn apply_drawer_actions(&mut self, d_act: RightDrawerActions) {
+ if d_act.close_lyrics {
+ self.show_lyrics_drawer = false;
+ }
+ if d_act.close_queue {
+ self.show_queue_drawer = false;
+ }
+ if let Some(ms) = d_act.seek_to_ms {
+ self.player.seek_to_ms(ms);
+ }
+ if d_act.offset_delta_ms != 0 {
+ self.config.lyrics_offset_ms =
+ (self.config.lyrics_offset_ms + d_act.offset_delta_ms).clamp(-10_000, 10_000);
+ if let Some(cur) = self.player.current_track() {
+ let mut lcache = LyricsTimingCache::load();
+ lcache.update_offset(&cur.title, &cur.artist, self.config.lyrics_offset_ms);
+ let _ = lcache.save();
+ }
+ self.persist_config();
+ }
+ if d_act.refetch_lyrics {
+ if let Some(t) = self.player.current_track().cloned() {
+ self.spawn_lyrics_fetch(&t);
+ }
+ }
+ if let Some(idx) = d_act.play_queue_index {
+ self.player.play_index(idx);
+ }
+ if let Some(idx) = d_act.add_to_library_index {
+ if let Some(track) = self.player.queue.get(idx).cloned() {
+ self.library.upsert_track(track);
+ let _ = self.library.save();
+ }
+ }
+ if let Some(rm) = d_act.remove_queue_index {
+ if rm < self.player.queue.len() {
+ self.player.queue.remove(rm);
+ if let Some(cur) = self.player.current_index {
+ if rm < cur {
+ self.player.current_index = Some(cur - 1);
+ } else if rm == cur {
+ self.player.current_index = None;
+ }
+ }
+ }
+ }
+ if let Some(idx) = d_act.play_video_index {
+ if idx < self.video_queue.len() {
+ let item = self.video_queue.remove(idx);
+ self.spawn_play_ytm_video(item);
+ }
+ }
+ if let Some(idx) = d_act.remove_video_index {
+ if idx < self.video_queue.len() {
+ self.video_queue.remove(idx);
+ }
+ }
+ }
+
+ fn toggle_active_favorite(&mut self) {
+ if let Some(cur) = self.player.current_track().cloned() {
+ let new_fav = self.library.toggle_favorite(&cur.id);
+ if let Some(idx) = self.player.current_index {
+ if let Some(q_track) = self.player.queue.get_mut(idx) {
+ q_track.favorite = new_fav;
+ }
+ }
+ let _ = self.library.save();
+ }
+ }
+
+ fn set_active_star_rating(&mut self, stars: u8) {
+ if let Some(cur) = self.player.current_track().cloned() {
+ self.library.set_star_rating(&cur.id, stars);
+ if let Some(idx) = self.player.current_index {
+ if let Some(q_track) = self.player.queue.get_mut(idx) {
+ q_track.star_rating = stars;
+ }
+ }
+ let _ = self.library.save();
+ }
+ }
+
+ fn open_video_file_dialog(&mut self) {
+ if let Some(path) = rfd::FileDialog::new()
+ .add_filter(
+ "Video Files (H.266/H.265/H.264/MP4/AVI/MKV)",
+ &["mp4", "mkv", "avi", "mov", "webm", "m4v", "wmv", "ts", "flv", "vvc", "266", "hevc"],
+ )
+ .pick_file()
+ {
+ self.player.stop_playback();
+ self.video_engine.play_video(&path, 0.0);
+ self.navigate_to(AppTab::NowPlaying);
+ }
+ }
 }
 
-#[cfg(windows)]
-fn hwnd(cc: &eframe::CreationContext) -> Option<*mut std::ffi::c_void> {
-    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-    match cc.window_handle().ok()?.as_raw() {
-        RawWindowHandle::Win32(h) => Some(h.hwnd.get() as *mut std::ffi::c_void),
-        _ => None,
+impl eframe::App for ReChordApp {
+ fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+ let dt = ctx.input(|i| i.unstable_dt).clamp(0.0, 0.05);
+ self.elapsed_anim_secs += dt;
+
+ self.player.poll_frame();
+
+ // Browser-style page navigation: mouse side buttons (X1/X2 mapped by
+ // egui-winit to PointerButton::Extra1/Extra2) + Alt+Arrow keys.
+ if ctx.input(|i| i.pointer.button_pressed(egui::PointerButton::Extra1)) {
+ self.go_back();
+ } else if ctx.input(|i| i.pointer.button_pressed(egui::PointerButton::Extra2)) {
+ self.go_forward();
+ }
+ if !ctx.wants_keyboard_input() {
+ if ctx.input(|i| i.modifiers.alt && i.key_pressed(egui::Key::ArrowLeft)) {
+ self.go_back();
+ } else if ctx.input(|i| i.modifiers.alt && i.key_pressed(egui::Key::ArrowRight)) {
+ self.go_forward();
+ }
+ }
+ // Drag & drop files from Explorer: compatible audio/video plays immediately.
+ {
+ let dropped: Vec<PathBuf> = ctx.input(|i| {
+ i.raw.dropped_files
+ .iter()
+ .filter_map(|f| f.path.clone())
+ .collect()
+ });
+ if !dropped.is_empty() {
+ let mut entries: Vec<TrackEntry> = Vec::new();
+ for path in &dropped {
+ let ext = path
+ .extension()
+ .and_then(|e| e.to_str())
+ .unwrap_or("")
+ .to_string();
+ let id = format!("drop::{}", path.display());
+ let entry = if rechord_pc::video::is_video_extension(&ext) {
+ rechord_pc::library::probe_local_video_entry(path, &id)
+ } else {
+ rechord_pc::library::probe_audio_file(path, &id)
+ };
+ self.library.upsert_track(entry.clone());
+ entries.push(entry);
+ }
+ let _ = self.library.save();
+ if !entries.is_empty() {
+ let all_audio = entries
+ .iter()
+ .all(|e| e.media_kind == rechord_pc::library::MediaKind::Audio);
+ if all_audio && entries.len() > 1 {
+ self.video_engine.stop();
+ self.video_audio_active = false;
+ self.player.play_queue(entries, 0);
+ self.navigate_to(AppTab::NowPlaying);
+ } else if let Some(first) = entries.first().cloned() {
+ self.play_track_or_video(first);
+ }
+ }
+ }
+ }
+
+ // Resume grace for the drift check below: when both engines start
+ // playing again, hold off correction for 2s so the WASAPI worker can
+ // finish re-acquiring the DAC. Without this, the first frame after a
+ // >2s pause always saw >400ms of artificial drift (audio position
+ // still frozen, video already running) and fired a full video
+ // restart (stop+join+ffprobe) on the UI thread — a multi-second
+ // freeze, worst in fullscreen.
+ let both_playing_now = self.video_audio_active
+ && self.video_engine.is_active()
+ && self.video_engine.is_playing
+ && self.player.is_playing;
+ if both_playing_now && !self.video_was_both_playing {
+ self.video_last_resync = Instant::now();
+ }
+ self.video_was_both_playing = both_playing_now;
+
+ // Video/audio drift correction: the WASAPI clock is the reference.
+ // If decoded video has drifted >400ms from it (start offset or decode
+ // pacing), re-seek the video to the audio position (throttled to 2s).
+ if self.video_audio_active
+ && self.video_engine.is_active()
+ && self.video_engine.is_playing
+ && self.player.is_playing
+ && self.video_last_resync.elapsed() > std::time::Duration::from_secs(2)
+ {
+ self.video_last_resync = Instant::now();
+ let vp = self.video_engine.position_ms();
+ let ap = self.player.position_ms();
+ let dur = self.video_engine.duration_ms().max(1);
+ if vp.abs_diff(ap) > 400 {
+ self.video_engine.seek_to_fraction(ap as f32 / dur as f32);
+ }
+ }
+
+ self.drain_background_events(ctx, frame);
+ self.sync_listen_together();
+
+ // Space toggles on the initial key-down only. `key_pressed` also
+ // fires for OS auto-repeat, so a held/rapidly tapped spacebar used
+ // to flip play/pause dozens of times: every flip queued a full
+ // exclusive-DAC release/reacquire on the audio thread (and, for
+ // video, could trigger a UI-thread restart via the drift check),
+ // freezing the window for seconds. Edge-detect the press, latch
+ // until release, and enforce a 300ms minimum between toggles.
+ let mut space_tap = false;
+ let mut space_released = false;
+ ctx.input(|i| {
+ for ev in &i.events {
+ if let egui::Event::Key {
+ key: egui::Key::Space,
+ pressed,
+ repeat: false,
+ ..
+ } = ev
+ {
+ if *pressed {
+ space_tap = true;
+ } else {
+ space_released = true;
+ }
+ }
+ }
+ });
+ if space_released {
+ self.space_down = false;
+ }
+ if space_tap && !self.space_down {
+ self.space_down = true;
+ if !ctx.wants_keyboard_input()
+ && self.last_space_toggle.elapsed() >= Duration::from_millis(300)
+ {
+ self.last_space_toggle = Instant::now();
+ if self.video_engine.is_active() {
+ self.video_engine.toggle_pause();
+ if self.video_audio_active {
+ self.player.toggle_play_pause();
+ }
+ } else {
+ self.player.toggle_play_pause();
+ self.sync_discord_presence();
+ }
+ }
+ }
+
+ let progress_01 = self.player.progress_01();
+ if !self.video_engine.is_active() {
+ self.vinyl
+ .update_physics(dt, self.player.is_playing, progress_01);
+ }
+
+ if self.player.is_playing
+ || self.video_engine.is_playing
+ || self.vinyl.angular_velocity > 0.01
+ || self.show_vinyl_appearance
+ {
+ ctx.request_repaint();
+ }
+
+ let snap_clone = {
+ if let Ok(mut snap) = self.player.telemetry.write() {
+ if let Ok(cfg) = self.shared_peq.read() {
+ let sr = snap.output_sample_rate.max(44_100) as f64;
+ let active = cfg.enabled && cfg.active_band_count() > 0;
+ snap.peq_active = active;
+ snap.peq_dsp_mode = if !active {
+ PeqDspMode::Bypassed
+ } else if cfg.hardware_dac_peq_passthrough {
+ PeqDspMode::HardwareDacOffload
+ } else {
+ PeqDspMode::Software64BitDirect
+ };
+ snap.peq_active_bands = cfg.active_band_count();
+ snap.peq_preamp_db = cfg.effective_preamp_db(sr) as f32;
+ }
+ snap.clone()
+ } else {
+ Default::default()
+ }
+ };
+
+ let pos_ms = self.player.position_ms();
+ let dur_ms = self.player.duration_ms();
+ let elapsed_s = pos_ms / 1000;
+ let dur_s = dur_ms / 1000;
+ let elapsed_str = format!("{}:{:02}", elapsed_s / 60, elapsed_s % 60);
+ let duration_str = format!("{}:{:02}", dur_s / 60, dur_s % 60);
+
+ let cur_track = self.player.current_track().cloned();
+ let cur_title = cur_track
+ .as_ref()
+ .map(|t| t.title.as_str())
+ .unwrap_or("No Track Playing");
+ let cur_artist = cur_track
+ .as_ref()
+ .map(|t| t.artist.as_str())
+ .unwrap_or("Add a folder in Media Library or browse Explore");
+ let cur_album = cur_track
+ .as_ref()
+ .map(|t| t.album.as_str())
+ .unwrap_or("ReChord PC");
+ let cur_source = cur_track
+ .as_ref()
+ .map(|t| t.source_label.as_str())
+ .unwrap_or(&snap_clone.source_label);
+
+ // Fullscreen video: hide every chrome panel so the stage owns the screen.
+ let video_fullscreen = ctx.input(|i| i.viewport().fullscreen.unwrap_or(false))
+ && self.video_engine.is_active();
+
+ // v1.06: Back/Forward moved from a top strip to each screen's title row.
+ let can_back = !self.nav_back.is_empty() || (self.active_tab == AppTab::Library && !self.library_ui.back_stack.is_empty());
+ let can_fwd = !self.nav_forward.is_empty() || (self.active_tab == AppTab::Library && !self.library_ui.forward_stack.is_empty());
+ let mut nav = NavHeader::new(can_back, can_fwd);
+
+ // =====================================================================
+ // ZONE 1: PERSISTENT BOTTOM BAR (ONLY OUTSIDE Now Playing!)
+ // =====================================================================
+ if !video_fullscreen && self.active_tab != AppTab::NowPlaying && !self.config.android_ui {
+ egui::TopBottomPanel::bottom("rechord_global_player_bar")
+ .resizable(false)
+ .exact_height(84.0)
+ .frame(
+ egui::Frame::new()
+ .fill(egui::Color32::from_rgb(16, 18, 24))
+ .inner_margin(egui::Margin::same(0)),
+ )
+ .show(ctx, |ui| {
+ let bar_act = show_persistent_bottom_bar(
+ ui,
+ cur_title,
+ cur_artist,
+ self.player.is_playing,
+ cur_track.as_ref().map(|t| t.favorite).unwrap_or(false),
+ self.player.shuffle,
+ self.player.repeat,
+ progress_01,
+ &elapsed_str,
+ &duration_str,
+ self.player.volume_01,
+ self.show_lyrics_drawer,
+ self.show_queue_drawer,
+ self.album_egui_tex.as_ref().map(|t| t.id()),
+ &snap_clone,
+ &self.palette,
+ );
+
+ if bar_act.jump_to_now_playing {
+ self.navigate_to(AppTab::NowPlaying);
+ }
+ if bar_act.toggle_play {
+ self.player.toggle_play_pause();
+ self.sync_discord_presence();
+ }
+ if bar_act.prev_track {
+ self.player.prev_track();
+ }
+ if bar_act.next_track {
+ self.player.next_track();
+ }
+ if bar_act.toggle_like {
+ self.toggle_active_favorite();
+ }
+ if bar_act.toggle_shuffle {
+ if self.player.shuffle { self.player.disable_smart_shuffle_restore_order(); } else { self.player.enable_smart_shuffle_sync(); }
+ }
+ if bar_act.cycle_repeat {
+ self.player.repeat = self.player.repeat.cycle();
+ }
+ if let Some(p) = bar_act.seek_changed {
+ self.player.seek_to_fraction(p);
+ }
+ if let Some(v) = bar_act.volume_changed {
+ self.player.set_volume(v);
+ if let Some(id) = self.player.active_device_id.clone() {
+ self.config.per_dac_volume.insert(id, v);
+ }
+ }
+ if bar_act.toggle_lyrics_drawer {
+ self.show_lyrics_drawer = !self.show_lyrics_drawer;
+ self.narrow_drawer_prefer_queue = false;
+ }
+ if bar_act.toggle_queue_drawer {
+ self.show_queue_drawer = !self.show_queue_drawer;
+ self.narrow_drawer_prefer_queue = true;
+ }
+ if bar_act.open_audio_output {
+ self.show_audio_output = !self.show_audio_output;
+ }
+ if bar_act.open_audio_pipeline {
+ self.show_pipeline = true;
+ }
+ if bar_act.open_peq {
+ if self.active_tab == AppTab::ParametricEq { self.navigate_to(AppTab::NowPlaying); } else { self.navigate_to(AppTab::ParametricEq); }
+ }
+ });
+ }
+
+ // =====================================================================
+ // ZONE 2: LEFT NAVIGATION RAIL (Includes Search with Magnifying Glass Icon!)
+ // =====================================================================
+ if !video_fullscreen && !self.config.android_ui {
+ egui::SidePanel::left("rechord_nav_rail")
+ .resizable(false)
+ .exact_width(192.0)
+ .frame(
+ egui::Frame::new()
+ .fill(egui::Color32::from_rgb(14, 16, 20))
+ .inner_margin(egui::Margin::symmetric(12, 14)),
+ )
+ .show(ctx, |ui| {
+ // Classic rail: the real ReChord app icon, centred.
+ ui.vertical_centered(|ui| {
+ let (logo_rect, _) = ui.allocate_exact_size(egui::Vec2::new(ui.available_width(), 58.0), egui::Sense::hover());
+ let tex = self.rechord_icon_texture(ui.ctx());
+ let img_rect = egui::Rect::from_center_size(logo_rect.center(), egui::Vec2::splat(52.0));
+ ui.put(img_rect, egui::Image::new((tex.id(), img_rect.size())).corner_radius(egui::CornerRadius::same(12)));
+ });
+ ui.add_space(12.0);
+
+ let nav_items = [
+ (AppTab::Search, IconKind::SearchGlass, "Search"),
+ (AppTab::NowPlaying, IconKind::Play, "Now Playing"),
+ (AppTab::Library, IconKind::RecordCrate, "Media Library"),
+ (AppTab::Explore, IconKind::Binoculars, "Explore"),
+ (AppTab::ParametricEq, IconKind::SlidersEq, "Parametric EQ"),
+ ];
+
+ for (tab, icon, label) in nav_items {
+ let selected = self.active_tab == tab;
+ let fill = if selected {
+ self.palette.accent.gamma_multiply(0.22)
+ } else {
+ egui::Color32::TRANSPARENT
+ };
+ let (rect, resp) = ui.allocate_exact_size(
+ egui::Vec2::new(ui.available_width(), 38.0),
+ egui::Sense::click(),
+ );
+ if selected || resp.hovered() {
+ ui.painter().rect_filled(
+ rect,
+ egui::CornerRadius::same(10),
+ if selected {
+ fill
+ } else {
+ egui::Color32::from_white_alpha(12)
+ },
+ );
+ }
+ let icon_col = if selected {
+ self.palette.accent
+ } else {
+ egui::Color32::from_gray(180)
+ };
+ draw_icon(
+ ui.painter(),
+ icon,
+ egui::Pos2::new(rect.left() + 18.0, rect.center().y),
+ 9.0,
+ icon_col,
+ );
+ ui.painter().text(
+ egui::Pos2::new(rect.left() + 38.0, rect.center().y),
+ egui::Align2::LEFT_CENTER,
+ label,
+ egui::FontId::proportional(13.5),
+ if selected {
+ egui::Color32::WHITE
+ } else {
+ egui::Color32::from_gray(195)
+ },
+ );
+ if resp.clicked() {
+ if tab == AppTab::Library {
+ // Media Library always opens on the first item under its menu.
+ self.library_ui.open_section(LibrarySection::Songs);
+ }
+ self.navigate_to(tab);
+ }
+ ui.add_space(4.0);
+ if tab == AppTab::Library && self.active_tab == AppTab::Library {
+ self.show_library_submenu(ui);
+ }
+ }
+
+ ui.add_space(12.0);
+ ui.separator();
+ ui.add_space(10.0);
+
+ let lt_live = self.listen_together.role == ListenRole::Hosting;
+ if ui
+ .add(
+ egui::Button::new(
+ egui::RichText::new(if lt_live {
+ format!("● Listen Room: {}", self.listen_together.room_code)
+ } else {
+ "Listen Together".into()
+ })
+ .size(12.0)
+ .color(if lt_live {
+ egui::Color32::from_rgb(92, 224, 148)
+ } else {
+ egui::Color32::from_gray(205)
+ }),
+ )
+ .fill(egui::Color32::from_rgb(24, 28, 36))
+ .corner_radius(egui::CornerRadius::same(10)),
+ )
+ .clicked()
+ {
+ self.show_listen_together = true;
+ }
+
+ // Settings is anchored to the very bottom of the rail, like the Android app.
+ ui.with_layout(egui::Layout::bottom_up(egui::Align::LEFT), |ui| {
+ let selected = self.active_tab == AppTab::Settings;
+ let (rect, resp) = ui.allocate_exact_size(egui::Vec2::new(ui.available_width(), 38.0), egui::Sense::click());
+ if selected || resp.hovered() {
+ ui.painter().rect_filled(rect, egui::CornerRadius::same(10), if selected { self.palette.accent.gamma_multiply(0.22) } else { egui::Color32::from_white_alpha(12) });
+ }
+ draw_icon(ui.painter(), IconKind::SettingsGear, egui::Pos2::new(rect.left() + 18.0, rect.center().y), 9.0, if selected { self.palette.accent } else { egui::Color32::from_gray(180) });
+ ui.painter().text(egui::Pos2::new(rect.left() + 38.0, rect.center().y), egui::Align2::LEFT_CENTER, "Settings", egui::FontId::proportional(13.5), if selected { egui::Color32::WHITE } else { egui::Color32::from_gray(195) });
+ if resp.clicked() { self.navigate_to(AppTab::Settings); }
+ ui.add_space(6.0);
+ ui.separator();
+ });
+ });
+ }
+
+ // =====================================================================
+ // ZONE 2b: ANDROID-STYLE CHROME (v1.05.03 A/B UI)
+ // =====================================================================
+ if !video_fullscreen && self.config.android_ui {
+ self.show_android_chrome(ctx);
+ }
+
+ // =====================================================================
+ // ZONE 3: DUAL SIDE-BY-SIDE DRAWERS (Lyrics & Queue simultaneously on wide screens)
+ // =====================================================================
+ let screen_w = ctx.screen_rect().width();
+ let both_drawers = self.show_lyrics_drawer && self.show_queue_drawer;
+ let monitor_w = ctx.input(|i| i.viewport().monitor_size.map_or(0.0, |s| s.x));
+ // v0.094: hard floor so Media Library can never be squeezed into the drawers.
+ let dual_min_w = if monitor_w > 0.0 { 1280.0_f32.min(monitor_w - 24.0).max(1024.0) } else { 1280.0 };
+ let desired_min_w = if !video_fullscreen && both_drawers { dual_min_w } else { 1024.0 };
+ if (self.applied_min_inner_w - desired_min_w).abs() > 0.5 {
+ self.applied_min_inner_w = desired_min_w;
+ ctx.send_viewport_cmd(egui::ViewportCommand::MinInnerSize(egui::vec2(desired_min_w, 720.0)));
+ }
+ // v0.093/v0.094: grow once when both drawers open on a narrow window.
+ if !video_fullscreen && both_drawers && !self.prev_dual_drawers && screen_w < 1560.0 {
+ let target_w = if monitor_w > 0.0 { 1560.0_f32.min(monitor_w - 24.0) } else { 1560.0 }.max(dual_min_w);
+ if target_w > screen_w + 8.0 {
+ ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(egui::vec2(target_w, ctx.screen_rect().height())));
+ }
+ }
+ self.prev_dual_drawers = both_drawers;
+ let can_show_both = screen_w >= 1500.0;
+ if !video_fullscreen && self.show_lyrics_drawer && self.show_queue_drawer && can_show_both {
+ egui::SidePanel::right("rechord_queue_panel_dual")
+ .resizable(true)
+ .default_width(280.0)
+ .min_width(240.0)
+ .max_width(360.0)
+ .frame(
+ egui::Frame::new()
+ .fill(egui::Color32::from_rgb(15, 17, 22))
+ .inner_margin(egui::Margin::symmetric(12, 10)),
+ )
+ .show(ctx, |ui| {
+ let act = show_queue_panel(
+ ui,
+ &self.player.queue,
+ self.player.current_index,
+ &self.video_queue,
+ &self.library,
+ &self.badges,
+ &self.palette,
+ );
+ self.apply_drawer_actions(act);
+ });
+
+ egui::SidePanel::right("rechord_lyrics_panel_dual")
+ .resizable(true)
+ .default_width(300.0)
+ .min_width(240.0)
+ .max_width(400.0)
+ .frame(
+ egui::Frame::new()
+ .fill(egui::Color32::from_rgb(17, 19, 25))
+ .inner_margin(egui::Margin::symmetric(12, 10)),
+ )
+ .show(ctx, |ui| {
+ let act = show_lyrics_panel(
+ ui,
+ &self.lyrics,
+ self.lyrics_loading,
+ pos_ms,
+ self.config.lyrics_offset_ms,
+ self.config.romanize_cjk_lyrics,
+ self.config.blur_unfocused_lyrics,
+ &self.palette,
+ );
+ self.apply_drawer_actions(act);
+ });
+ } else if !video_fullscreen && (self.show_lyrics_drawer || self.show_queue_drawer) {
+ egui::SidePanel::right("rechord_single_right_drawer")
+ .resizable(true)
+ .default_width(330.0)
+ .min_width(270.0)
+ .max_width(460.0)
+ .frame(
+ egui::Frame::new()
+ .fill(egui::Color32::from_rgb(16, 18, 24))
+ .inner_margin(egui::Margin::symmetric(12, 10)),
+ )
+ .show(ctx, |ui| {
+ if self.show_lyrics_drawer && self.show_queue_drawer {
+ ui.horizontal(|ui| {
+ if ui
+ .selectable_label(!self.narrow_drawer_prefer_queue, "Synced Lyrics")
+ .clicked()
+ {
+ self.narrow_drawer_prefer_queue = false;
+ }
+ if ui
+ .selectable_label(self.narrow_drawer_prefer_queue, "Play Queue")
+ .clicked()
+ {
+ self.narrow_drawer_prefer_queue = true;
+ }
+ });
+ ui.separator();
+ }
+
+ let show_q = (self.show_queue_drawer && !self.show_lyrics_drawer)
+ || (self.show_queue_drawer
+ && self.show_lyrics_drawer
+ && self.narrow_drawer_prefer_queue);
+
+ let act = if show_q {
+ show_queue_panel(
+ ui,
+ &self.player.queue,
+ self.player.current_index,
+ &self.video_queue,
+ &self.library,
+ &self.badges,
+ &self.palette,
+ )
+ } else {
+ show_lyrics_panel(
+ ui,
+ &self.lyrics,
+ self.lyrics_loading,
+ pos_ms,
+ self.config.lyrics_offset_ms,
+ self.config.romanize_cjk_lyrics,
+ self.config.blur_unfocused_lyrics,
+ &self.palette,
+ )
+ };
+ self.apply_drawer_actions(act);
+ });
+ }
+
+ // =====================================================================
+ // ZONE 4: MAIN CENTRAL STAGE
+ // =====================================================================
+ egui::CentralPanel::default()
+ .frame(
+ egui::Frame::new()
+ .fill(egui::Color32::from_rgb(15, 17, 21))
+ .inner_margin(if self.config.android_ui || matches!(self.active_tab, AppTab::NowPlaying | AppTab::Settings) {
+ egui::Margin::same(0)
+ } else {
+ egui::Margin::same(16)
+ }),
+ )
+ .show(ctx, |ui| match self.active_tab {
+ AppTab::Home => {
+ self.show_home_tab(ui, &mut nav);
+ if nav.back { self.go_back(); }
+ if nav.forward { self.go_forward(); }
+ }
+ AppTab::AlbumDetail => {
+ let mut play_item: Option<YtmSearchItem> = None;
+ let mut download_item: Option<YtmSearchItem> = None;
+ let mut fav_toggle: Option<String> = None;
+ let mut play_all = false;
+ let mut shuffle_all = false;
+
+ match self.album_page.clone() {
+ Some(page) => {
+ {
+ let desired_url = page.cover_url.clone().or_else(|| {
+ page.tracks.first().and_then(|t| t.thumbnail_url.clone())
+ });
+ if let Some(url) = desired_url {
+ let key = format!("album:{url}");
+ if self.album_cover_key != url
+ && !self.cover_pending.contains(&key)
+ {
+ self.spawn_cover_download(key, url);
+ }
+ }
+ }
+ ui.horizontal(|ui| {
+ let (cover_rect, _) = ui.allocate_exact_size(egui::Vec2::new(132.0, 132.0), egui::Sense::hover());
+ if let Some(tex) = &self.album_cover_tex {
+ ui.put(
+ cover_rect,
+ egui::Image::new((tex.id(), cover_rect.size()))
+ .corner_radius(egui::CornerRadius::same(12)),
+ );
+ } else {
+ ui.painter().rect_filled(cover_rect, egui::CornerRadius::same(12), self.palette.button_fill);
+ let initial = page.title.chars().next().unwrap_or('?').to_uppercase().next().unwrap_or('?');
+ ui.painter().text(
+ cover_rect.center(),
+ egui::Align2::CENTER_CENTER,
+ initial.to_string(),
+ egui::FontId::proportional(44.0),
+ self.palette.accent_soft.gamma_multiply(0.8),
+ );
+ }
+ ui.add_space(14.0);
+ ui.vertical(|ui| {
+ ui.label(egui::RichText::new(&page.title).size(26.0).strong().color(egui::Color32::WHITE));
+ ui.label(egui::RichText::new(&page.artist).size(15.0).color(egui::Color32::from_gray(200)));
+ let total_secs: f64 = page.tracks.iter().map(|t| t.duration_secs).sum();
+ let total_str = if total_secs >= 3600.0 {
+ format!("{}:{:02}:{:02}", (total_secs / 3600.0) as u64, ((total_secs % 3600.0) / 60.0) as u64, (total_secs % 60.0) as u64)
+ } else {
+ format!("{}:{:02}", (total_secs / 60.0) as u64, (total_secs % 60.0) as u64)
+ };
+ ui.label(egui::RichText::new(format!("{} TRACKS ({})", page.tracks.len(), total_str)).size(11.5).color(egui::Color32::from_gray(160)));
+ if !page.subtitle.is_empty() {
+ ui.label(egui::RichText::new(&page.subtitle).size(11.5).color(egui::Color32::from_gray(150)));
+ }
+ ui.add_space(8.0);
+ ui.horizontal(|ui| {
+ let play_resp = ui.add(
+ egui::Button::new(egui::RichText::new("\u{25b6} Play").strong().color(egui::Color32::from_rgb(14, 16, 20)))
+ .fill(self.palette.accent)
+ .corner_radius(egui::CornerRadius::same(18)),
+ );
+ if play_resp.clicked() && !page.tracks.is_empty() && !page.loading {
+ play_all = true;
+ }
+ let shuffle_resp = ui.add(
+ egui::Button::new(egui::RichText::new("\u{21c4} Shuffle").color(egui::Color32::WHITE))
+ .fill(egui::Color32::from_rgb(38, 41, 48))
+ .corner_radius(egui::CornerRadius::same(18)),
+ );
+ if shuffle_resp.clicked() && !page.tracks.is_empty() && !page.loading {
+ shuffle_all = true;
+ }
+ });
+ });
+ });
+
+ ui.add_space(10.0);
+ ui.separator();
+ if !page.note.is_empty() {
+ ui.label(egui::RichText::new(&page.note).size(12.0).color(self.palette.accent_soft));
+ ui.add_space(4.0);
+ }
+
+ if page.loading {
+ ui.label(egui::RichText::new("Loading album...").size(13.0).color(egui::Color32::from_gray(175)));
+ } else if !page.error.is_empty() {
+ ui.label(egui::RichText::new(&page.error).size(13.0).color(egui::Color32::from_rgb(255, 150, 150)));
+ } else if page.tracks.is_empty() {
+ ui.label(egui::RichText::new("No tracks found for this release.").size(13.0).color(egui::Color32::from_gray(175)));
+ } else {
+ let fav_ids: std::collections::HashSet<String> = self
+ .library
+ .tracks
+ .iter()
+ .filter(|t| t.favorite)
+ .map(|t| t.id.clone())
+ .collect();
+ egui::ScrollArea::vertical()
+ .auto_shrink([false, false])
+ .show(ui, |ui| {
+ ui.horizontal(|ui| {
+ ui.label(egui::RichText::new("#").size(11.0).color(egui::Color32::from_gray(140)));
+ ui.label(egui::RichText::new("TITLE").size(11.0).color(egui::Color32::from_gray(140)));
+ });
+ ui.separator();
+ for (idx, track) in page.tracks.iter().enumerate() {
+ let (rect, row_resp) = ui.allocate_exact_size(egui::Vec2::new(ui.available_width(), 40.0), egui::Sense::click());
+ if row_resp.hovered() {
+ ui.painter().rect_filled(rect, egui::CornerRadius::same(8), egui::Color32::from_white_alpha(10));
+ }
+ let mut row_ui = ui.new_child(egui::UiBuilder::new().max_rect(rect.shrink(6.0)).layout(egui::Layout::left_to_right(egui::Align::Center)));
+ if row_resp.hovered() {
+ let (pic_rect, _) = row_ui.allocate_exact_size(egui::Vec2::new(28.0, 28.0), egui::Sense::hover());
+ draw_icon(row_ui.painter(), IconKind::Play, pic_rect.center(), 9.0, egui::Color32::WHITE);
+ } else {
+ row_ui.label(egui::RichText::new(format!("{}", idx + 1)).size(12.0).color(egui::Color32::from_gray(150)));
+ }
+ row_ui.add_space(10.0);
+ row_ui.vertical(|ui| {
+ ui.label(egui::RichText::new(&track.title).size(13.5).strong().color(egui::Color32::WHITE));
+ ui.label(egui::RichText::new(&track.artist).size(11.5).color(egui::Color32::from_gray(165)));
+ });
+ row_ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+ ui.label(egui::RichText::new(&track.duration_str).size(12.0).color(egui::Color32::from_gray(175)));
+ if ui.small_button("Download").on_hover_text("Download to library").clicked() {
+ download_item = Some(track.clone());
+ }
+ let is_fav = fav_ids.contains(&format!("ytm::{}", track.video_id));
+ let fav_resp = ui.add(
+ egui::Button::new(
+ egui::RichText::new(if is_fav { "\u{2665}" } else { "\u{2661}" })
+ .size(15.0)
+ .color(if is_fav { egui::Color32::from_rgb(245, 92, 118) } else { egui::Color32::from_gray(180) }),
+ )
+ .frame(false),
+ );
+ if fav_resp.on_hover_text("Toggle favorite").clicked() {
+ fav_toggle = Some(track.video_id.clone());
+ }
+ });
+ if row_resp.clicked() {
+ play_item = Some(track.clone());
+ }
+ }
+ });
+ }
+ }
+ None => {
+ ui.label(egui::RichText::new("No album selected. Open Explore and tap a release.").size(14.0).color(egui::Color32::from_gray(180)));
+ }
+ }
+
+ if let Some(vid) = fav_toggle {
+ let tid = format!("ytm::{vid}");
+ if self.library.tracks.iter().any(|t| t.id == tid) {
+ self.library.toggle_favorite(&tid);
+ } else if let Some(page) = &self.album_page {
+ if let Some(item) = page.tracks.iter().find(|t| t.video_id == vid) {
+ let mut tr = item.to_track_entry(None, "YouTube Music");
+ tr.favorite = true;
+ self.library.upsert_track(tr);
+ }
+ }
+ let _ = self.library.save();
+ }
+
+ if let Some(item) = download_item {
+ self.explore_ui.caching_video_id = Some(item.video_id.clone());
+ self.search_ui.caching_video_id = Some(item.video_id.clone());
+ let tx = self.bg_tx.clone();
+ let addons_snap = self.addons.clone();
+ let vault_snap = self.vault.clone();
+ thread::spawn(move || {
+ let addon_hit = addons_snap.resolve_hires_stream(
+ &vault_snap,
+ &item.title,
+ &item.artist,
+ &item.album,
+ &item.video_id,
+ );
+ let (src_label, addon_url) = match addon_hit {
+ Some((name, url)) => (format!("Playing from Add-on: {name}"), Some(url)),
+ None => ("Playing from YouTube Music".into(), None),
+ };
+ let res = cache_track_audio_locally(&item.video_id, addon_url.as_deref());
+ let _ = tx.send(BgTaskResult::TrackCachedNoPlay {
+ item,
+ source_label: src_label,
+ result: res,
+ });
+ });
+ }
+
+ if let Some(item) = play_item {
+ self.spawn_play_ytm_item(item);
+ }
+
+ if play_all || shuffle_all {
+ if let Some(page) = &self.album_page {
+ let tracks_clone = page.tracks.clone();
+ let do_shuffle = shuffle_all;
+ let tx = self.bg_tx.clone();
+ let addons_snap = self.addons.clone();
+ let vault_snap = self.vault.clone();
+ thread::spawn(move || {
+ let mut entries = Vec::new();
+ for item in &tracks_clone {
+ let addon_hit = addons_snap.resolve_hires_stream(
+ &vault_snap,
+ &item.title,
+ &item.artist,
+ &item.album,
+ &item.video_id,
+ );
+ let (src_label, addon_url) = match addon_hit {
+ Some((name, url)) => (format!("Playing from Add-on: {name}"), Some(url)),
+ None => ("Playing from YouTube Music".into(), None),
+ };
+ if let Ok(path) = cache_track_audio_locally(&item.video_id, addon_url.as_deref()) {
+ entries.push(item.to_track_entry(Some(path), &src_label));
+ }
+ }
+ let result = if entries.is_empty() {
+ Err("Could not cache any tracks (yt-dlp missing or sign-in required).".to_string())
+ } else {
+ Ok(entries)
+ };
+ let _ = tx.send(BgTaskResult::AlbumPlayAllCached { shuffle: do_shuffle, result });
+ });
+ }
+ }
+ }
+ AppTab::Search => {
+ let s_act = show_search_view(
+ ui,
+ &mut self.search_ui,
+ &self.library,
+ &self.badges,
+ &self.palette,
+ &mut nav,
+ );
+ if nav.back { self.go_back(); }
+ if nav.forward { self.go_forward(); }
+ if let Some(q) = s_act.trigger_remote_search {
+ self.search_ui.addon_error = None;
+ let filter = self.search_ui.source_filter;
+ // v1.05 rebuild: the source filter is authoritative - Add-ons only
+ // never queries YouTube Music, and YouTube Music never hits the add-on.
+ if matches!(
+ filter,
+ rechord_pc::ui::search_view::SearchSourceFilter::AllSources
+ | rechord_pc::ui::search_view::SearchSourceFilter::YouTubeMusic
+ ) {
+ self.spawn_remote_search(SearchTarget::SearchTab, q.clone(), q.clone());
+ }
+ if matches!(
+ filter,
+ rechord_pc::ui::search_view::SearchSourceFilter::AllSources
+ | rechord_pc::ui::search_view::SearchSourceFilter::Addons
+ ) {
+ let tidal_q = q;
+ let tidal_base = self.addons.effective_audio_addon_base_url(
+ &self.vault,
+ &self.config.tidal_manifest_url,
+ &self.config.tidal_addon_json,
+ );
+ // Add-ons are never a default: with only LRCLIB loaded there
+ // is nothing to search, and the red notice must stay visible.
+ if tidal_base.trim().is_empty() {
+ self.search_ui.addon_error = Some("There are no add-ons loaded. Please load an add-on file".into());
+ self.search_ui.status_text.clear();
+ self.search_ui.tidal_results.clear();
+ } else {
+ let tx = self.bg_tx.clone();
+ thread::spawn(move || {
+ let res = tidal_search_interactive(&tidal_base, &tidal_q);
+ let _ = tx.send(BgTaskResult::TidalSearchDone(res));
+ });
+ }
+ }
+ }
+ if let Some(item) = s_act.tidal_play_next {
+ self.search_ui.tidal_busy_item = Some(item.opaque_id.clone());
+ let tx = self.bg_tx.clone();
+ let tidal_base = self.addons.effective_audio_addon_base_url(
+ &self.vault,
+ &self.config.tidal_manifest_url,
+ &self.config.tidal_addon_json,
+ );
+ let dest_dir = data_root_dir().join("cache").join("tidal");
+ let item_for_worker = item.clone();
+ thread::spawn(move || {
+ let (result, codec, sample_rate, bit_depth, bitrate_kbps) =
+ match tidal_download_to(&tidal_base, &item_for_worker, &dest_dir) {
+ Ok(d) => (Ok(d.path), d.codec, d.sample_rate, d.bit_depth, d.bitrate_kbps),
+ Err(e) => (Err(e), String::new(), 0, None, 0),
+ };
+ let _ = tx.send(BgTaskResult::TidalFileReady {
+ item: item_for_worker,
+ download_only: false,
+ queue_next: true,
+ result,
+ codec,
+ sample_rate,
+ bit_depth,
+ bitrate_kbps,
+ });
+ });
+ }
+ if let Some(item) = s_act.tidal_save {
+ let fmt = item.format.to_uppercase();
+ let entry = rechord_pc::library::TrackEntry::stream_stub(
+ format!("tidal::{}", item.opaque_id),
+ &item.title,
+ &item.artist,
+ &item.album,
+ if fmt.is_empty() { "FLAC" } else { fmt.as_str() },
+ "Add-on",
+ );
+ self.library.upsert_track(entry);
+ let _ = self.library.save();
+ self.search_ui.status_text = format!("Saved \"{}\" to Media Library.", item.title);
+ }
+ if let Some(item) = s_act.tidal_stream {
+ self.search_ui.tidal_busy_item = Some(item.opaque_id.clone());
+ let tx = self.bg_tx.clone();
+ let tidal_base = self.addons.effective_audio_addon_base_url(
+ &self.vault,
+ &self.config.tidal_manifest_url,
+ &self.config.tidal_addon_json,
+ );
+ let dest_dir = data_root_dir().join("cache").join("tidal");
+ thread::spawn(move || {
+ let (result, codec, sample_rate, bit_depth, bitrate_kbps) =
+ match tidal_download_to_policy(&tidal_base, &item, &dest_dir, true) {
+ Ok(d) => (Ok(d.path), d.codec, d.sample_rate, d.bit_depth, d.bitrate_kbps),
+ Err(e) => (Err(e), String::new(), 0, None, 0),
+ };
+ let _ = tx.send(BgTaskResult::TidalFileReady {
+ item,
+ download_only: false,
+ queue_next: false,
+ result,
+ codec,
+ sample_rate,
+ bit_depth,
+ bitrate_kbps,
+ });
+ });
+ }
+ if let Some(item) = s_act.tidal_download {
+ self.search_ui.tidal_busy_item = Some(item.opaque_id.clone());
+ let tx = self.bg_tx.clone();
+ let tidal_base = self.addons.effective_audio_addon_base_url(
+ &self.vault,
+ &self.config.tidal_manifest_url,
+ &self.config.tidal_addon_json,
+ );
+ let dest_dir = self.config.effective_downloads_dir_for(&self.library.watched_folders);
+ thread::spawn(move || {
+ let (result, codec, sample_rate, bit_depth, bitrate_kbps) =
+ match tidal_download_to(&tidal_base, &item, &dest_dir) {
+ Ok(d) => (Ok(d.path), d.codec, d.sample_rate, d.bit_depth, d.bitrate_kbps),
+ Err(e) => (Err(e), String::new(), 0, None, 0),
+ };
+ let _ = tx.send(BgTaskResult::TidalFileReady {
+ item,
+ download_only: true,
+ queue_next: false,
+ result,
+ codec,
+ sample_rate,
+ bit_depth,
+ bitrate_kbps,
+ });
+ });
+ }
+ if let Some(track) = s_act.play_local_track {
+ self.play_track_or_video(track);
+ }
+ if let Some(item) = s_act.play_remote_item {
+ if item.is_video {
+ self.spawn_play_ytm_video(item);
+ } else {
+ // Queue the track immediately on Play; stream resolution happens in
+ // the background through NeedsStreamResolve.
+ let track = item.to_track_entry(None, "YouTube Music");
+ self.player.play_queue(vec![track], 0);
+ self.search_ui.caching_video_id = Some(item.video_id.clone());
+ self.search_ui.status_text = format!("Buffering \"{}\" from YouTube Music\u{2026}", item.title);
+ // Start the 50-song chain right away (seed + 49) so the queue is not
+ // stuck at one entry while the stream buffers.
+ self.maybe_start_recommendations(false);
+ }
+ }
+ if let Some(item) = s_act.play_next_remote_item {
+ let track = item.to_track_entry(None, "YouTube Music");
+ self.player.enqueue_next(track);
+ self.search_ui.status_text = format!("Queued \"{}\" to play next.", item.title);
+ }
+ if let Some(item) = s_act.save_remote_item {
+ if item.is_video {
+ // A video needs its MP4 before it can live in the library.
+ let track = item.to_track_entry(None, "YouTube Music");
+ self.spawn_stream_download(track);
+ } else {
+ let track = item.to_track_entry(None, "YouTube Music");
+ self.library.upsert_track(track);
+ let _ = self.library.save();
+ self.search_ui.status_text = format!("Saved \"{}\" to Media Library.", item.title);
+ }
+ }
+ if let Some(item) = s_act.download_remote_item {
+ let track = item.to_track_entry(None, "YouTube Music");
+ self.spawn_stream_download(track);
+ }
+ }
+ AppTab::NowPlaying => {
+ if self.video_engine.is_active() {
+ // Dedicated Widescreen Video Player (NO vinyl disc animation!)
+ let v_pos = self.video_engine.position_ms() / 1000;
+ let v_dur = self.video_engine.duration_ms() / 1000;
+ let v_el = format!("{}:{:02}", v_pos / 60, v_pos % 60);
+ let v_du = format!("{}:{:02}", v_dur / 60, v_dur % 60);
+ let v_title = if self.video_title.trim().is_empty() {
+ self.video_engine
+ .active_path
+ .as_deref()
+ .and_then(|p| PathBuf::from(p).file_stem().map(|s| s.to_string_lossy().to_string()))
+ .unwrap_or_else(|| "Video Playback".into())
+ } else {
+ self.video_title.clone()
+ };
+ let tex_tuple = self
+ .video_frame_tex
+ .as_ref()
+ .map(|(h, w, hh, _)| (h.id(), *w, *hh));
+
+ if self.video_engine.is_active()
+ && self.video_engine.duration_ms() > 0
+ && self.video_engine.position_ms() >= self.video_engine.duration_ms()
+ {
+ self.video_engine.stop();
+ if self.video_audio_active {
+ self.player.stop_playback();
+ self.video_audio_active = false;
+ }
+ if !self.video_queue.is_empty() {
+ let next = self.video_queue.remove(0);
+ self.spawn_play_ytm_video(next);
+ }
+ self.refill_video_queue();
+ }
+ let v_act = show_video_player_stage(
+ ui,
+ &v_title,
+ &self.video_engine.metadata,
+ self.video_engine.is_playing,
+ self.video_engine.progress_01(),
+ &v_el,
+ &v_du,
+ self.player.volume_01,
+ tex_tuple,
+ &self.badges,
+ &self.palette,
+ video_fullscreen,
+ );
+ if v_act.toggle_queue {
+ self.show_queue_drawer = !self.show_queue_drawer;
+ }
+ if v_act.toggle_audio_output {
+ self.show_audio_output = !self.show_audio_output;
+ }
+ if v_act.toggle_play {
+ self.video_engine.toggle_pause();
+ if self.video_audio_active {
+ self.player.toggle_play_pause();
+ }
+ }
+ if v_act.stop_video {
+ self.video_engine.stop();
+ self.video_audio_active = false;
+ self.player.stop_playback();
+ }
+ if let Some(p) = v_act.seek_changed {
+ self.video_engine.seek_to_fraction(p);
+ if self.video_audio_active {
+ self.player.seek_to_fraction(p);
+ }
+ }
+ if let Some(v) = v_act.volume_changed {
+ self.player.set_volume(v);
+ }
+ if v_act.prev_track {
+ self.player.prev_track();
+ let pr = self.player.progress_01();
+ self.video_engine.seek_to_fraction(pr);
+ }
+ if v_act.next_track {
+ self.player.next_track();
+ let pr = self.player.progress_01();
+ self.video_engine.seek_to_fraction(pr);
+ }
+ if v_act.toggle_fullscreen {
+ let cur = ctx.input(|i| i.viewport().fullscreen.unwrap_or(false));
+ ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(!cur));
+ }
+ // open_video_file intentionally unwired: videos open from Media Library > Videos.
+ } else {
+ let (lyric_lead, lyric_rest) = if self.lyrics.lines.is_empty() {
+ (
+ String::new(),
+ if cur_track.is_some() {
+ "Tap to open Synced Lyrics".into()
+ } else {
+ "Open Media Library or Explore to play songs".into()
+ },
+ )
+ } else {
+ self.lyrics.active_preview_split(
+ pos_ms,
+ self.config.lyrics_offset_ms,
+ self.config.romanize_cjk_lyrics,
+ )
+ };
+
+ let meta = TrackDisplayMeta {
+ title: cur_title,
+ artist: cur_artist,
+ album: cur_album,
+ source_subtitle: cur_source,
+ active_lyric_lead: &lyric_lead,
+ active_lyric_rest: &lyric_rest,
+ is_playing: self.player.is_playing,
+ is_liked: cur_track.as_ref().map(|t| t.favorite).unwrap_or(false),
+ star_rating: cur_track.as_ref().map(|t| t.star_rating).unwrap_or(0),
+ shuffle: self.player.shuffle,
+ repeat_mode: self.player.repeat,
+ progress_01,
+ elapsed_str: &elapsed_str,
+ duration_str: &duration_str,
+ volume_01: self.player.volume_01,
+ full_disc_mode: self.config.vinyl_full_disc_mode,
+ listen_together_active: self.listen_together.role != ListenRole::Idle,
+ };
+
+ let actions = match self.layout {
+ PlayerLayout::Vinyl => show_vinyl_now_playing(
+ ui,
+ &self.vinyl,
+ &self.palette,
+ &meta,
+ &snap_clone,
+ self.album_gl_tex,
+ &self.badges,
+ ),
+ PlayerLayout::Poster => show_poster_now_playing(
+ ui,
+ &self.palette,
+ &meta,
+ &snap_clone,
+ self.album_egui_tex.as_ref().map(|t| t.id()),
+ self.elapsed_anim_secs,
+ &self.badges,
+ ),
+ };
+
+ if actions.toggle_play {
+ self.player.toggle_play_pause();
+ self.sync_discord_presence();
+ }
+ if actions.stop_playback {
+ self.player.stop_playback();
+ self.sync_discord_presence();
+ }
+ if actions.prev_track {
+ self.player.prev_track();
+ }
+ if actions.next_track {
+ self.player.next_track();
+ }
+ if actions.toggle_like {
+ self.toggle_active_favorite();
+ }
+ if let Some(stars) = actions.set_star_rating {
+ self.set_active_star_rating(stars);
+ }
+ if actions.toggle_layout {
+ self.layout = self.layout.toggle();
+ self.persist_config();
+ }
+ if actions.toggle_shuffle {
+ if self.player.shuffle { self.player.disable_smart_shuffle_restore_order(); } else { self.player.enable_smart_shuffle_sync(); }
+ }
+ if actions.cycle_repeat {
+ self.player.repeat = self.player.repeat.cycle();
+ }
+ if actions.open_overflow_menu {
+ self.show_overflow = !self.show_overflow;
+ }
+ if actions.toggle_lyrics_drawer {
+ self.show_lyrics_drawer = !self.show_lyrics_drawer;
+ self.narrow_drawer_prefer_queue = false;
+ }
+ if actions.toggle_queue_drawer {
+ self.show_queue_drawer = !self.show_queue_drawer;
+ self.narrow_drawer_prefer_queue = true;
+ }
+ if actions.open_audio_output {
+ self.show_audio_output = !self.show_audio_output;
+ }
+ if actions.open_audio_pipeline {
+ self.show_pipeline = true;
+ }
+ if actions.open_vinyl_appearance {
+ self.show_vinyl_appearance = true;
+ }
+ if actions.open_listen_together {
+ self.show_listen_together = true;
+ }
+ if actions.open_peq {
+ self.navigate_to(AppTab::ParametricEq);
+ }
+ if let Some(v) = actions.volume_changed {
+ self.player.set_volume(v);
+ if let Some(id) = self.player.active_device_id.clone() {
+ self.config.per_dac_volume.insert(id, v);
+ }
+ }
+ if let Some(p) = actions.seek_changed {
+ self.player.seek_to_fraction(p);
+ }
+ }
+ }
+ AppTab::Library => {
+ let active_id = cur_track.as_ref().map(|t| t.id.clone());
+ let lib_act = show_library_view(
+ ui,
+ &mut self.library,
+ &mut self.library_ui,
+ active_id.as_deref(),
+ &self.badges,
+ &self.palette,
+ &self.library_cover_tex,
+ self.config.android_ui,
+ &mut nav,
+ &self.artist_photo_tex,
+ );
+ if nav.back { self.go_back(); }
+ if nav.forward { self.go_forward(); }
+ if lib_act.sort_mode_changed.is_some() {
+ self.persist_config();
+ }
+ if let Some((tracks, idx)) = lib_act.play_tracks_at {
+ if let Some(picked) = tracks.get(idx) {
+ if picked.is_video() {
+ self.play_track_or_video(picked.clone());
+ } else {
+ self.video_engine.stop();
+ self.player.play_queue(tracks, idx);
+ self.navigate_to(AppTab::NowPlaying);
+ }
+ }
+ }
+ if let Some(t) = lib_act.play_next {
+ self.player.enqueue_next(t);
+ }
+ if let Some(t) = lib_act.add_to_queue {
+ self.player.enqueue_back(t);
+ }
+ for (album_key, track) in lib_act.cover_requests {
+ self.spawn_library_cover_load(album_key, &track);
+ }
+ for artist in lib_act.artist_photo_requests {
+ self.spawn_artist_photo_load(&artist);
+ }
+ if lib_act.open_search {
+ self.navigate_to(AppTab::Search);
+ }
+ for t in lib_act.queue_tracks {
+ self.player.enqueue_back(t);
+ }
+ if let Some(tracks) = lib_act.play_album_shuffled {
+ if !tracks.is_empty() {
+ self.video_engine.stop();
+ self.player.play_queue(tracks, 0);
+ self.player.enable_smart_shuffle_sync();
+ self.navigate_to(AppTab::NowPlaying);
+ }
+ }
+ if let Some(t) = lib_act.download_track {
+ self.spawn_stream_download(t);
+ }
+ if let Some(name) = lib_act.playlist_play_now {
+ let entries = if let Some(kind) = rechord_pc::library::SmartPlaylistKind::ALL.iter().copied().find(|k| k.label() == name || self.library.build_smart_playlist(*k).title == name) {
+ self.library.build_smart_playlist(kind).tracks
+ } else {
+ self.library.playlist_tracks(&name)
+ };
+ if !entries.is_empty() {
+ // Playlist first (starting now), existing queue after.
+ let mut new_queue = entries;
+ new_queue.extend(self.player.queue.iter().cloned());
+ self.video_engine.stop();
+ self.player.play_queue(new_queue, 0);
+ self.navigate_to(AppTab::NowPlaying);
+ }
+ }
+ if let Some(name) = lib_act.playlist_play_next {
+ let entries = self.library.playlist_tracks(&name);
+ if !entries.is_empty() {
+ if self.player.queue.is_empty() {
+ self.player.play_queue(entries, 0);
+ self.navigate_to(AppTab::NowPlaying);
+ } else {
+ self.player.queue.extend(entries);
+ if self.player.current_index.is_none() {
+ self.player.play_index(0);
+ }
+ }
+ }
+ }
+ if let Some((old_name, new_name)) = lib_act.playlist_rename {
+ if self.library.rename_playlist(&old_name, &new_name) {
+ if self
+ .library_ui
+ .selected_playlist
+ .as_deref()
+ .map(|s| s.eq_ignore_ascii_case(&old_name))
+ .unwrap_or(false)
+ {
+ self.library_ui.selected_playlist =
+ Some(new_name.trim().to_string());
+ }
+ let _ = self.library.save();
+ }
+ }
+ if let Some(name) = lib_act.playlist_delete {
+ if self.library.delete_playlist(&name) {
+ if self
+ .library_ui
+ .selected_playlist
+ .as_deref()
+ .map(|s| s.eq_ignore_ascii_case(&name))
+ .unwrap_or(false)
+ {
+ self.library_ui.selected_playlist = None;
+ }
+ if self
+ .library_ui
+ .editing_playlist
+ .as_deref()
+ .map(|s| s.eq_ignore_ascii_case(&name))
+ .unwrap_or(false)
+ {
+ self.library_ui.editing_playlist = None;
+ }
+ let _ = self.library.save();
+ }
+ }
+ }
+ AppTab::Explore => {
+ let discord_connected = self.config.discord_rpc_enabled
+ && self.discord.status_message.starts_with("Connected");
+ let ex_act = show_explore_view(
+ ui,
+ &mut self.explore_ui,
+ &self.library,
+ self.vault.has_ytm(),
+ self.vault.has_spotify(),
+ discord_connected,
+ &self.badges,
+ &self.palette,
+ &mut nav,
+ );
+ if nav.back { self.go_back(); }
+ if nav.forward { self.go_forward(); }
+ {
+ let auth_key = format!(
+ "yt:{}|sp:{}",
+ !self.vault.ytm_cookie_header.is_empty(),
+ !self.vault.spotify_access_token.is_empty()
+ );
+ if self.explore_ui.featured_fetched
+ && self.explore_ui.featured_auth_key != auth_key
+ {
+ // Sign-in state changed: drop stale guest featured
+ // content and refetch personalized shelves below.
+ self.explore_ui.featured_fetched = false;
+ self.explore_ui.live_featured.clear();
+ }
+ if !self.explore_ui.featured_fetched {
+ self.explore_ui.featured_auth_key = auth_key;
+ }
+ }
+ if ex_act.refresh_featured {
+ self.explore_ui.featured_fetched = false;
+ self.explore_ui.live_featured.clear();
+ self.cover_failed.clear();
+ }
+ if !self.explore_ui.featured_fetched {
+ self.explore_ui.featured_fetched = true;
+ self.explore_ui.featured_loading = true;
+ let tx = self.bg_tx.clone();
+ let cookie = self.vault.ytm_cookie_header.clone();
+ let spotify_token = self.vault.spotify_access_token.clone();
+ let tidal_base = rechord_pc::integrations::tidal::tidal_base_url(
+ &self.config.tidal_manifest_url,
+ &self.config.tidal_addon_json,
+ );
+ thread::spawn(move || {
+ // v0.095: Merge live Add-on artwork + YouTube Music / Spotify feeds so Explore
+ // ALWAYS renders real cover art (never garish solid color blocks!).
+ let mut merged: Vec<YtmSearchItem> = Vec::new();
+ if !tidal_base.trim().is_empty() {
+ for t in rechord_pc::integrations::tidal::tidal_fetch_featured_tracks(&tidal_base) {
+ merged.push(YtmSearchItem { is_video: false,
+ video_id: format!("tidal:{}", t.opaque_id),
+ title: t.title,
+ artist: t.artist,
+ album: if t.audio_quality.is_empty() { "Add-on".into() } else { format!("Add-on · {}", t.audio_quality) },
+ duration_str: format!("{}:{:02}", (t.duration_secs as u64) / 60, (t.duration_secs as u64) % 60),
+ duration_secs: t.duration_secs,
+ thumbnail_url: t.artwork_url,
+ });
+ }
+ }
+ if let Ok(ytm_items) = rechord_pc::integrations::youtube_music::fetch_home_feed(&cookie) {
+ for it in ytm_items.into_iter().take(12) {
+ if !merged.iter().any(|e| e.title.eq_ignore_ascii_case(&it.title)) {
+ merged.push(it);
+ }
+ }
+ }
+ if merged.len() < 4 && !spotify_token.trim().is_empty() {
+ if let Ok(sp_items) = rechord_pc::integrations::spotify::fetch_spotify_featured(&spotify_token) {
+ for (title, artist, thumb) in sp_items {
+ merged.push(YtmSearchItem { is_video: false,
+ video_id: String::new(), title, artist, album: "SPOTIFY".into(),
+ duration_str: String::new(), duration_secs: 0.0, thumbnail_url: thumb,
+ });
+ }
+ }
+ }
+ let _ = tx.send(BgTaskResult::ExploreFeaturedLoaded(Ok(merged)));
+ });
+ }
+ {
+ let featured_snapshot = self.explore_ui.live_featured.clone();
+ for item in &featured_snapshot {
+ if let Some(url) = &item.thumb_url {
+ if !self.explore_ui.card_textures.contains_key(&item.title) {
+ self.spawn_cover_download(format!("feat:{}", item.title), url.clone());
+ }
+ }
+ }
+ let mix_snapshot: Vec<(String, Option<String>)> = self
+ .explore_ui
+ .results
+ .iter()
+ .take(24)
+ .map(|it| (it.video_id.clone(), it.thumbnail_url.clone()))
+ .collect();
+ for (vid, url_opt) in mix_snapshot {
+ if let Some(url) = url_opt {
+ if !self.explore_ui.card_textures.contains_key(&vid) {
+ self.spawn_cover_download(format!("feat:{vid}"), url);
+ }
+ }
+ }
+ let fav_snapshot: Vec<(String, Option<String>)> = self
+ .library
+ .tracks
+ .iter()
+ .filter(|t| t.favorite || t.star_rating >= 4 || t.play_count > 0)
+ .take(15)
+ .map(|t| (t.id.clone(), t.cover_url.clone()))
+ .collect();
+ for (tid, url_opt) in fav_snapshot {
+ if let Some(url) = url_opt {
+ if !self.explore_ui.card_textures.contains_key(&tid) {
+ self.spawn_cover_download(format!("feat:{tid}"), url);
+ }
+ }
+ }
+ }
+ if ex_act.open_account_security {
+ self.navigate_to(AppTab::Settings);
+ }
+ if ex_act.auto_sign_in {
+ if self.explore_ui.ytm_link_pending {
+ self.explore_ui.status_text =
+ "Importing YouTube cookie from your browser...".into();
+ let tx = self.bg_tx.clone();
+ thread::spawn(move || {
+ let res =
+ rechord_pc::integrations::cookie_extract::extract_youtube_cookie_header();
+ let _ = tx.send(BgTaskResult::CookieExtractDone(res));
+ });
+ } else {
+ #[cfg(windows)]
+ { let _ = std::process::Command::new("explorer.exe").arg("https://music.youtube.com/").spawn(); }
+ self.explore_ui.ytm_link_pending = true;
+ self.explore_ui.status_text =
+ "Sign in to YouTube Music in your browser, then click Finish linking from browser."
+ .into();
+ }
+ }
+ if let Some((label, query)) = ex_act.trigger_curated_search {
+ self.album_page = Some(AlbumPageState {
+ title: label.clone(),
+ artist: String::new(),
+ subtitle: query.clone(),
+ cover_url: None,
+ tracks: Vec::new(),
+ loading: true,
+ error: String::new(),
+ note: String::new(),
+ query: query.clone(),
+ });
+ self.album_cover_tex = None;
+ self.album_cover_key.clear();
+ self.navigate_to(AppTab::AlbumDetail);
+ self.spawn_remote_search(SearchTarget::Album, label, query);
+ }
+ if let Some(item) = ex_act.play_ytm_item {
+ self.spawn_play_ytm_item(item);
+ }
+ if ex_act.play_all_ytm_results {
+ if let Some(first) = self.explore_ui.results.first().cloned() {
+ self.pending_play_all_tail = self
+ .explore_ui
+ .results
+ .iter()
+ .skip(1)
+ .take(23)
+ .cloned()
+ .collect();
+ self.spawn_play_ytm_item(first);
+ }
+ }
+ if let Some(item) = ex_act.save_ytm_item {
+ let track = item.to_track_entry(None, "YouTube Music");
+ self.library.upsert_track(track);
+ let _ = self.library.save();
+ self.explore_ui.status_text =
+ format!("Saved \"{}\" to Media Library.", item.title);
+ }
+ if let Some(track) = ex_act.play_local_track {
+ self.play_track_or_video(track);
+ }
+ if let Some(sp_url) = ex_act.import_spotify_url {
+ self.explore_ui.spotify_status = "Importing Spotify playlist...".into();
+ let tx = self.bg_tx.clone();
+ let token = self.vault.spotify_access_token.clone();
+ thread::spawn(move || {
+ let res = import_spotify_playlist(&sp_url, &token).map(|(n, list)| {
+ (
+ n,
+ list.into_iter()
+ .map(|t| (t.title, t.artist, t.album))
+ .collect(),
+ )
+ });
+ let _ = tx.send(BgTaskResult::SpotifyImported(res));
+ });
+ }
+ }
+ AppTab::ParametricEq => {
+ if show_peq_full_view(
+ ui,
+ &self.shared_peq,
+ &mut self.peq_ui,
+ snap_clone.output_sample_rate,
+ &self.palette,
+ ) {
+ self.persist_config();
+ }
+ }
+ AppTab::Addons => {
+ let a_act = show_addons_view(
+ ui,
+ &mut self.addons,
+ &mut self.vault,
+ &mut self.config,
+ &mut self.addons_ui,
+ &self.palette,
+ );
+ if self.addons.addons.iter().any(|a| !a.is_builtin) {
+ self.search_ui.addon_error = None;
+ }
+ if a_act.config_changed {
+ self.persist_config();
+ }
+ }
+ AppTab::Settings => {
+ let any_dl = self.addons.any_downloads_enabled();
+ let watched_snapshot = self.library.watched_folders.clone();
+ let s_act = show_settings_view(
+ ui,
+ &mut self.config,
+ &mut self.vault,
+ &watched_snapshot,
+ &mut self.settings_ui,
+ &self.discord.status_message,
+ &self.listen_together.status_text,
+ any_dl,
+ &self.palette,
+ &mut nav,
+ &mut self.addons,
+ );
+ if nav.back { self.go_back(); }
+ if nav.forward { self.go_forward(); }
+ if s_act.link_youtube_browser {
+ #[cfg(windows)]
+ {
+ let _ = std::process::Command::new("explorer.exe")
+ .arg("https://music.youtube.com/")
+ .spawn();
+ }
+ self.settings_ui.pending_ytm_link = true;
+ self.settings_ui.status_notice =
+ "Sign in to YouTube Music in your browser, then click Finish linking.".into();
+ }
+ if s_act.finish_youtube_link {
+ self.settings_ui.status_notice =
+ "Importing YouTube cookie from your browser...".into();
+ let tx = self.bg_tx.clone();
+ thread::spawn(move || {
+ let res =
+ rechord_pc::integrations::cookie_extract::extract_youtube_cookie_header();
+ let _ = tx.send(BgTaskResult::CookieExtractDone(res));
+ });
+ }
+ if s_act.open_addons_page { self.navigate_to(AppTab::Addons); }
+ if s_act.config_changed {
+ self.player.prefer_exclusive = self.config.prefer_exclusive_usb;
+ self.player.release_exclusive_on_pause =
+ self.config.release_exclusive_on_pause;
+ self.player.lead_in_silence_ms = self.config.dac_lead_in_silence_ms;
+ self.persist_config();
+ self.refresh_palette();
+ }
+ if let Some(url) = s_act.import_spotify_url {
+ self.start_spotify_import(url);
+ }
+ if let Some(mobile) = s_act.apply_ui_mode {
+ // Relaunch the UI only: the player, its queue and the current
+ // song keep running untouched.
+ self.config.android_ui = mobile;
+ self.persist_config();
+ self.nav_back.clear();
+ self.nav_forward.clear();
+ self.show_lyrics_drawer = false;
+ self.show_queue_drawer = false;
+ self.show_audio_output = false;
+ self.show_spotify_import = false;
+ let (query, section) = (self.library_ui.search_query.clone(), self.library_ui.section);
+ self.library_ui = LibraryUiState::default();
+ self.library_ui.search_query = query;
+ self.library_ui.section = section;
+ self.active_tab = if mobile { AppTab::Home } else { AppTab::NowPlaying };
+ }
+ if s_act.logout_discord {
+ self.config.discord_rpc_enabled = false;
+ self.discord.disconnect();
+ self.persist_config();
+ } else if s_act.link_discord_instant || s_act.reconnect_discord || s_act.vault_changed {
+ self.discord.enabled = self.config.discord_rpc_enabled;
+ self.discord.client_id = self.vault.effective_discord_id().to_string();
+ if self.config.discord_rpc_enabled {
+ let ok = self.discord.connect_if_needed();
+ self.sync_discord_presence();
+ if s_act.link_discord_instant {
+ self.settings_ui.status_notice = if ok {
+ "Discord Rich Presence linked and connected.".into()
+ } else {
+ format!(
+ "Discord enabled ({}). Make sure the Discord desktop app is running.",
+ self.discord.status_message
+ )
+ };
+ }
+ } else {
+ self.discord.disconnect();
+ }
+ }
+ if s_act.add_music_folder {
+ if let Some(folder) = rfd::FileDialog::new().pick_folder() {
+ let norm = folder.to_string_lossy().to_string();
+ if !self.library.watched_folders.iter().any(|f| f.eq_ignore_ascii_case(&norm)) {
+ self.library.watched_folders.push(norm);
+ }
+ let _ = self.library.save();
+ self.start_library_scan(format!("Added \"{}\"", folder.display()));
+ }
+ }
+ if let Some(rm_folder) = s_act.remove_music_folder {
+ self.library.remove_folder(&rm_folder);
+ let _ = self.library.save();
+ self.settings_ui.status_notice = format!(
+ "Removed \"{rm_folder}\" ({} tracks remaining).",
+ self.library.tracks.len()
+ );
+ }
+ if s_act.rescan_folders {
+ self.start_library_scan("Library rescan".into());
+ }
+ if s_act.open_audio_output {
+ self.show_audio_output = !self.show_audio_output;
+ }
+ if s_act.open_audio_pipeline {
+ self.show_pipeline = true;
+ }
+ if s_act.open_vinyl_appearance {
+ self.show_vinyl_appearance = true;
+ }
+ if s_act.open_listen_together {
+ self.show_listen_together = true;
+ }
+ if s_act.open_peq {
+ self.navigate_to(AppTab::ParametricEq);
+ }
+ if s_act.open_addons {
+ self.navigate_to(AppTab::Addons);
+ }
+ }
+ });
+
+ // =====================================================================
+ // MODALS & OVERLAYS
+ // =====================================================================
+ let menu_act = show_overflow_menu(ctx, &mut self.show_overflow);
+ if menu_act.open_now_playing_layout {
+ self.layout = self.layout.toggle();
+ self.persist_config();
+ }
+ if menu_act.toggle_video_mode {
+ self.open_video_file_dialog();
+ }
+ if menu_act.open_vinyl_appearance {
+ self.show_vinyl_appearance = true;
+ }
+ if menu_act.open_peq {
+ self.navigate_to(AppTab::ParametricEq);
+ }
+ if menu_act.open_song_info {
+ self.show_pipeline = true;
+ }
+ if menu_act.like {
+ self.toggle_active_favorite();
+ }
+ if menu_act.lyrics_offset {
+ self.show_lyrics_drawer = true;
+ }
+
+ let active_dev_id = self.player.active_device_id.clone().unwrap_or_default();
+ let lt_sub = if self.listen_together.role == ListenRole::Hosting {
+ format!(
+ "Live · Room {} (click to copy link)",
+ self.listen_together.room_code
+ )
+ } else {
+ self.listen_together.status_text.clone()
+ };
+ let out_act = show_audio_output_sheet(
+ ctx,
+ &mut self.show_audio_output,
+ &self.devices,
+ &active_dev_id,
+ self.spatial_audio,
+ &lt_sub,
+ self.player.volume_01,
+ &snap_clone,
+ &self.palette,
+ );
+ if out_act.refresh_devices {
+ self.devices = enumerate_output_devices();
+ }
+ if let Some(id) = out_act.selected_device_id {
+ self.select_device(&id);
+ }
+ if out_act.toggle_spatial_audio {
+ self.spatial_audio = !self.spatial_audio;
+ }
+ if out_act.open_listen_together {
+ self.show_audio_output = false;
+ self.show_listen_together = true;
+ }
+ if out_act.open_peq {
+ self.show_audio_output = false;
+ self.navigate_to(AppTab::ParametricEq);
+ }
+ if out_act.open_pipeline {
+ self.show_audio_output = false;
+ self.show_pipeline = true;
+ }
+ if let Some(v) = out_act.volume_changed {
+ self.player.set_volume(v);
+ }
+
+
+ let lt_act = show_listen_together_modal(
+ ctx,
+ &mut self.show_listen_together,
+ &self.listen_together,
+ &mut self.listen_ui,
+ &self.palette,
+ );
+ if let Some(new_relay) = lt_act.relay_url_changed {
+ let norm = rechord_pc::integrations::listen_together::normalize_relay_url(&new_relay);
+ if norm != self.config.listen_together_relay_url {
+ self.config.listen_together_relay_url = norm;
+ self.persist_config();
+ }
+ }
+ if lt_act.check_relay_health {
+ let relay = self.config.listen_together_relay_url.clone();
+ self.listen_ui.feedback = format!("Checking relay {relay}\u{2026}");
+ let tx = self.bg_tx.clone();
+ thread::spawn(move || {
+ let msg = match rechord_pc::integrations::listen_together::check_relay_health(&relay) {
+ Ok(ok) => ok,
+ Err(e) => e,
+ };
+ let _ = tx.send(BgTaskResult::RelayHealthChecked(msg));
+ });
+ }
+ if lt_act.restart_host {
+ let relay = self.config.listen_together_relay_url.clone();
+ let nickname = self.config.listen_together_nickname.clone();
+ self.listen_together.start_hosting(&relay, &nickname);
+ self.listen_ui.feedback =
+ "Creating your room on the relay\u{2026} (code appears here when ready)."
+ .into();
+ }
+ if let Some(on) = lt_act.set_guest_control {
+ self.listen_together.set_guest_control(on);
+ }
+ if let Some(n) = lt_act.set_max_members {
+ self.listen_together.set_max_members(n);
+ }
+ if lt_act.stop_session {
+ self.listen_together.stop_hosting();
+ self.listen_ui.feedback = "Listen Together session stopped.".into();
+ }
+ if let Some(invite) = lt_act.join_invite {
+ let relay = self.config.listen_together_relay_url.clone();
+ let nickname = self.config.listen_together_nickname.clone();
+ match self.listen_together.join_room_with(&invite, &relay, &nickname) {
+ Ok(st) => {
+ let active_base = self.listen_together.relay_base().to_string();
+ self.listen_ui.relay_input = active_base.clone();
+ if active_base != self.config.listen_together_relay_url {
+ self.config.listen_together_relay_url = active_base;
+ self.persist_config();
+ }
+ self.listen_ui.feedback = format!("Joining room {}\u{2026}", st.room_code);
+ }
+ Err(e) => {
+ self.listen_ui.feedback = e;
+ }
+ }
+ }
+
+ show_audio_pipeline_modal(ctx, &mut self.show_pipeline, &snap_clone);
+
+ let before_finish = (
+ self.vinyl.finish,
+ self.vinyl.color_mode,
+ self.vinyl.custom_color,
+ );
+ show_vinyl_appearance_modal(
+ ctx,
+ &mut self.show_vinyl_appearance,
+ &mut self.vinyl,
+ &self.palette,
+ self.album_gl_tex,
+ );
+
+ // v0.096 first-run setup gate: no linked YouTube Music / Spotify account.
+ if self.setup_gate_active {
+ let act = show_setup_page(
+ ctx,
+ &self.palette,
+ &mut self.setup_ui,
+ self.vault.has_ytm(),
+ self.vault.has_spotify(),
+ &mut self.config,
+ &self.library.watched_folders,
+ );
+ if act.open_google_login {
+ #[cfg(windows)]
+ {
+ let _ = std::process::Command::new("explorer.exe").arg("https://music.youtube.com/").spawn();
+ }
+ self.settings_ui.pending_ytm_link = true;
+ }
+ if act.finish_google_login {
+ let tx = self.bg_tx.clone();
+ thread::spawn(move || {
+ let res = rechord_pc::integrations::cookie_extract::extract_youtube_cookie_header();
+ let _ = tx.send(BgTaskResult::CookieExtractDone(res));
+ });
+ }
+ if let Some(token) = act.save_spotify_token {
+ self.vault.spotify_access_token = token;
+ let _ = rechord_pc::storage::secure_vault::save_vault(&self.vault);
+ self.navigate_to(AppTab::Settings);
+ }
+ if act.downloads_folder_changed {
+ self.persist_config();
+ }
+ if self.vault.has_ytm() || self.vault.has_spotify() {
+ self.setup_gate_active = false;
+ self.setup_ui.status = "Account linked.".into();
+ }
+ }
+
+ // v1.0: big folder scans run on a worker thread; this spinning Loading.gif
+ // (6 RPM, the vinyl rate) replaces the Windows "Not Responding" ghost window.
+ if self.library_scanning {
+ self.scan_elapsed += ctx.input(|i| i.stable_dt);
+ draw_library_scan_modal(ctx, self.scan_elapsed, "Loading your Media Library...");
+ ctx.request_repaint();
+ } else {
+ self.scan_elapsed = 0.0;
+ }
+
+ if (
+ self.vinyl.finish,
+ self.vinyl.color_mode,
+ self.vinyl.custom_color,
+ ) != before_finish
+ {
+ self.persist_config();
+ }
+ }
+}
+
+const LOADING_GIF: &[u8] = include_bytes!("Loading.gif");
+/// The GIF has 12 frames at 10 centiseconds each; drawing one frame at a time
+/// around a circle reproduces its own clockwise chase instead of rotating the
+/// whole image.
+const LOADING_FRAMES: usize = 12;
+const LOADING_FRAME_SECS: f32 = 0.10;
+
+fn loading_gif_frames(ctx: &egui::Context) -> Vec<egui::TextureHandle> {
+    let id = egui::Id::new("rechord_loading_gif_frames");
+    if let Some(frames) = ctx.data(|data| data.get_temp::<Vec<egui::TextureHandle>>(id)) {
+        return frames;
     }
+    use image::AnimationDecoder;
+    let decoder = image::codecs::gif::GifDecoder::new(std::io::Cursor::new(LOADING_GIF))
+        .expect("Loading.gif must decode");
+    let frames = decoder
+        .into_frames()
+        .collect_frames()
+        .expect("Loading.gif frames must decode");
+    let handles: Vec<egui::TextureHandle> = frames
+        .iter()
+        .enumerate()
+        .map(|(i, frame)| {
+            let buf = frame.buffer();
+            let (w, h) = buf.dimensions();
+            ctx.load_texture(
+                format!("rechord_loading_gif_{i}"),
+                egui::ColorImage::from_rgba_unmultiplied([w as usize, h as usize], buf.as_raw()),
+                egui::TextureOptions::LINEAR,
+            )
+        })
+        .collect();
+    ctx.data_mut(|data| data.insert_temp(id, handles.clone()));
+    handles
 }
 
-#[cfg(not(windows))]
-fn hwnd(_: &eframe::CreationContext) -> Option<*mut std::ffi::c_void> {
-    None
-}
-
-/// Settings, caches and the sign-in: `data` beside the portable build's exe, else the
-/// user's app data. Dev hook: YTM_DATA_DIR runs on a separate profile.
-/// Whether the desktop session and this run's window use Wayland. The window can use
-/// XWayland for desktop features that need X11 window controls.
-static WAYLAND: OnceLock<(bool, bool)> = OnceLock::new();
-
-/// The desktop session is Wayland, whatever kind of window the app has: apps can't
-/// watch for keys in the background there.
-pub fn wayland_session() -> bool {
-    WAYLAND.get().is_some_and(|w| w.0)
-}
-
-/// This run's window is a Wayland one (known before the window exists).
-pub fn wayland_window() -> bool {
-    WAYLAND.get().is_some_and(|w| w.1)
-}
-
-/// Whether to open an X11 window in a Wayland session: with Close to tray or "Keep on top
-/// on Wayland" on. A Wayland window can't hide itself, come back when asked or stay above
-/// others (winit ignores the window level there); an X11 window (through XWayland) can.
-fn use_x11(wayland: bool, x11: bool, wanted: bool, keep_wayland: bool) -> bool {
-    wayland && x11 && wanted && !keep_wayland
-}
-
-/// Whether the switch `key` was last saved on: read from the settings file itself, since
-/// this is decided before the window, and so the settings, exist.
-fn saved_on(app_ron: &str, key: &str) -> bool {
-    app_ron.split_whitespace().collect::<String>().contains(&format!("\"{key}\":\"1\""))
-}
-
-/// Linux: note what the session is, and pick the window system for this run. Called
-/// first thing, before any thread starts. Dev hook: `YTM_WAYLAND` keeps the Wayland window.
-fn settle_window_system() -> bool {
-    if !cfg!(target_os = "linux") {
-        return false;
-    }
-    // A restart starts the new copy with this run's environment, switch included: undo it
-    // first, so the new run still knows the session is Wayland and decides afresh.
-    if let Some(d) = std::env::var_os("YTM_WAYLAND_DISPLAY") {
-        // SAFETY: as below, nothing else is running yet.
-        unsafe {
-            std::env::set_var("WAYLAND_DISPLAY", d);
-            std::env::set_var("XDG_SESSION_TYPE", "wayland");
-            std::env::remove_var("GDK_BACKEND");
-            std::env::remove_var("YTM_WAYLAND_DISPLAY");
-        }
-    }
-    let set = |k: &str| std::env::var_os(k).is_some_and(|v| !v.is_empty());
-    let wayland = set("WAYLAND_DISPLAY") || std::env::var("XDG_SESSION_TYPE").is_ok_and(|v| v == "wayland");
-    let saved = std::fs::read_to_string(data_dir().join("app.ron")).unwrap_or_default();
-    let wanted = saved_on(&saved, "close_to_tray") || saved_on(&saved, "mini_x11");
-    let x11 = use_x11(wayland, set("DISPLAY"), wanted, set("YTM_WAYLAND"));
-    if x11 {
-        // SAFETY: nothing else is running yet (no thread has been started), so nothing
-        // reads the environment while it changes. winit picks Wayland whenever
-        // WAYLAND_DISPLAY is set; GTK (the tray, the sign-in window) goes by GDK_BACKEND.
-        unsafe {
-            if let Some(d) = std::env::var_os("WAYLAND_DISPLAY") {
-                std::env::set_var("YTM_WAYLAND_DISPLAY", d);
-            }
-            std::env::remove_var("WAYLAND_DISPLAY");
-            std::env::remove_var("WAYLAND_SOCKET");
-            std::env::set_var("XDG_SESSION_TYPE", "x11");
-            std::env::set_var("GDK_BACKEND", "x11");
-        }
-    }
-    let _ = WAYLAND.set((wayland, wayland && !x11));
-    x11
-}
-
-fn data_dir() -> std::path::PathBuf {
-    if let Some(d) = std::env::var_os("YTM_DATA_DIR") {
-        return d.into();
-    }
-    if let Some(dir) = update::portable_dir() {
-        return dir.join("data");
-    }
-    directories::ProjectDirs::from("", "", "bitchord").expect("no home directory").data_dir().to_path_buf()
-}
-
-/// Milliseconds since 1970, by the system clock (0 should it be set before then).
-pub fn unix_ms() -> u64 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64)
-}
-
-/// Seconds since 1970, by the system clock.
-pub fn unix_secs() -> u64 {
-    unix_ms() / 1000
-}
-
-/// eframe reads an unparsable `app.ron` as no settings at all, and its next save
-/// overwrites what's left — a kill mid-write (the updater's installer asking the app
-/// to close, a power cut) shows up at the next launch as every setting wiped. So the
-/// file is kept one good copy deep: a copy that parses is backed up, a copy that
-/// doesn't is set aside and the backup takes its place, before eframe ever opens it.
-/// The half-written copy stays as `app.ron.bad` for anyone who wants it back.
-pub(crate) fn guard_settings(dir: &std::path::Path) {
-    use std::io::BufReader;
-    let path = dir.join("app.ron");
-    let Ok(file) = std::fs::File::open(&path) else { return };
-    let reads = ron::de::from_reader::<_, std::collections::HashMap<String, String>>(BufReader::new(file)).is_ok();
-    if reads {
-        let _ = std::fs::copy(&path, dir.join("app.ron.bak"));
+/// Paints Loading.gif rotated at exactly 6 RPM (one turn per 10 s), the vinyl rate.
+/// Draws the actual Loading.gif frame for `elapsed` - pixel-identical to the
+/// reference animation instead of a re-creation.
+fn paint_spinning_gif(ui: &mut egui::Ui, rect: egui::Rect, elapsed: f32) {
+    let frames = loading_gif_frames(ui.ctx());
+    if frames.is_empty() {
         return;
     }
-    log::warn!("settings: {} is unreadable; setting it aside", path.display());
-    let _ = std::fs::rename(&path, dir.join("app.ron.bad"));
-    let bak = dir.join("app.ron.bak");
-    if std::fs::copy(&bak, &path).is_ok() {
-        log::info!("settings: restored the last good copy");
-    }
+    let idx = ((elapsed / LOADING_FRAME_SECS) as usize) % frames.len();
+    let aspect = 384.0 / 341.0;
+    let h = rect.height().min(rect.width() / aspect);
+    let size = egui::vec2(h * aspect, h);
+    let img_rect = egui::Rect::from_center_size(rect.center(), size);
+    ui.put(
+        img_rect,
+        egui::Image::new((frames[idx].id(), size)).texture_options(egui::TextureOptions::LINEAR),
+    );
+}
+
+fn draw_library_scan_modal(ctx: &egui::Context, elapsed: f32, heading: &str) {
+ egui::Modal::new(egui::Id::new("rechord_library_scan_progress"))
+ .backdrop_color(egui::Color32::from_black_alpha(205))
+ .frame(
+ egui::Frame::new()
+ .fill(egui::Color32::from_rgb(18, 20, 26))
+ .corner_radius(egui::CornerRadius::same(18))
+ .stroke(egui::Stroke::new(1.0, egui::Color32::from_white_alpha(26)))
+ .inner_margin(egui::Margin::same(24)),
+ )
+ .show(ctx, |ui| {
+ ui.set_width(300.0);
+ // Reserve a square so the spinner is centred inside the modal.
+ let side = ui.available_width().min(200.0);
+ let (rect, _) = ui.allocate_exact_size(egui::vec2(side, side), egui::Sense::hover());
+ // Horizontal centre: the allocation starts at the left edge otherwise.
+ let rect = egui::Rect::from_center_size(egui::Pos2::new(ui.max_rect().center().x, rect.center().y), rect.size());
+ paint_spinning_gif(ui, rect, elapsed);
+ ui.vertical_centered(|ui| {
+ ui.label(
+ egui::RichText::new(heading)
+ .size(16.0)
+ .strong()
+ .color(egui::Color32::WHITE),
+ );
+ ui.add_space(4.0);
+ ui.label(
+ egui::RichText::new("Large folders can take a while. The app stays responsive.")
+ .size(11.5)
+ .color(egui::Color32::from_gray(160)),
+ );
+ });
+ });
+}
+
+fn center_square(img: image::DynamicImage) -> image::DynamicImage {
+ let (w, h) = (img.width(), img.height());
+ if w == 0 || h == 0 || w == h {
+ return img;
+ }
+ let side = w.min(h);
+ img.crop_imm((w - side) / 2, (h - side) / 2, side, side)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn resolve_recommendation_audio(
+ title: &str,
+ artist: &str,
+ album: &str,
+ video_id: &str,
+ duration_secs: f64,
+ cover_url: Option<String>,
+ tidal_base: &str,
+ addons: &AddonRegistry,
+ vault: &SecureSecrets,
+ cache_dir: &std::path::Path,
+) -> Result<TrackEntry, String> {
+ if !tidal_base.trim().is_empty() {
+ if let Ok((t_item, dl)) = rechord_pc::integrations::tidal::tidal_find_and_download_for_track(
+ tidal_base, title, artist, duration_secs, cache_dir,
+ ) {
+ let probed = rechord_pc::library::probe_audio_file(
+ &dl.path,
+ &format!("tidal::{}", t_item.opaque_id),
+ );
+ return Ok(TrackEntry {
+ id: format!("tidal::{}", t_item.opaque_id),
+ title: if t_item.title.is_empty() { title.to_string() } else { t_item.title },
+ artist: if t_item.artist.is_empty() { artist.to_string() } else { t_item.artist },
+ album: if t_item.album.is_empty() { album.to_string() } else { t_item.album },
+ genre: String::new(), year: None,
+ track_number: None,
+ duration_secs: if t_item.duration_secs > 0.0 {
+ t_item.duration_secs
+ } else if probed.duration_secs > 0.0 {
+ probed.duration_secs
+ } else {
+ duration_secs
+ },
+ format: rechord_pc::integrations::tidal::tidal_format_label(&dl.codec)
+ .unwrap_or_else(|| probed.format.clone()),
+ sample_rate: if dl.sample_rate > 0 { dl.sample_rate } else { probed.sample_rate },
+ bit_depth: if rechord_pc::integrations::tidal::is_lossy_codec(&dl.codec) {
+ None
+ } else {
+ dl.bit_depth.or(probed.bit_depth)
+ },
+ bitrate_kbps: if dl.bitrate_kbps > 0 { dl.bitrate_kbps } else { probed.bitrate_kbps },
+ channels: if probed.channels > 0 { probed.channels } else { 2 },
+ media_kind: rechord_pc::library::MediaKind::Audio,
+ video_width: 0,
+ video_height: 0,
+ video_fps: 0.0,
+ video_is_hdr: false,
+ file_path: Some(dl.path.to_string_lossy().to_string()),
+ stream_url: None,
+ youtube_video_id: if video_id.is_empty() { None } else { Some(video_id.to_string()) },
+ source_label: "Recommended \u{00b7} Add-on".into(),
+ favorite: false,
+ star_rating: 0,
+ play_count: 0,
+ last_played_epoch_secs: 0, added_epoch_secs: std::time::SystemTime::now()
+ .duration_since(std::time::UNIX_EPOCH)
+ .map(|d| d.as_secs())
+ .unwrap_or(0),
+ cover_url: t_item.artwork_url.or(cover_url),
+ });
+ }
+ }
+ let addon_hit = addons.resolve_hires_stream(vault, title, artist, album, video_id);
+ let url = addon_hit.as_ref().map(|(_, u)| u.as_str());
+ let path = cache_track_audio_locally(video_id, url)?;
+ let item = YtmSearchItem { is_video: false,
+ video_id: video_id.to_string(),
+ title: title.to_string(),
+ artist: artist.to_string(),
+ album: album.to_string(),
+ duration_str: String::new(),
+ duration_secs,
+ thumbnail_url: cover_url,
+ };
+ Ok(item.to_track_entry(Some(path), "Recommended \u{00b7} YouTube Music"))
 }
 
 #[cfg(test)]
-mod tests {
-    use super::{saved_on, use_x11};
+mod loading_gif_tests {
+ #[test]
+ fn loading_gif_decodes_with_the_gif_feature() {
+ let img = image::load_from_memory(super::LOADING_GIF).expect("Loading.gif must decode");
+ assert!(img.width() > 0 && img.height() > 0);
+ }
+}
 
-    #[test]
-    fn an_x11_window_on_wayland_only_when_wanted() {
-        assert!(use_x11(true, true, true, false));
-        // Not without a setting asking for it, without XWayland, off Wayland, or when asked not to.
-        assert!(!use_x11(true, true, false, false));
-        assert!(!use_x11(true, false, true, false));
-        assert!(!use_x11(false, true, true, false));
-        assert!(!use_x11(true, true, true, true));
-    }
+fn truncate_dock(s: &str, max_chars: usize) -> String { if s.chars().count() <= max_chars { s.to_string() } else { let mut out: String = s.chars().take(max_chars.saturating_sub(1)).collect(); out.push('…'); out } }
 
-    #[test]
-    fn the_saved_settings_are_read_from_the_settings_file() {
-        let ron = "{\n    \"play_songs\": \"1\",\n    \"close_to_tray\": \"1\",\n    \"mini_x11\": \"0\",\n}";
-        assert!(saved_on(ron, "close_to_tray"));
-        assert!(!saved_on(ron, "mini_x11"));
-        assert!(saved_on("{\n    \"mini_x11\": \"1\",\n}", "mini_x11"));
-        assert!(!saved_on("", "close_to_tray"));
+fn home_stat_card(ui: &mut egui::Ui, palette: &AdaptivePalette, icon_tex: Option<egui::TextureId>, label: &str, value: &str, sub: &str) {
+    let (rect, _) = ui.allocate_exact_size(egui::Vec2::new(214.0, 134.0), egui::Sense::hover());
+    let p = ui.painter();
+    // Android-style engaging fade: tinted base + layered soft glow, kept inside
+    // the rounded rect so no square corner ever shows.
+    p.rect_filled(rect, egui::CornerRadius::same(16), mix_color(palette.card_fill, palette.accent, 0.12));
+    let glow_c = egui::Pos2::new(rect.right() - 56.0, rect.top() + 46.0);
+    for (rad, a) in [(52.0_f32, 6u8), (40.0, 10), (28.0, 15), (16.0, 22)] {
+        p.circle_filled(glow_c, rad, palette.accent.gamma_multiply(a as f32 / 255.0));
     }
+    p.rect_stroke(rect, egui::CornerRadius::same(16), egui::Stroke::new(1.0_f32, egui::Color32::from_white_alpha(26)), egui::StrokeKind::Inside);
+    // The real ReChord app icon, top right.
+    if let Some(tex_id) = icon_tex {
+        let icon_rect = egui::Rect::from_center_size(egui::Pos2::new(rect.right() - 30.0, rect.top() + 28.0), egui::Vec2::splat(36.0));
+        p.image(tex_id, icon_rect, egui::Rect::from_min_max(egui::Pos2::ZERO, egui::Pos2::new(1.0, 1.0)), egui::Color32::WHITE);
+    }
+    p.text(rect.left_top() + egui::Vec2::new(14.0, 12.0), egui::Align2::LEFT_TOP, label, egui::FontId::proportional(9.5), egui::Color32::from_gray(205));
+    p.text(rect.left_top() + egui::Vec2::new(14.0, 48.0), egui::Align2::LEFT_TOP, truncate_dock(value, 24), egui::FontId::proportional(20.0), egui::Color32::WHITE);
+    p.text(rect.left_top() + egui::Vec2::new(14.0, 88.0), egui::Align2::LEFT_TOP, truncate_dock(sub, 28), egui::FontId::proportional(10.0), egui::Color32::from_gray(175));
 }

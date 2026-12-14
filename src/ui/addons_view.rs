@@ -1,0 +1,151 @@
+use std::fs;
+use egui::{Align2, Color32, CornerRadius, FontId, Margin, Pos2, Sense, Stroke, Ui, Vec2};
+use crate::addons::AddonRegistry;
+use crate::storage::persistence::AppConfig;
+use crate::storage::secure_vault::{save_vault, SecureSecrets};
+use crate::ui::theme::AdaptivePalette;
+
+pub struct AddonsUiState {
+    pub show_url_dialog: bool,
+    pub url_input: String,
+    pub key_input: String,
+    pub banner: String,
+}
+
+impl Default for AddonsUiState {
+    fn default() -> Self { Self { show_url_dialog: false, url_input: String::new(), key_input: String::new(), banner: String::new() } }
+}
+
+#[derive(Debug, Default)]
+pub struct AddonsViewActions {
+    pub config_changed: bool,
+    pub registry_changed: bool,
+}
+
+pub fn paint_addon_toggle_switch(ui: &mut Ui, enabled: bool) -> bool {
+    let (sw_rect, sw_resp) = ui.allocate_exact_size(Vec2::new(62.0, 26.0), Sense::click());
+    let fill = if enabled { Color32::from_rgb(46, 204, 113) } else { Color32::from_rgb(52, 56, 64) };
+    ui.painter().rect_filled(sw_rect, CornerRadius::same(13), fill);
+    let knob_x = if enabled { sw_rect.right() - 13.0 } else { sw_rect.left() + 13.0 };
+    ui.painter().circle_filled(Pos2::new(knob_x, sw_rect.center().y), 10.0, Color32::WHITE);
+    ui.painter().text(Pos2::new(if enabled { sw_rect.left() + 18.0 } else { sw_rect.right() - 18.0 }, sw_rect.center().y), Align2::CENTER_CENTER, if enabled { "ON" } else { "OFF" }, FontId::proportional(10.0), Color32::WHITE);
+    sw_resp.on_hover_text(if enabled { "Add-on is ON (click to disable)" } else { "Add-on is OFF (click to enable)" }).clicked()
+}
+
+pub fn show_addons_view(ui: &mut Ui, registry: &mut AddonRegistry, vault: &mut SecureSecrets, config: &mut AppConfig, state: &mut AddonsUiState, palette: &AdaptivePalette) -> AddonsViewActions {
+    let mut actions = AddonsViewActions::default();
+    registry.normalize_priorities();
+    ui.add_space(6.0);
+    ui.horizontal_wrapped(|ui| {
+        ui.label(egui::RichText::new("Add-ons").size(22.0).strong().color(Color32::WHITE));
+        ui.add_space(12.0);
+        if ui.add(egui::Button::new(egui::RichText::new("+ Load Add-on File (.json)...").strong().color(Color32::from_rgb(14, 16, 20))).fill(palette.accent).corner_radius(CornerRadius::same(10))).clicked() {
+            if let Some(path) = rfd::FileDialog::new().add_filter("Add-on Manifest JSON", &["json"]).pick_file() {
+                match fs::read_to_string(&path) {
+                    Ok(raw) => match registry.install_from_manifest_json(vault, &raw, None, "") {
+                        Ok(name) => { let _ = registry.save(); let _ = save_vault(vault); state.banner = format!("Loaded \"{name}\" at Priority #1 and sealed in encrypted vault."); actions.registry_changed = true; }
+                        Err(e) => state.banner = e,
+                    },
+                    Err(e) => state.banner = format!("Could not read manifest file: {e}"),
+                }
+            }
+        }
+        if ui.add(egui::Button::new("+ Load from Manifest URL...").corner_radius(CornerRadius::same(10))).clicked() { state.show_url_dialog = !state.show_url_dialog; }
+    });
+    ui.label(egui::RichText::new("Top-to-bottom order determines which add-on loads and resolves streams first. Use the ON/OFF switch to enable or pause any add-on on demand.").size(12.0).color(Color32::from_gray(160)));
+
+    if state.show_url_dialog {
+        ui.add_space(8.0);
+        egui::Frame::new().fill(Color32::from_rgb(24, 27, 34)).corner_radius(CornerRadius::same(12)).stroke(Stroke::new(1.0, palette.accent.gamma_multiply(0.5))).inner_margin(Margin::same(12)).show(ui, |ui| {
+            ui.label(egui::RichText::new("Load Sealed Add-on from Manifest URL").strong().color(Color32::WHITE));
+            ui.add_space(6.0);
+            ui.horizontal(|ui| { ui.label("Manifest URL:"); ui.add(egui::TextEdit::singleline(&mut state.url_input).password(true).hint_text("https://.../manifest.json (masked)").desired_width(340.0)); });
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                ui.label("Optional Token:");
+                ui.add(egui::TextEdit::singleline(&mut state.key_input).password(true).hint_text("Optional bearer token (masked)").desired_width(240.0));
+                if ui.button("Load & Encrypt").clicked() {
+                    match registry.install_from_manifest_url(vault, &state.url_input, &state.key_input) {
+                        Ok(name) => { let _ = registry.save(); let _ = save_vault(vault); state.banner = format!("Loaded \"{name}\" at Priority #1 and sealed in encrypted vault."); state.url_input.clear(); state.key_input.clear(); state.show_url_dialog = false; actions.registry_changed = true; }
+                        Err(e) => state.banner = e,
+                    }
+                }
+                if ui.button("Cancel").clicked() { state.url_input.clear(); state.key_input.clear(); state.show_url_dialog = false; }
+            });
+        });
+    }
+
+    if !state.banner.is_empty() {
+        ui.add_space(6.0);
+        ui.label(egui::RichText::new(&state.banner).size(12.0).color(Color32::from_rgb(92, 224, 148)));
+    }
+
+    if registry.any_downloads_enabled() {
+        ui.add_space(10.0);
+        egui::Frame::new().fill(Color32::from_rgb(24, 28, 36)).corner_radius(CornerRadius::same(12)).stroke(Stroke::new(1.0, Color32::from_white_alpha(18))).inner_margin(Margin::same(12)).show(ui, |ui| {
+            ui.label(egui::RichText::new("Add-on Downloads Location").strong().color(Color32::WHITE));
+            ui.add_space(4.0);
+            ui.horizontal_wrapped(|ui| {
+                ui.label(egui::RichText::new(format!("Saving downloads to: {}", config.effective_downloads_dir().display())).size(12.0).color(palette.accent_soft));
+                if ui.button("Choose folder...").clicked() { if let Some(dir) = rfd::FileDialog::new().pick_folder() { config.downloads_folder = dir.to_string_lossy().to_string(); actions.config_changed = true; } }
+                if !config.downloads_folder.is_empty() && ui.button("Use default").clicked() { config.downloads_folder.clear(); actions.config_changed = true; }
+            });
+        });
+    }
+
+    ui.add_space(12.0);
+    let active_cnt = registry.addons.iter().filter(|a| a.enabled).count();
+    ui.label(egui::RichText::new(format!("Loaded Add-ons ({} total · {} active in priority order)", registry.addons.len(), active_cnt)).size(15.0).strong().color(Color32::WHITE));
+    ui.add_space(6.0);
+
+    let mut remove_id: Option<String> = None;
+    let mut move_up_id: Option<String> = None;
+    let mut move_down_id: Option<String> = None;
+    let mut move_top_id: Option<String> = None;
+    let mut dirty = false;
+    let total_addons = registry.addons.len();
+
+    egui::ScrollArea::vertical().show(ui, |ui| {
+        for (idx, addon) in registry.addons.iter_mut().enumerate() {
+            let is_on = addon.enabled;
+            let card_fill = if is_on { Color32::from_rgb(22, 26, 33) } else { Color32::from_rgb(17, 19, 24) };
+            let card_stroke = if is_on { Stroke::new(1.0, palette.accent.gamma_multiply(0.35)) } else { Stroke::new(1.0, Color32::from_white_alpha(12)) };
+            egui::Frame::new().fill(card_fill).corner_radius(CornerRadius::same(12)).stroke(card_stroke).inner_margin(Margin::same(12)).show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    egui::Frame::new().fill(if is_on { palette.accent.gamma_multiply(0.22) } else { Color32::from_white_alpha(10) }).corner_radius(CornerRadius::same(8)).inner_margin(Margin::symmetric(8, 4)).show(ui, |ui| {
+                        ui.label(egui::RichText::new(format!("#{}", idx + 1)).size(12.0).strong().monospace().color(if is_on { palette.accent } else { Color32::from_gray(135) }));
+                    });
+                    ui.add_space(4.0);
+                    if paint_addon_toggle_switch(ui, is_on) {
+                        addon.enabled = !addon.enabled;
+                        dirty = true;
+                        actions.registry_changed = true;
+                        state.banner = format!("{} turned {}.", addon.name, if addon.enabled { "ON" } else { "OFF" });
+                    }
+                    ui.add_space(6.0);
+                    ui.vertical(|ui| {
+                        ui.label(egui::RichText::new(format!("{} v{} [{}]", addon.name, addon.version, addon.kind.label())).size(14.0).strong().color(if is_on { Color32::WHITE } else { Color32::from_gray(145) }));
+                        let dl_badge = if addon.allow_downloads { " · Downloads enabled" } else { " · Streaming only" };
+                        let state_tag = if is_on { "Active" } else { "Paused (OFF)" };
+                        ui.label(egui::RichText::new(format!("{state_tag} · {}{} · Manifest sealed in OS vault", addon.last_status, dl_badge)).size(11.5).color(if is_on { palette.accent_soft } else { Color32::from_gray(130) }));
+                    });
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if !addon.is_builtin && ui.button("Remove").clicked() { remove_id = Some(addon.id.clone()); }
+                        if ui.button("Test").clicked() { addon.last_status = AddonRegistry::test_addon_connection(addon, vault); dirty = true; }
+                        if ui.add_enabled(idx + 1 < total_addons, egui::Button::new("↓")).on_hover_text("Load later (lower priority)").clicked() { move_down_id = Some(addon.id.clone()); }
+                        if ui.add_enabled(idx > 0, egui::Button::new("↑")).on_hover_text("Load earlier (higher priority)").clicked() { move_up_id = Some(addon.id.clone()); }
+                        if idx > 0 && ui.small_button("Top").on_hover_text("Move to Priority #1 (loads first)").clicked() { move_top_id = Some(addon.id.clone()); }
+                    });
+                });
+            });
+            ui.add_space(6.0);
+        }
+    });
+
+    if let Some(id) = move_top_id { if registry.move_addon_to_top(&id) { dirty = true; actions.registry_changed = true; } }
+    if let Some(id) = move_up_id { if registry.move_addon_up(&id) { dirty = true; actions.registry_changed = true; } }
+    if let Some(id) = move_down_id { if registry.move_addon_down(&id) { dirty = true; actions.registry_changed = true; } }
+    if let Some(id) = remove_id { registry.remove_addon(&id, vault); let _ = save_vault(vault); dirty = true; actions.registry_changed = true; }
+    if dirty { let _ = registry.save(); }
+    actions
+}

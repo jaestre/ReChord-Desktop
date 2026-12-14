@@ -1,0 +1,268 @@
+use std::collections::HashSet;
+use std::fs;
+use std::io::{Read, Write};
+use std::net::TcpListener;
+use std::path::Path;
+use std::thread;
+
+use rechord_pc::addons::AddonRegistry;
+use rechord_pc::audio::dac_detector::{
+    classify_audio_device, extract_specific_model_name, DacChipFamily, DacHardwareProfile,
+};
+use rechord_pc::audio::peq::{BiquadCoeffs, FilterType, PeqBand, PeqConfig, PreampMode};
+use rechord_pc::audio::player_controller::{
+    compute_smart_shuffled_queue, PlayerController, RepeatMode, SMART_SHUFFLE_ASYNC_THRESHOLD,
+    SMART_SHUFFLE_NON_REPEAT_WINDOW,
+};
+use rechord_pc::audio::telemetry::{OutputBackend, PeqDspMode, PipelineSnapshot};
+use rechord_pc::integrations::discord_rpc::{is_valid_discord_client_id, sanitize_rpc_text};
+use rechord_pc::integrations::listen_together::{
+    normalize_room_code, ListenTogetherManager, DEFAULT_RELAY_URL,
+};
+use rechord_pc::integrations::spotify::extract_playlist_id;
+use rechord_pc::integrations::tidal::{
+    extract_edition_tags, is_edition_compatible, is_lossless_codec, is_lossy_codec,
+    item_rank_full, interactive_filter_results, strict_filter_results_with_context, tidal_format_label,
+    tidal_resolve_stream_with_policy, TidalResolved, TidalSearchItem,
+};
+use rechord_pc::integrations::youtube_music::{
+    build_sapisidhash_header, sha1_hex, YtmSearchItem,
+};
+use rechord_pc::library::{
+    clean_tag_string, MediaKind, MediaLibrary, SmartPlaylistKind, TrackEntry,
+};
+use rechord_pc::lyrics::{romanize_cjk_line, LyricsTimingCache};
+use rechord_pc::storage::persistence::{save_config_to, AppConfig};
+use rechord_pc::storage::secure_vault::{load_vault_from, save_vault_to, SecureSecrets};
+use rechord_pc::ui::icons::IconKind;
+use rechord_pc::ui::peq_panel::BUILTIN_PRESETS;
+use rechord_pc::ui::vinyl_renderer::{
+    VinylColorMode, VinylEngine, VinylFinish, PLATTER_RAD_PER_SEC, PLATTER_RPM,
+};
+use rechord_pc::video::{canonical_video_codec_name, is_video_extension, VideoMetadata};
+
+fn make_test_track(id: &str, title: &str, artist: &str, album: &str, genre: &str, plays: u32, stars: u8, fav: bool, bits: Option<u8>, sr: u32) -> TrackEntry {
+    TrackEntry {
+        id: id.into(), title: title.into(), artist: artist.into(), album: album.into(), genre: genre.into(),
+        year: Some("2026".into()), track_number: Some(1), duration_secs: 195.0,
+        format: if bits.unwrap_or(0) >= 16 { "FLAC".into() } else { "MP3".into() },
+        sample_rate: sr, bit_depth: bits, bitrate_kbps: if bits.unwrap_or(0) >= 24 { 4608 } else { 1411 },
+        channels: 2, media_kind: MediaKind::Audio, video_width: 0, video_height: 0, video_fps: 0.0, video_is_hdr: false,
+        file_path: Some(format!(r"C:\Music\{id}.flac")), stream_url: None, youtube_video_id: None,
+        source_label: "Local Music".into(), favorite: fav, star_rating: stars, play_count: plays,
+        last_played_epoch_secs: 0, added_epoch_secs: 1_790_000_000, cover_url: None,
+    }
+}
+
+#[test]
+fn zero_powershell_calls_in_source_tree() {
+    fn visit(dir: &Path, v: &mut Vec<String>) {
+        for entry in fs::read_dir(dir).expect("read src dir") {
+            let path = entry.unwrap().path();
+            if path.is_dir() { visit(&path, v); }
+            else if path.extension().and_then(|e| e.to_str()) == Some("rs") && !path.ends_with("process_utils.rs") {
+                let text = fs::read_to_string(&path).unwrap().to_ascii_lowercase();
+                if text.contains("powershell") || text.contains("pwsh") { v.push(path.display().to_string()); }
+            }
+        }
+    }
+    let mut v = Vec::new();
+    visit(Path::new("src"), &mut v);
+    assert!(v.is_empty(), "FORBIDDEN PowerShell in: {:?}", v);
+}
+
+#[test]
+fn goal1_eliminates_korean_vs_japanese_and_edition_ambiguity() {
+    assert!(extract_edition_tags("ATTITUDE", "IVE EMPATHY").is_empty());
+    assert!(extract_edition_tags("ATTITUDE - Japanese ver. -", "ALIVE").contains("japanese"));
+    assert!(!is_edition_compatible("ATTITUDE", "IVE EMPATHY", "ATTITUDE - Japanese ver. -", "ALIVE"));
+    let jp_item = TidalSearchItem { opaque_id: "tidal_jp_999".into(), title: "ATTITUDE - Japanese ver. -".into(), artist: "IVE".into(), album: "ATTITUDE - Japanese ver. -".into(), duration_secs: 196.0, artwork_url: Some("https://resources.tidal.com/images/test/1280x1280.jpg".into()), format: "flac".into(), audio_quality: "HI_RES_LOSSLESS".into() };
+    let kr_item = TidalSearchItem { opaque_id: "tidal_kr_111".into(), title: "ATTITUDE".into(), artist: "IVE".into(), album: "IVE EMPATHY".into(), duration_secs: 196.0, artwork_url: Some("https://resources.tidal.com/images/test/1280x1280.jpg".into()), format: "flac".into(), audio_quality: "LOSSLESS".into() };
+    let filtered = strict_filter_results_with_context("ATTITUDE IVE", "ATTITUDE", "IVE EMPATHY", vec![jp_item.clone(), kr_item.clone()]);
+    assert_eq!(filtered.len(), 1);
+    assert_eq!(filtered[0].opaque_id, "tidal_kr_111");
+    assert!(item_rank_full("ATTITUDE IVE", "ATTITUDE", "IVE EMPATHY", 196.0, &kr_item) > item_rank_full("ATTITUDE IVE", "ATTITUDE", "IVE EMPATHY", 196.0, &jp_item) + 150);
+}
+
+#[test]
+fn interactive_search_keeps_edition_variants_below_exact_matches() {
+    let mk = |id: &str, title: &str, artist: &str, album: &str| TidalSearchItem {
+        opaque_id: id.into(), title: title.into(), artist: artist.into(), album: album.into(),
+        duration_secs: 188.0, artwork_url: None, format: "flac".into(), audio_quality: "LOSSLESS".into(),
+    };
+    let items = vec![
+        mk("tidal_orig", "REBEL HEART", "IVE", "REBEL HEART"),
+        mk("tidal_jp", "REBEL HEART -Japanese version-", "IVE", "LUCID DREAM"),
+        mk("tidal_wrong", "Blue Heart", "IVE", "IVE SWITCH"),
+        mk("tidal_cover", "REBEL HEART (Piano Cover)", "Piano Tribute", "Covers"),
+    ];
+    let interactive = interactive_filter_results("Rebel Heart IVE", items.clone());
+    assert_eq!(interactive.first().map(|i| i.opaque_id.as_str()), Some("tidal_orig"));
+    assert!(interactive.iter().any(|i| i.opaque_id == "tidal_jp"), "Japanese version must stay visible in interactive search");
+    assert!(!interactive.iter().any(|i| i.opaque_id == "tidal_wrong"));
+    assert!(!interactive.iter().any(|i| i.opaque_id == "tidal_cover"));
+    // Automatic resolution stays zero-ambiguity.
+    let strict = strict_filter_results_with_context("Rebel Heart IVE", "Rebel Heart IVE", "", items);
+    assert_eq!(strict.len(), 1);
+    assert_eq!(strict[0].opaque_id, "tidal_orig");
+}
+
+#[test]
+fn goal2_enforces_16bit_lossless_minimum_and_rejects_lossy_m4a() {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind mock addon");
+    let addr = listener.local_addr().unwrap();
+    let base = format!("http://{addr}");
+    let handle = thread::spawn(move || {
+        // Exactly the two quality attempts made by tidal_resolve_stream_with_policy.
+        for _ in 0..2 {
+            let Ok((mut stream, _)) = listener.accept() else { break };
+            let mut buf = [0u8; 2048];
+            let _ = stream.read(&mut buf);
+            let body = r#"{"url":"https://cdn.example/low.m4a","format":"m4a","codec":"mp4a.40.2","sampleRate":44100,"bitDepth":16,"bitrate":320000,"audioQuality":"HIGH","manifest":"none"}"#;
+            let _ = write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", body.len(), body);
+        }
+    });
+    let err = tidal_resolve_stream_with_policy(&base, "tidal_12345", true).expect_err("Must reject lossy AAC");
+    assert!(err.contains("Rejected lossy"));
+    let _ = handle.join();
+}
+
+#[test]
+fn goal3_smart_playlists_affinity_genre_and_discovery() {
+    let mut lib = MediaLibrary::default();
+    lib.tracks.push(make_test_track("t1", "Love Dive", "IVE", "LOVE DIVE", "K-Pop", 25, 5, true, Some(24), 96_000));
+    lib.tracks.push(make_test_track("t2", "I AM", "IVE", "I've IVE", "K-Pop", 18, 5, true, Some(24), 48_000));
+    lib.tracks.push(make_test_track("t3", "After LIKE", "IVE", "After LIKE", "K-Pop", 0, 0, false, Some(16), 44_100));
+    lib.tracks.push(make_test_track("t4", "Blue Note Walk", "Miles Quartet", "Late Night", "Jazz", 1, 3, false, Some(16), 44_100));
+    assert_eq!(lib.build_smart_playlist(SmartPlaylistKind::HeavyRotation).tracks[0].id, "t1");
+    assert_eq!(lib.build_smart_playlist(SmartPlaylistKind::DominantGenreMix).title, "K-Pop Mix");
+    assert_eq!(lib.build_smart_playlist(SmartPlaylistKind::UnheardGemsForYou).tracks[0].id, "t3");
+    assert_eq!(lib.build_smart_playlist(SmartPlaylistKind::HiResAudiophileShowcase).tracks.len(), 2);
+}
+
+#[test]
+fn goal4_and_goal6_visible_ui_smart_shuffle_100_non_repeat_and_exact_restore() {
+    assert_eq!(SMART_SHUFFLE_NON_REPEAT_WINDOW, 100);
+    assert_eq!(SMART_SHUFFLE_ASYNC_THRESHOLD, 500);
+    let mut ctrl = PlayerController::new(std::sync::Arc::new(std::sync::RwLock::new(PeqConfig::peace_10_band_flat())));
+    let tracks: Vec<TrackEntry> = (0..140).map(|i| make_test_track(&format!("trk_{i}"), &format!("Song {i}"), &format!("Artist {}", i % 19), "Album", "Pop", 0, 3, false, Some(16), 44_100)).collect();
+    let original_ids: Vec<String> = tracks.iter().map(|t| t.id.clone()).collect();
+    ctrl.queue = tracks;
+    ctrl.current_index = Some(14);
+    ctrl.enable_smart_shuffle_sync();
+    assert!(ctrl.shuffle && ctrl.current_index == Some(14) && ctrl.queue[14].id == "trk_14");
+    let expected_next_id = ctrl.queue[15].id.clone();
+    ctrl.next_track();
+    assert_eq!(ctrl.current_index, Some(15));
+    assert_eq!(ctrl.current_track().unwrap().id, expected_next_id);
+    let window_100: HashSet<String> = ctrl.queue[14..114].iter().map(|t| t.id.clone()).collect();
+    assert_eq!(window_100.len(), 100);
+    ctrl.disable_smart_shuffle_restore_order();
+    assert!(!ctrl.shuffle);
+    let restored_ids: Vec<String> = ctrl.queue.iter().map(|t| t.id.clone()).collect();
+    assert_eq!(restored_ids, original_ids);
+    assert_eq!(ctrl.current_track().unwrap().id, expected_next_id);
+    let big_queue: Vec<TrackEntry> = (0..650).map(|i| make_test_track(&format!("big_{i}"), &format!("Big {i}"), &format!("Band {}", i % 31), "Album", "Rock", 0, 3, false, Some(16), 44_100)).collect();
+    let big_shuf = compute_smart_shuffled_queue(&big_queue, 25, &ctrl.recent_shuffle_history, 42);
+    assert_eq!(big_shuf.len(), 650);
+    assert_eq!(big_shuf[25].id, "big_25");
+}
+
+#[test]
+fn goal5_external_dac_recognition_and_eq_compensation() {
+    let (brand, model, is_ext) = classify_audio_device("USB Audio Device", "Speakers (iBasso DC07 Pro)");
+    assert_eq!(brand, "iBasso");
+    assert_eq!(model, "iBasso DC07 Pro");
+    assert!(is_ext);
+    let prof = DacHardwareProfile::from_brand_and_model(&brand, &model, is_ext);
+    assert_eq!(prof.chip_family, DacChipFamily::CirrusLogicMasterHifi);
+    let fii_prof = DacHardwareProfile::from_brand_and_model("FiiO", "KA17", true);
+    assert_eq!(fii_prof.chip_family, DacChipFamily::EssSabreReference);
+    assert!(fii_prof.supports_onboard_hardware_peq);
+    let mut peq = PeqConfig::peace_10_band_flat();
+    peq.apply_dac_compensation(&prof.recommended_eq_title, &prof.recommended_bands);
+    assert!(peq.enabled && peq.active_band_count() >= 3);
+    assert_eq!(extract_specific_model_name("USB Audio Device", "Headphones (Fosi Audio DS2)", "Fosi Audio"), "Fosi Audio DS2");
+}
+
+#[test]
+fn goal7_and_goal9_addon_detection_priority_ordering_and_switches() {
+    let mut reg = AddonRegistry::default_with_lrclib();
+    let mut vault = SecureSecrets::default();
+    assert!(!reg.has_active_audio_addon("", ""));
+    let m1 = r#"{"id":"addon.first","name":"Primary TIDAL","version":"1.0","resources":["search","stream"],"url":"https://first.example.com/manifest.json"}"#;
+    let m2 = r#"{"id":"addon.second","name":"Backup Lossless","version":"1.0","resources":["search","stream"],"url":"https://second.example.com/manifest.json"}"#;
+    reg.install_from_manifest_json(&mut vault, m1, None, "").unwrap();
+    reg.install_from_manifest_json(&mut vault, m2, None, "").unwrap();
+    assert_eq!(reg.effective_audio_addon_base_url(&vault, "", ""), "https://second.example.com");
+    assert!(reg.move_addon_up("addon.first"));
+    assert_eq!(reg.effective_audio_addon_base_url(&vault, "", ""), "https://first.example.com");
+    assert!(reg.set_addon_enabled("addon.first", false));
+    assert_eq!(reg.effective_audio_addon_base_url(&vault, "", ""), "https://second.example.com");
+}
+
+#[test]
+fn goal8_play_queue_hides_add_to_library_for_tracks_already_in_library() {
+    let mut lib = MediaLibrary::default();
+    let local_song = make_test_track(r"local::C:\Music\IVE - ATTITUDE.flac", "ATTITUDE", "IVE", "IVE EMPATHY", "K-Pop", 4, 5, true, Some(24), 96_000);
+    lib.tracks.push(local_song.clone());
+    assert!(lib.contains_track(&local_song));
+    let mut unsaved_rec = make_test_track("ytm::new_song_999", "Rebel Heart", "IVE", "IVE EMPATHY", "K-Pop", 0, 0, false, None, 0);
+    unsaved_rec.file_path = None;
+    unsaved_rec.source_label = "Recommended · YouTube Music".into();
+    assert!(!lib.contains_track(&unsaved_rec));
+}
+
+#[test]
+fn goal10_video_search_items_convert_to_video_track_entries_with_youtube_id() {
+    let vid_item = YtmSearchItem { video_id: "dQw4w9WgXcQ".into(), title: "ATTITUDE Official MV".into(), artist: "IVE".into(), album: "YouTube Music Video".into(), duration_str: "3:16".into(), duration_secs: 196.0, thumbnail_url: Some("https://i.ytimg.com/vi/dQw4w9WgXcQ/maxresdefault.jpg".into()), is_video: true };
+    let entry = vid_item.to_track_entry(None, "Recommended · YouTube Video");
+    assert!(entry.is_video() && entry.id == "video::dQw4w9WgXcQ" && entry.youtube_video_id.as_deref() == Some("dQw4w9WgXcQ"));
+}
+
+#[test]
+fn album_grouping_merges_compilations_but_not_distinct_albums() {
+    let mk = |id: &str, artist: &str, album: &str, n: u32, year: Option<&str>| {
+        let mut t = TrackEntry::stream_stub(id.into(), "Song", artist.into(), album.into(), "FLAC".into(), "Add-on".into());
+        t.track_number = Some(n);
+        t.year = year.map(str::to_string);
+        t
+    };
+    let tracks = vec![
+        // Same album name, different eras -> two albums.
+        mk("a1", "IVE", "REBEL HEART", 1, Some("2025")), mk("a2", "IVE", "REBEL HEART", 2, Some("2025")),
+        mk("b1", "Madonna", "Rebel Heart", 1, Some("2015")), mk("b2", "Madonna", "Rebel Heart", 2, Some("2015")),
+        // Compilation: many artists, one release year -> one album.
+        mk("c1", "Main Artist", "100 Hits", 1, Some("2020")), mk("c2", "Main Artist", "100 Hits", 2, Some("2020")),
+        mk("c3", "Main Artist", "100 Hits", 3, Some("2020")), mk("c4", "Guest Singer", "100 Hits", 4, Some("2020")),
+        // Missing years attach to the dominant year instead of splitting the album.
+        mk("d1", "N Sync", "Essential", 1, None), mk("d2", "N Sync", "Essential", 2, Some("2014")), mk("d3", "N Sync", "Essential", 3, Some("2014")),
+    ];
+    let groups = MediaLibrary::group_albums(&tracks);
+    assert_eq!(groups.len(), 4, "IVE, Madonna, merged compilation, merged no-year album");
+    let hits = groups.iter().find(|g| g.name == "100 Hits").expect("compilation group");
+    assert_eq!(hits.tracks.len(), 4, "compilation tracks must merge");
+    let essential = groups.iter().find(|g| g.name == "Essential").expect("no-year album");
+    assert_eq!(essential.tracks.len(), 3, "missing year must not split an album");
+    let ive = groups.iter().find(|g| g.name == "REBEL HEART").expect("IVE album");
+    assert_eq!(ive.tracks.len(), 2);
+    assert_eq!(ive.tracks[0].track_number, Some(1), "tracks sorted by track number");
+    // Determinism: repeated grouping must produce identical results (no flicker).
+    let again = MediaLibrary::group_albums(&tracks);
+    assert_eq!(groups.len(), again.len());
+    assert_eq!(groups[0].cover_key(), again[0].cover_key());
+}
+
+#[test]
+fn artist_identity_merges_spelling_variants() {
+    use rechord_pc::library::{artist_key, artist_page_matches};
+    assert_eq!(artist_key("CHEMISTRY"), artist_key("Chemistry"));
+    assert_eq!(artist_key("Fly By Midnight"), artist_key("Fly by Midnight"));
+    assert_eq!(artist_key("BUMP OF CHICKEN"), artist_key("Bump of Chicken"));
+    assert_eq!(artist_key("  USHER "), artist_key("Usher"));
+    assert_ne!(artist_key("The Script"), artist_key("Script"));
+    assert_ne!(artist_key("LiSA"), artist_key("Lisa & Ace"), "different artists must stay apart");
+    assert_eq!(artist_key("Chemistry, Crystal Kay"), artist_key("Crystal Kay, Chemistry"));
+    assert!(artist_page_matches("Crystal Kay, Chemistry", "CHEMISTRY"), "collaborators belong on the artist page");
+    assert!(!artist_page_matches("Lisa & Ace", "LiSA"), "wrong artist must not leak into the page");
+}
