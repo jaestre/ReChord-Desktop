@@ -18,9 +18,10 @@
 
 ## Releases
 
-**v1.08 is the only available release.** It is the single supported build in this repository
-(`ReChord-PC-v1.08.exe`). There are no older releases to download - v1.06, v1.07a and the other
-pre-1.08 builds were retired.
+**v1.08 is the only available release.** Download it from the
+[Releases page](https://github.com/jaestre/ReChord-Desktop/releases/tag/v1.08), or run
+`ReChord-PC-v1.08.exe` straight from this repository. There are no older releases to download -
+v1.06, v1.07a and the other pre-1.08 builds were retired.
 
 ## What it is
 
