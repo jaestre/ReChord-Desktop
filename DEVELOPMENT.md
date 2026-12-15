@@ -1984,3 +1984,29 @@ Confirmed: `download_video_mp4` used `best[ext=mp4][height<=1080]/bv*[ext=mp4][h
 - **Linux GUI testing via WSLg (follow-up):** the release binary starts under WSLg with software GL (`LIBGL_ALWAYS_SOFTWARE=1`) but the WSLg X server is unstable - windows could not be resized or interacted with, screenshots failed (`BadMatch`, display reported 640x480) and the app eventually died with `Broken pipe` / `WinitEventLoop(ExitFailure(1))`. Interactive Linux testing therefore needs a real Linux machine or VM; WSLg is only good enough to prove the binary launches.
 
 - **v1.08 rebuild (add-on symbol + rename):** `AddonMetadata` gained an optional `icon` field (serde default) read from the manifest; a new vector `IconKind::Tidal` (three diamonds, one below the middle) is drawn in the Add-Ons lists when the icon is "tidal". The user's TIDAL add-on entry was renamed from "My TIDAL Source (phone1)" to "TIDAL" and tagged with the icon in addons.json; the add-on manifest source (`C:\bitchord_tidal_upload\app.py`) now serves name "TIDAL" with `icon: "tidal"` (not redeployed). `cargo test --all-targets` PASS (2 xml + 5 unit + 12 spec); release PASS; smoke PASS (title v1.08). Artifact `ReChord-PC-v1.08.exe`, 15,337,984 bytes, SHA-256 `C2472091586652824EFB85C80AC2664DCD35414BABC1C0FCF1770F93E63C9BC6`. No cold reset.
+
+## 20. TIDAL session-type quality findings (2026-12-16) - cross-project data from TIDAL-Downloader-NG v0.31.10
+
+Source: C:\Users\JAESTER\Downloads\Compressed\Tidal Project 3.13\HOW_IT_WORKS.md (full record). This directly targets the unresolved add-on issue "TIDAL search row claims LOSSLESS but the stream is AAC".
+
+### Root cause: the TIDAL session type decides 16-bit lossless, not the catalog
+- Same track, same playbackinfopostpaywall request (HI_RES_LOSSLESS asked):
+  - PKCE session -> FLAC 16/44.1, served LOSSLESS.
+  - Device-link (OAuth) session -> MP4A AAC 16/44.1, served HIGH - even when LOSSLESS (not just hi-res) was requested.
+- The catalog audioQuality (and media metadata tags) claims LOSSLESS in both cases; only the stream manifest (codec / mime / extension) proves what is actually served.
+- Consequence for the add-on: if the server's TIDAL session is device-link, every 16-bit lossless track answers AAC on every tier no matter what audio_quality/quality is set. PKCE is the only session type that gets 16-bit FLAC; 24-bit hi-res FLAC is served to both.
+- Evidence (TIDAL-Downloader-NG, playlists + mixes + favorites, 4,200 unique tracks, all verified via the real stream manifest):
+  - device-link pre-warm: HIGH (AAC) 3,471 / HI_RES_LOSSLESS 729 / LOSSLESS 0.
+  - after a PKCE login (token.json is_pkce: true), re-probing only the 3,471 old AAC ids (3,348 still listed): LOSSLESS 3,317 / HIGH 30 / HI_RES 0 / failed 1. About 99% of the AAC verdicts were the session type, not the tracks; only 30 ids are genuinely AAC-only.
+- tidalapi notes (server-relevant):
+  - Session.is_pkce exists; load_oauth_session(..., is_pkce=...) must match the identity the token was minted with.
+  - token_refresh() does NOT set session.refresh_token - copy the stored one back and never persist null over it, or the next refresh needs a re-login.
+  - Store expiry_time as an absolute epoch: tidalapi uses naive UTC datetimes, which serialize as local time and make a token look stale hours early.
+  - Refresh before load_oauth_session() (it validates with a request and fails once expired), and refresh + retry once if the load still fails.
+
+### Hi-res detection - do not trust tidalapi's 16/44100 default
+- Stream.parse() reads bitDepth/sampleRate from the playback-info JSON with silent defaults (json_obj.get("bitDepth", 16)). When TIDAL omits them, a 24-bit stream looks like 16/44.1.
+- Live check 2026-12-16 (PKCE session): The Weeknd "Hurry Up Tomorrow" returns raw bitDepth=24, sampleRate=88200, audioQuality=HI_RES_LOSSLESS -> correctly HI_RES. Fall Out Boy "Saturday" (id 10925362) and Daft Punk "Random Access Memories" return raw bitDepth=16, sampleRate=44100 -> genuinely LOSSLESS (the 24-bit Saturday library file is a different master than the TIDAL stream).
+- Rule: label HI_RES only from a positive raw bitDepth > 16 (or sampleRate > 44.1 kHz); never infer hi-res from album/catalog metadata, and never treat the defaulted 16/44.1 as proof of a 16-bit stream.
+
+- **TIDAL add-on quality-truth rebuild (2026-12-16.1):** applied the TIDAL-Downloader-NG session/PKCE findings (section 20) to the deployed add-on (`C:\bitchord_tidal_upload\app.py`, copied to `C:\bitchord_tidal`). Changes: (1) `Stream.parse` is wrapped to keep the raw playback-info JSON because tidalapi silently defaults missing `bitDepth`/`sampleRate` to 16/44100; (2) resolution now comes only from positive raw playback-info values or the DASH `Representation` id (`FLAC,44100,16` / `FLAC_HIRES,88200,24`) plus `audioSamplingRate`/`bandwidth` - never from tidalapi defaults or the requested tier; (3) HI_RES is claimed only with bit depth > 16 or sample rate > 44.1 kHz; (4) the last-resort `urlpostpaywall` path only accepts URLs that themselves say FLAC and reports no invented resolution; (5) on non-PKCE (device-link) sessions 16-bit catalog LOSSLESS rows are advertised as HIGH and CD requests probe hi-res first, since TIDAL only serves 16-bit FLAC to PKCE sessions (24-bit works on both). The ranking bonus still uses the catalog label (`catalogQuality`), so ambiguity/title-variant ordering is unchanged; a local harness ran 24 checks PASS including identical ranking after the deliverability downgrade and the strict/free-text variant gates. Local end-to-end with the real token: Saturday (10925362) = FLAC 16/44.1 LOSSLESS, Hurry Up Tomorrow (414851678) = FLAC 24/88.2 HI_RES. Deployed build `2026-12-16.1`; production `/version` verified; `/debug/session` reports PKCE with `lossless_16bit_possible: true`. No cold reset.
