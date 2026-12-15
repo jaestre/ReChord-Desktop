@@ -4,6 +4,7 @@ use crate::integrations::discord_rpc::is_valid_discord_client_id;
 use crate::storage::persistence::AppConfig;
 use crate::storage::secure_vault::{save_vault, SecureSecrets};
 use crate::ui::addons_view::paint_addon_toggle_switch;
+use crate::ui::icons::{draw_icon, IconKind};
 use crate::ui::theme::AdaptivePalette;
 use crate::ui::NavHeader;
 
@@ -280,6 +281,10 @@ pub fn show_settings_view(
             for (idx, addon) in addons.addons.iter().enumerate() {
                 ui.horizontal(|ui| {
                     if paint_addon_toggle_switch(ui, addon.enabled) { toggled = Some(addon.id.clone()); }
+                    if addon.icon.eq_ignore_ascii_case("tidal") {
+                        let (ir, _) = ui.allocate_exact_size(egui::Vec2::splat(14.0), egui::Sense::hover());
+                        draw_icon(ui.painter(), IconKind::Tidal, ir.center(), 5.5, Color32::WHITE);
+                    }
                     ui.label(egui::RichText::new(format!("#{} {} v{}", idx + 1, addon.name, addon.version)).size(12.0).color(if addon.enabled { Color32::WHITE } else { Color32::from_gray(150) }));
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if ui.add_enabled(idx + 1 < total, egui::Button::new("↓")).on_hover_text("Load later").clicked() { move_down = Some(addon.id.clone()); }
