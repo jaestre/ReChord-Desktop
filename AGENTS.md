@@ -31,6 +31,26 @@ place it in `src/` before building (CI writes a placeholder).
 - Keep the vinyl Now Playing view free of progress bars/scrubbers.
 - Do not commit credentials; secrets belong in the Windows DPAPI vault.
 
+## Shared sound-quality intelligence
+
+Sound-quality classification research is shared with TIDAL-Downloader-NG
+(`C:\Users\JAESTER\Downloads\Compressed\Tidal Project 3.13`, notes in
+`HOW_IT_WORKS.md`). Both projects feed streaming clients and Vercel add-ons, so a
+finding in one must not be relearned in the other.
+
+- Read the other project's notes before researching quality from scratch.
+- **Cross-append every finding to both MDs in the same session.** Whenever
+  something is learned about file sound quality - codec/manifest truth, catalog
+  vs served quality, session or account-type gating, bit-depth/sample-rate
+  defaults, hi-res thresholds, lossy fallbacks, container quirks,
+  service-specific behaviour - record it in `DEVELOPMENT.md` and in
+  `HOW_IT_WORKS.md`.
+- Keep entries service-neutral first (the principle), then the service-specific
+  evidence, so the knowledge transfers when another streaming service (Qobuz,
+  YouTube Music, ...) is activated into a Vercel add-on.
+- Never weaken the ambiguity filters or relabel a lossy stream as lossless to
+  make a row look better; unproven lossless is reported as the served tier.
+
 ## License
 
 GPL-3.0 - see [LICENSE](LICENSE).
