@@ -4,6 +4,7 @@ use crate::addons::AddonRegistry;
 use crate::storage::persistence::AppConfig;
 use crate::storage::secure_vault::{save_vault, SecureSecrets};
 use crate::ui::theme::AdaptivePalette;
+use crate::ui::icons::{draw_icon, IconKind};
 
 pub struct AddonsUiState {
     pub show_url_dialog: bool,
@@ -124,7 +125,13 @@ pub fn show_addons_view(ui: &mut Ui, registry: &mut AddonRegistry, vault: &mut S
                     }
                     ui.add_space(6.0);
                     ui.vertical(|ui| {
-                        ui.label(egui::RichText::new(format!("{} v{} [{}]", addon.name, addon.version, addon.kind.label())).size(14.0).strong().color(if is_on { Color32::WHITE } else { Color32::from_gray(145) }));
+                        ui.horizontal(|ui| {
+                            if addon.icon.eq_ignore_ascii_case("tidal") {
+                                let (ir, _) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
+                                draw_icon(ui.painter(), IconKind::Tidal, ir.center(), 6.0, Color32::WHITE);
+                            }
+                            ui.label(egui::RichText::new(format!("{} v{} [{}]", addon.name, addon.version, addon.kind.label())).size(14.0).strong().color(if is_on { Color32::WHITE } else { Color32::from_gray(145) }));
+                        });
                         let dl_badge = if addon.allow_downloads { " · Downloads enabled" } else { " · Streaming only" };
                         let state_tag = if is_on { "Active" } else { "Paused (OFF)" };
                         ui.label(egui::RichText::new(format!("{state_tag} · {}{} · Manifest sealed in OS vault", addon.last_status, dl_badge)).size(11.5).color(if is_on { palette.accent_soft } else { Color32::from_gray(130) }));

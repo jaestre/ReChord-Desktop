@@ -19,6 +19,9 @@ impl AddonKind {
 pub struct AddonMetadata {
     pub id: String, pub name: String, pub version: String, pub kind: AddonKind, pub enabled: bool,
     pub allow_downloads: bool, pub priority: u32, pub last_status: String, pub is_builtin: bool,
+    /// Optional symbol hint from the manifest (e.g. "tidal"), drawn in the UI.
+    #[serde(default)]
+    pub icon: String,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -32,7 +35,7 @@ impl AddonRegistry {
         reg.normalize_priorities(); reg
     }
     pub fn default_with_lrclib() -> Self {
-        Self { addons: vec![AddonMetadata { id: "builtin-lrclib".into(), name: "LRCLIB Synced Lyrics Validator".into(), version: "1.0.0".into(), kind: AddonKind::LyricsProvider, enabled: true, allow_downloads: false, priority: 1, last_status: "Built-in · Online Validator Active".into(), is_builtin: true }] }
+        Self { addons: vec![AddonMetadata { id: "builtin-lrclib".into(), name: "LRCLIB Synced Lyrics Validator".into(), version: "1.0.0".into(), kind: AddonKind::LyricsProvider, enabled: true, allow_downloads: false, priority: 1, last_status: "Built-in · Online Validator Active".into(), is_builtin: true, icon: String::new() }] }
     }
     pub fn save(&self) -> Result<(), String> { self.save_to(&addons_file_path()) }
     pub fn save_to(&self, path: &Path) -> Result<(), String> {
@@ -108,7 +111,7 @@ impl AddonRegistry {
         let kind = if val.get("resources").and_then(|r| r.as_array()).map(|arr| arr.iter().any(|x| x.as_str() == Some("lyrics"))) == Some(true) { AddonKind::LyricsProvider } else { AddonKind::HiResAudio };
         vault.addon_secrets.insert(id.clone(), AddonSecretPayload { endpoint_url, api_key: api_key.trim().to_string(), manifest_json: raw_json.to_string() });
         let existing_priority = self.addons.iter().find(|a| a.id == id).map(|a| a.priority).unwrap_or(1);
-        let meta = AddonMetadata { id: id.clone(), name: name.clone(), version, kind, enabled: true, allow_downloads, priority: existing_priority, last_status: "Loaded · Stored in Encrypted Vault".into(), is_builtin: false };
+        let meta = AddonMetadata { id: id.clone(), name: name.clone(), version, kind, enabled: true, allow_downloads, priority: existing_priority, last_status: "Loaded · Stored in Encrypted Vault".into(), is_builtin: false, icon: val.get("icon").and_then(|v| v.as_str()).unwrap_or("").trim().to_string() };
         if let Some(existing) = self.addons.iter_mut().find(|a| a.id == id) { *existing = meta; } else { self.addons.insert(0, meta); }
         self.normalize_priorities();
         Ok(name)

@@ -48,6 +48,7 @@ pub enum IconKind {
     Binoculars,
     RecordCrate,
     Microphone,
+    Tidal,
 }
 
 impl IconKind {
@@ -640,6 +641,23 @@ pub fn draw_icon(painter: &Painter, kind: IconKind, c: Pos2, r: f32, color: Colo
                 [Pos2::new(body.left(), body.top() + r * 0.24), Pos2::new(body.right(), body.top() + r * 0.24)],
                 stroke,
             );
+        }
+        IconKind::Tidal => {
+            // TIDAL mark: three diamonds in a row, one below the middle.
+            let half = r * 0.34;
+            for (dx, dy) in [(-half * 2.0, -half * 0.55), (0.0, -half * 0.55), (half * 2.0, -half * 0.55), (0.0, half * 1.45)] {
+                let center = Pos2::new(c.x + dx, c.y + dy);
+                painter.add(egui::Shape::convex_polygon(
+                    vec![
+                        Pos2::new(center.x, center.y - half),
+                        Pos2::new(center.x + half, center.y),
+                        Pos2::new(center.x, center.y + half),
+                        Pos2::new(center.x - half, center.y),
+                    ],
+                    color,
+                    Stroke::NONE,
+                ));
+            }
         }
         IconKind::Microphone => {
             // Capsule head, U-shaped cradle, stand and base.
