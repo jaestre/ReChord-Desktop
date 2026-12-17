@@ -899,6 +899,9 @@ impl ReChordApp {
  ui.horizontal(|ui| {
  for g in albums.iter().take(12) {
  let (rect, resp) = ui.allocate_exact_size(egui::Vec2::new(136.0, 178.0), egui::Sense::click());
+ // v1.08b: glass card behind each shelf item (the render's rounded tiles).
+ ui.painter().rect_filled(rect, egui::CornerRadius::same(16), egui::Color32::from_rgba_unmultiplied(255, 255, 255, if resp.hovered() { 16 } else { 9 }));
+ ui.painter().rect_stroke(rect, egui::CornerRadius::same(16), egui::Stroke::new(1.0, egui::Color32::from_white_alpha(16)), egui::StrokeKind::Inside);
  let cover = egui::Rect::from_min_size(rect.min, egui::Vec2::splat(128.0));
  if let Some(tex) = covers.get(&g.cover_key()) {
  ui.painter().image(tex.id(), cover, egui::Rect::from_min_max(egui::Pos2::ZERO, egui::Pos2::new(1.0, 1.0)), egui::Color32::WHITE);
