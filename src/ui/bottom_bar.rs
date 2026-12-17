@@ -4,6 +4,7 @@ use egui::{
 
 use crate::audio::player_controller::RepeatMode;
 use crate::audio::telemetry::PipelineSnapshot;
+use crate::ui::badges::{paint_source_quality, HiResBadges};
 use crate::ui::icons::{draw_icon, IconKind};
 use crate::ui::theme::AdaptivePalette;
 
@@ -43,6 +44,8 @@ pub fn show_persistent_bottom_bar(
     cover_tex: Option<TextureId>,
     snap: &PipelineSnapshot,
     palette: &AdaptivePalette,
+    has_track: bool,
+    badges: &HiResBadges,
 ) -> BottomBarActions {
     let mut actions = BottomBarActions::default();
     let full = ui.max_rect();
@@ -138,7 +141,8 @@ pub fn show_persistent_bottom_bar(
     let ctrl_y = full.top() + 26.0;
     let repeat_icon = IconKind::from_repeat_mode(repeat_mode);
     let controls = [
-        (-102.0_f32, IconKind::Shuffle, if shuffle { "Shuffle: ON" } else { "Shuffle: OFF" }, shuffle),
+        (-152.0_f32, IconKind::Shuffle, if shuffle { "Shuffle: ON" } else { "Shuffle: OFF" }, shuffle),
+        (-102.0, IconKind::Headphones, "Audio Output", false),
         (-52.0, IconKind::PrevTrack, "Previous Track", false),
         (
             0.0,
@@ -152,13 +156,13 @@ pub fn show_persistent_bottom_bar(
 
     for (idx, (dx, icon, tip, active)) in controls.iter().enumerate() {
         let pos = Pos2::new(center_x + dx, ctrl_y);
-        let diam = if idx == 2 { 38.0 } else { 30.0 };
+        let diam = if idx == 3 { 38.0 } else { 30.0 };
         let r = Rect::from_center_size(pos, Vec2::splat(diam));
         let resp = ui
             .interact(r, ui.id().with(("bar_ctrl", idx)), Sense::click())
             .on_hover_text(*tip);
 
-        if idx == 2 {
+        if idx == 3 {
             painter.circle_filled(pos, 18.0, Color32::WHITE);
             draw_icon(&painter, *icon, pos, 10.5, Color32::from_rgb(16, 18, 22));
         } else {
@@ -171,17 +175,18 @@ pub fn show_persistent_bottom_bar(
                 Color32::from_gray(175)
             };
             draw_icon(&painter, *icon, pos, 10.5, col);
-            if *active && (idx == 0 || idx == 4) {
+            if *active && (idx == 0 || idx == 5) {
                 painter.circle_filled(Pos2::new(pos.x, pos.y + 13.0), 2.0, palette.accent);
             }
         }
         if resp.clicked() {
             match idx {
                 0 => actions.toggle_shuffle = true,
-                1 => actions.prev_track = true,
-                2 => actions.toggle_play = true,
-                3 => actions.next_track = true,
-                4 => actions.cycle_repeat = true,
+                1 => actions.open_audio_output = true,
+                2 => actions.prev_track = true,
+                3 => actions.toggle_play = true,
+                4 => actions.next_track = true,
+                5 => actions.cycle_repeat = true,
                 _ => {}
             }
         }
@@ -269,16 +274,6 @@ pub fn show_persistent_bottom_bar(
         (vol_bar.left() - 134.0, IconKind::LyricsBubble, "Toggle Synced Lyrics", lyrics_open),
         (vol_bar.left() - 102.0, IconKind::QueueList, "Toggle Play Queue", queue_open),
         (vol_bar.left() - 70.0, IconKind::SlidersEq, "Parametric EQ", snap.peq_active),
-        (
-            vol_bar.left() - 38.0,
-            if snap.is_external_usb_dac {
-                IconKind::Headphones
-            } else {
-                IconKind::Cast
-            },
-            "Audio Output & USB DAC",
-            snap.is_external_usb_dac,
-        ),
     ];
     for (idx, (x, icon, tip, active)) in icon_btns.iter().enumerate() {
         let r = Rect::from_center_size(Pos2::new(*x, row1_y), Vec2::splat(28.0));
@@ -299,45 +294,52 @@ pub fn show_persistent_bottom_bar(
                 0 => actions.toggle_lyrics_drawer = true,
                 1 => actions.toggle_queue_drawer = true,
                 2 => actions.open_peq = true,
-                3 => actions.open_audio_output = true,
                 _ => {}
             }
         }
     }
 
-    // Bottom-right integrated DAC + Fidelity Pill (replaces "no man's land" sidebar box!)
-    let (score, headline) = snap.fidelity_score();
-    let dac_pill = Rect::from_min_max(
-        Pos2::new(full.right() - right_w + 16.0, row2_y - 11.0),
-        Pos2::new(right_x, row2_y + 11.0),
-    );
-    let dac_resp = ui
-        .interact(dac_pill, ui.id().with("bar_dac_pill"), Sense::click())
-        .on_hover_text("Click to switch Audio Output / Right-click for Audio Pipeline");
-    painter.rect_filled(
-        dac_pill,
-        CornerRadius::same(10),
-        if dac_resp.hovered() {
-            Color32::from_rgb(38, 43, 54)
-        } else {
-            Color32::from_rgb(26, 30, 38)
-        },
-    );
-    painter.text(
-        dac_pill.center(),
-        Align2::CENTER_CENTER,
-        truncate_chars(&format!("{} · {score}/100 {headline}", snap.device_name), 44),
-        FontId::proportional(11.0),
-        if score >= 98 {
-            Color32::from_rgb(92, 224, 148)
-        } else {
-            palette.accent_soft
-        },
-    );
-    if dac_resp.clicked() {
-        actions.open_audio_output = true;
-    } else if dac_resp.secondary_clicked() {
-        actions.open_audio_pipeline = true;
+    // Bottom-right integrated DAC + Fidelity Pill (hidden while nothing plays).
+    if has_track {
+        let (score, headline) = snap.fidelity_score();
+        let dac_pill = Rect::from_min_max(
+            Pos2::new(full.right() - right_w + 16.0, row2_y - 11.0),
+            Pos2::new(right_x, row2_y + 11.0),
+        );
+        // Source-file quality sticker (Hi-Res logo or FLAC/MP3/AAC/WAV).
+        let badge_rect = Rect::from_min_size(
+            Pos2::new(dac_pill.left() - 50.0, row2_y - 9.0),
+            Vec2::new(42.0, 18.0),
+        );
+        paint_source_quality(ui, badge_rect, &snap.container_format, snap.source_bit_depth, snap.source_sample_rate, badges);
+        let dac_resp = ui
+            .interact(dac_pill, ui.id().with("bar_dac_pill"), Sense::click())
+            .on_hover_text("Click to switch Audio Output / Right-click for Audio Pipeline");
+        painter.rect_filled(
+            dac_pill,
+            CornerRadius::same(10),
+            if dac_resp.hovered() {
+                Color32::from_rgb(38, 43, 54)
+            } else {
+                Color32::from_rgb(26, 30, 38)
+            },
+        );
+        painter.text(
+            dac_pill.center(),
+            Align2::CENTER_CENTER,
+            truncate_chars(&format!("{} · {score}/100 {headline}", snap.device_name), 44),
+            FontId::proportional(11.0),
+            if score >= 98 {
+                Color32::from_rgb(92, 224, 148)
+            } else {
+                palette.accent_soft
+            },
+        );
+        if dac_resp.clicked() {
+            actions.open_audio_output = true;
+        } else if dac_resp.secondary_clicked() {
+            actions.open_audio_pipeline = true;
+        }
     }
 
     actions

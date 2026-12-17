@@ -22,10 +22,10 @@ impl AdaptivePalette {
         Self {
             accent: Color32::WHITE,
             accent_soft: Color32::from_gray(205),
-            button_fill: Color32::from_rgba_unmultiplied(58, 58, 62, 178),
-            bg_top: Color32::from_rgb(24, 24, 26),
-            bg_bottom: Color32::from_rgb(12, 12, 13),
-            card_fill: Color32::from_rgba_unmultiplied(34, 34, 36, 232),
+            button_fill: Color32::from_rgba_unmultiplied(30, 44, 66, 178),
+            bg_top: Color32::from_rgb(16, 24, 40),
+            bg_bottom: Color32::from_rgb(6, 10, 20),
+            card_fill: Color32::from_rgba_unmultiplied(22, 30, 46, 220),
             card_stroke: Color32::from_rgba_unmultiplied(255, 255, 255, 26),
             vinyl_primary: [0.55, 0.55, 0.57],
             vinyl_secondary: [0.30, 0.30, 0.32],
@@ -38,12 +38,12 @@ impl AdaptivePalette {
     /// Cyan-tinted dark palette matching ReChord Android screenshots (Sources 4 & 5).
     pub fn cyan_ocean() -> Self {
         Self {
-            accent: Color32::from_rgb(78, 198, 240),
-            accent_soft: Color32::from_rgb(92, 166, 194),
-            button_fill: Color32::from_rgba_unmultiplied(44, 78, 94, 175),
-            bg_top: Color32::from_rgb(20, 32, 38),
-            bg_bottom: Color32::from_rgb(13, 19, 23),
-            card_fill: Color32::from_rgba_unmultiplied(36, 40, 44, 228),
+            accent: Color32::from_rgb(94, 231, 255),
+            accent_soft: Color32::from_rgb(110, 178, 214),
+            button_fill: Color32::from_rgba_unmultiplied(30, 52, 76, 175),
+            bg_top: Color32::from_rgb(14, 24, 40),
+            bg_bottom: Color32::from_rgb(7, 11, 20),
+            card_fill: Color32::from_rgba_unmultiplied(20, 28, 44, 220),
             card_stroke: Color32::from_rgba_unmultiplied(255, 255, 255, 24),
             vinyl_primary: [0.16, 0.45, 0.58],
             vinyl_secondary: [0.76, 0.20, 0.25],
@@ -174,28 +174,40 @@ pub fn install_multiscript_fonts(ctx: &egui::Context) {
     if any { ctx.set_fonts(fonts); }
 }
 
-/// Applies ReChord's clean dark glassmorphic visual defaults to `egui::Context`.
+/// Applies ReChord's clean glass visual defaults and the v1.08b type scale.
 pub fn apply_rechord_theme(ctx: &egui::Context) {
     let mut style = Style::default();
     let mut visuals = Visuals::dark();
 
-    visuals.panel_fill = Color32::from_rgb(14, 16, 20);
-    visuals.window_fill = Color32::from_rgb(24, 26, 30);
+    // Cool translucent glass over a deep navy canvas.
+    visuals.panel_fill = Color32::from_rgb(10, 16, 28);
+    visuals.window_fill = Color32::from_rgba_unmultiplied(20, 28, 44, 240);
     visuals.window_corner_radius = CornerRadius::same(20);
-    visuals.window_stroke = Stroke::new(1.0, Color32::from_white_alpha(24));
-    visuals.widgets.noninteractive.bg_fill = Color32::from_rgb(28, 30, 35);
-    visuals.widgets.inactive.bg_fill = Color32::from_rgb(38, 41, 48);
+    visuals.window_stroke = Stroke::new(1.0, Color32::from_white_alpha(26));
+    visuals.widgets.noninteractive.bg_fill = Color32::from_rgb(17, 24, 38);
+    visuals.widgets.inactive.bg_fill = Color32::from_rgb(26, 35, 52);
     visuals.widgets.inactive.corner_radius = CornerRadius::same(12);
-    visuals.widgets.hovered.bg_fill = Color32::from_rgb(52, 56, 66);
+    visuals.widgets.hovered.bg_fill = Color32::from_rgb(38, 50, 72);
     visuals.widgets.hovered.corner_radius = CornerRadius::same(12);
-    visuals.widgets.active.bg_fill = Color32::from_rgb(66, 72, 84);
+    visuals.widgets.active.bg_fill = Color32::from_rgb(52, 66, 92);
     visuals.widgets.active.corner_radius = CornerRadius::same(12);
-    visuals.selection.bg_fill = Color32::from_rgba_unmultiplied(78, 198, 240, 68);
-    visuals.selection.stroke = Stroke::new(1.0, Color32::from_rgb(78, 198, 240));
+    visuals.selection.bg_fill = Color32::from_rgba_unmultiplied(94, 231, 255, 68);
+    visuals.selection.stroke = Stroke::new(1.0, Color32::from_rgb(94, 231, 255));
+
+    // v1.08b: larger, airier type scale (the old body size was 12.5).
+    use egui::{FontFamily, FontId, TextStyle};
+    style.text_styles = [
+        (TextStyle::Heading, FontId::new(24.0, FontFamily::Proportional)),
+        (TextStyle::Body, FontId::new(15.0, FontFamily::Proportional)),
+        (TextStyle::Monospace, FontId::new(14.0, FontFamily::Monospace)),
+        (TextStyle::Button, FontId::new(15.0, FontFamily::Proportional)),
+        (TextStyle::Small, FontId::new(12.5, FontFamily::Proportional)),
+    ]
+    .into();
 
     style.visuals = visuals;
-    style.spacing.item_spacing = egui::vec2(8.0, 8.0);
-    style.spacing.button_padding = egui::vec2(12.0, 7.0);
+    style.spacing.item_spacing = egui::vec2(9.0, 9.0);
+    style.spacing.button_padding = egui::vec2(13.0, 8.0);
     ctx.set_style(style);
 }
 

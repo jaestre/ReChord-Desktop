@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use egui::{Color32, CornerRadius, Margin, Pos2, Rect, Sense, Stroke, TextureHandle, Ui, Vec2};
 use crate::library::{artist_key, primary_artist_name, AlbumGroup, ArtistSummary, LibrarySortMode, MediaLibrary, SmartPlaylistKind, TrackEntry};
-use crate::ui::badges::{source_tag_badge, HiResBadges};
+use crate::ui::badges::{source_quality_badge, source_tag_badge, HiResBadges};
 use crate::ui::icons::{draw_icon, IconKind};
 use crate::ui::theme::{mix_color, paint_vertical_backdrop, AdaptivePalette};
 use crate::ui::NavHeader;
@@ -433,7 +433,7 @@ fn show_track_list(ui: &mut Ui, filtered: &[TrackEntry], active_track_id: Option
                     ui.painter().text(sr.center(), egui::Align2::CENTER_CENTER, if filled { "\u{2605}" } else { "\u{2606}" }, egui::FontId::proportional(12.0), if filled { Color32::from_rgb(245, 200, 74) } else { Color32::from_gray(150) });
                     if sresp.on_hover_text(format!("Rate {s} stars")).clicked() { action_clicked = true; star_set = Some((track.id.clone(), if track.star_rating == s { 0 } else { s })); }
                 }
-                if track.is_hi_res_video() { badges.show_video(ui, 22.0); } else if track.is_hi_res_audio() { badges.show_audio(ui, 22.0); }
+                if track.is_hi_res_video() { badges.show_video(ui, 22.0); } else { source_quality_badge(ui, &track.format, track.bit_depth, track.sample_rate, badges); }
                 ui.label(egui::RichText::new(track.duration_mm_ss()).size(11.5).color(Color32::from_gray(155)));
             });
 
