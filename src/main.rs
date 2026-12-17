@@ -3114,7 +3114,7 @@ impl eframe::App for ReChordApp {
  // v1.08b GLASS WALLPAPER: the vibrant backdrop behind every translucent panel.
  // =====================================================================
  paint_glass_backdrop(
- &ctx.layer_painter(egui::LayerId::new(egui::Order::Background, egui::Id::new("rechord_glass_wallpaper"))),
+ &ctx.layer_painter(egui::LayerId::background()),
  ctx.screen_rect(),
  &self.palette,
  );
