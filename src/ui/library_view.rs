@@ -53,10 +53,14 @@ pub struct LibraryUiState {
     /// Sub-menu Back/Forward history (takes priority over tab history).
     pub back_stack: Vec<SubNav>,
     pub forward_stack: Vec<SubNav>,
+    /// v1.08b: the Media Library opens on a category browser.
+    pub browse_landing: bool,
+    pub browse_genres: bool,
+    pub genre_filter: Option<String>,
 }
 impl Default for LibraryUiState {
     fn default() -> Self {
-        Self { search_query: String::new(), favorites_only: false, hi_res_only: false, min_stars: 0, sort_mode: LibrarySortMode::TitleAsc, selected_playlist: None, new_playlist_name: String::new(), status_message: String::new(), editing_playlist: None, edit_filter: String::new(), renaming_playlist: None, rename_buf: String::new(), pending_delete_playlist: None, section: LibrarySection::Songs, open_album: None, open_artist: None, selected_track_id: None, editing_track: None, properties_track: None, edit_buf: EditTrackBuffer::default(), back_stack: Vec::new(), forward_stack: Vec::new() }
+        Self { search_query: String::new(), favorites_only: false, hi_res_only: false, min_stars: 0, sort_mode: LibrarySortMode::TitleAsc, selected_playlist: None, new_playlist_name: String::new(), status_message: String::new(), editing_playlist: None, edit_filter: String::new(), renaming_playlist: None, rename_buf: String::new(), pending_delete_playlist: None, section: LibrarySection::Songs, open_album: None, open_artist: None, selected_track_id: None, editing_track: None, properties_track: None, edit_buf: EditTrackBuffer::default(), back_stack: Vec::new(), forward_stack: Vec::new(), browse_landing: true, browse_genres: false, genre_filter: None }
     }
 }
 impl LibraryUiState {
@@ -194,6 +198,24 @@ fn track_context_menu(resp: &egui::Response, track: &TrackEntry, ui_state: &mut 
     if reveal { reveal_in_explorer(track); }
 }
 
+/// v1.08b: one row of the Media Library category browser.
+fn browse_row(ui: &mut Ui, icon: IconKind, label: &str, sub: &str, palette: &AdaptivePalette) -> egui::Response {
+    let width = ui.available_width();
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, 54.0), Sense::click());
+    let fill = if resp.hovered() {
+        Color32::from_rgba_unmultiplied(38, 50, 72, 210)
+    } else {
+        Color32::from_rgba_unmultiplied(22, 30, 46, 200)
+    };
+    ui.painter().rect_filled(rect, CornerRadius::same(14), fill);
+    ui.painter().rect_stroke(rect, CornerRadius::same(14), Stroke::new(1.0, Color32::from_white_alpha(18)), egui::StrokeKind::Inside);
+    draw_icon(ui.painter(), icon, Pos2::new(rect.left() + 26.0, rect.center().y), 9.0, if resp.hovered() { Color32::WHITE } else { palette.accent_soft });
+    ui.painter().text(Pos2::new(rect.left() + 50.0, rect.center().y - 7.0), egui::Align2::LEFT_CENTER, label, egui::FontId::proportional(15.0), Color32::WHITE);
+    ui.painter().text(Pos2::new(rect.left() + 50.0, rect.center().y + 10.0), egui::Align2::LEFT_CENTER, sub, egui::FontId::proportional(11.0), Color32::from_gray(150));
+    draw_icon(ui.painter(), IconKind::ChevronRight, Pos2::new(rect.right() - 24.0, rect.center().y), 7.0, Color32::from_gray(150));
+    resp
+}
+
 pub fn show_library_view(ui: &mut Ui, library: &mut MediaLibrary, ui_state: &mut LibraryUiState, active_track_id: Option<&str>, badges: &HiResBadges, palette: &AdaptivePalette, covers: &HashMap<String, TextureHandle>, android_tabs: bool, nav: &mut NavHeader, artist_photos: &HashMap<String, TextureHandle>) -> LibraryActions {
     let mut actions = LibraryActions::default();
     ui.add_space(6.0);
@@ -240,6 +262,80 @@ pub fn show_library_view(ui: &mut Ui, library: &mut MediaLibrary, ui_state: &mut
         return actions;
     }
 
+    // v1.08b: category browser as the Media Library's default view.
+    if ui_state.browse_landing && ui_state.open_album.is_none() && ui_state.open_artist.is_none() {
+        ui.add_space(4.0);
+        if ui_state.browse_genres {
+            ui.horizontal(|ui| {
+                if ui.add(egui::Button::new(egui::RichText::new("‹  All categories").size(13.0)).fill(Color32::TRANSPARENT)).clicked() { ui_state.browse_genres = false; }
+                ui.label(egui::RichText::new("Genres").size(20.0).strong().color(Color32::WHITE));
+            });
+            ui.add_space(6.0);
+            let mut counts: std::collections::BTreeMap<String, usize> = std::collections::BTreeMap::new();
+            for t in &library.tracks {
+                let g = t.genre.trim();
+                if !g.is_empty() { *counts.entry(g.to_string()).or_insert(0) += 1; }
+            }
+            if counts.is_empty() {
+                ui.label(egui::RichText::new("No genre tags in your library yet.").size(14.0).color(Color32::from_gray(170)));
+            }
+            egui::ScrollArea::vertical().id_salt("browse_genres").show(ui, |ui| {
+                for (g, n) in counts {
+                    if browse_row(ui, IconKind::GlobeMusic, &g, &format!("{n} track{}", if n == 1 { "" } else { "s" }), palette).clicked() {
+                        ui_state.genre_filter = Some(g.clone());
+                        ui_state.browse_genres = false;
+                        ui_state.browse_landing = false;
+                        ui_state.section = LibrarySection::Songs;
+                    }
+                    ui.add_space(6.0);
+                }
+            });
+        } else {
+            ui.horizontal(|ui| {
+                ui.label(egui::RichText::new("Browse").size(24.0).strong().color(Color32::WHITE));
+                ui.label(egui::RichText::new("Pick a category to open your collection").size(13.0).color(Color32::from_gray(165)));
+            });
+            ui.add_space(8.0);
+            let albums = library.album_groups().len();
+            let artists = library.artist_summaries().len();
+            let hires = library.tracks.iter().filter(|t| t.is_hi_res_audio()).count();
+            let rows: [(IconKind, &str, String, u8); 8] = [
+                (IconKind::QueueList, "Playlists", format!("{} playlist{}", library.playlists.len(), if library.playlists.len() == 1 { "" } else { "s" }), 0),
+                (IconKind::PeopleGroup, "Artists", format!("{artists} artists"), 1),
+                (IconKind::LibraryGrid, "Albums", format!("{albums} albums"), 2),
+                (IconKind::Play, "Songs", format!("{} tracks", library.tracks.len()), 3),
+                (IconKind::Download, "Downloads", "Imported local files".into(), 4),
+                (IconKind::Waveform, "Hi-Res", format!("{hires} hi-res tracks"), 5),
+                (IconKind::PeopleGroup, "Album Artists", format!("{artists} artists"), 6),
+                (IconKind::GlobeMusic, "Genres", "Browse by genre tag".into(), 7),
+            ];
+            egui::ScrollArea::vertical().id_salt("browse_categories").show(ui, |ui| {
+                for (icon, label, sub, idx) in rows {
+                    if browse_row(ui, icon, label, &sub, palette).clicked() {
+                        match idx {
+                            0 => { ui_state.section = LibrarySection::Playlists; ui_state.browse_landing = false; }
+                            1 | 6 => { ui_state.section = LibrarySection::Artists; ui_state.browse_landing = false; }
+                            2 => { ui_state.section = LibrarySection::Albums; ui_state.browse_landing = false; }
+                            3 => { ui_state.section = LibrarySection::Songs; ui_state.browse_landing = false; }
+                            4 => {
+                                ui_state.section = LibrarySection::Songs;
+                                ui_state.search_query.clear();
+                                ui_state.favorites_only = false;
+                                ui_state.hi_res_only = false;
+                                ui_state.browse_landing = false;
+                            }
+                            5 => { ui_state.section = LibrarySection::Songs; ui_state.hi_res_only = true; ui_state.browse_landing = false; }
+                            _ => { ui_state.browse_genres = true; }
+                        }
+                    }
+                    ui.add_space(6.0);
+                }
+            });
+        }
+        draw_edit_and_properties_windows(ui.ctx(), library, ui_state, &mut actions, palette);
+        return actions;
+    }
+
     // Toolbar: search + sort + filters (filters only where they apply).
     if android_tabs {
         // Android-style pill segmented control for the library sections.
@@ -256,6 +352,10 @@ pub fn show_library_view(ui: &mut Ui, library: &mut MediaLibrary, ui_state: &mut
         ui.add_space(4.0);
     }
     ui.horizontal_wrapped(|ui| {
+        if ui.add(egui::Button::new(egui::RichText::new("‹ Browse").size(12.5)).fill(Color32::TRANSPARENT)).clicked() {
+            ui_state.browse_landing = true;
+            ui_state.browse_genres = false;
+        }
         egui::Frame::new()
             .fill(Color32::from_rgb(30, 33, 40))
             .corner_radius(CornerRadius::same(10))
@@ -299,7 +399,14 @@ pub fn show_library_view(ui: &mut Ui, library: &mut MediaLibrary, ui_state: &mut
 
     match ui_state.section {
         LibrarySection::Songs => {
-            let filtered = library.filter_and_sort_tracks(&ui_state.search_query, ui_state.favorites_only, ui_state.hi_res_only, false, ui_state.min_stars, None, ui_state.sort_mode);
+            let mut filtered = library.filter_and_sort_tracks(&ui_state.search_query, ui_state.favorites_only, ui_state.hi_res_only, false, ui_state.min_stars, None, ui_state.sort_mode);
+            if let Some(g) = ui_state.genre_filter.clone() {
+                filtered.retain(|t| t.genre.eq_ignore_ascii_case(&g));
+                ui.horizontal(|ui| {
+                    ui.label(egui::RichText::new(format!("Genre: {g}")).size(13.0).color(palette.accent));
+                    if ui.small_button("Clear").clicked() { ui_state.genre_filter = None; }
+                });
+            }
             show_track_list(ui, &filtered, active_track_id, ui_state, badges, palette, &mut actions, &playlist_names, library);
         }
         LibrarySection::Videos => {

@@ -830,7 +830,7 @@ impl ReChordApp {
  paint_vertical_backdrop(ui.painter(), wash_rect, pal.accent.gamma_multiply(0.20), egui::Color32::TRANSPARENT);
  ui.horizontal(|ui| {
  nav.show(ui);
- ui.label(egui::RichText::new("Home").size(26.0).strong().color(egui::Color32::WHITE));
+ ui.label(egui::RichText::new("Home").size(30.0).strong().color(egui::Color32::WHITE));
  ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
  // v1.08: the retired logo's spot is now the TIDAL-style search bar.
  let (pill, pill_resp) = ui.allocate_exact_size(egui::Vec2::new(220.0, 28.0), egui::Sense::click());
@@ -840,7 +840,7 @@ impl ReChordApp {
  if pill_resp.clicked() { self.navigate_to(AppTab::Search); }
  });
  });
- ui.label(egui::RichText::new(format!("{track_count} tracks · {album_count} albums · {artist_count} artists")).size(12.0).color(egui::Color32::from_gray(160)));
+ ui.label(egui::RichText::new(format!("{track_count} tracks · {album_count} albums · {artist_count} artists")).size(13.0).color(egui::Color32::from_gray(160)));
  ui.add_space(4.0);
  ui.horizontal(|ui| {
  if ui.add(egui::Button::new(egui::RichText::new(if lt_live { format!("● Listen Room: {room_code}") } else { "Listen Together".into() }).size(12.0).color(if lt_live { egui::Color32::from_rgb(92, 224, 148) } else { egui::Color32::from_gray(205) })).fill(egui::Color32::from_rgb(24, 28, 36)).corner_radius(egui::CornerRadius::same(10))).clicked() {
@@ -865,7 +865,7 @@ impl ReChordApp {
  let covers = &self.library_cover_tex;
  // Your Listening Experience - the Android library's live stat cards.
  ui.add_space(4.0);
- ui.label(egui::RichText::new("Your Listening Experience").size(16.0).strong().color(egui::Color32::WHITE));
+ ui.label(egui::RichText::new("Your Listening Experience").size(18.5).strong().color(egui::Color32::WHITE));
  ui.add_space(4.0);
  egui::ScrollArea::horizontal().id_salt("home_stats_shelf").show(ui, |ui| {
  ui.horizontal(|ui| {
@@ -878,7 +878,7 @@ impl ReChordApp {
  ui.add_space(10.0);
  // Albums shelf
  ui.add_space(4.0);
- ui.label(egui::RichText::new("Albums").size(16.0).strong().color(egui::Color32::WHITE));
+ ui.label(egui::RichText::new("Albums").size(18.5).strong().color(egui::Color32::WHITE));
  ui.add_space(2.0);
  egui::ScrollArea::horizontal().id_salt("home_albums_shelf").show(ui, |ui| {
  ui.horizontal(|ui| {
@@ -895,15 +895,15 @@ impl ReChordApp {
  if let Some(t) = g.cover_track() { cover_req.push((g.cover_key(), t.clone())); }
  }
  }
- ui.painter().text(egui::Pos2::new(cover.left(), cover.bottom() + 5.0), egui::Align2::LEFT_TOP, truncate_dock(&g.name, 18), egui::FontId::proportional(12.0), egui::Color32::WHITE);
- ui.painter().text(egui::Pos2::new(cover.left(), cover.bottom() + 22.0), egui::Align2::LEFT_TOP, truncate_dock(&g.artist, 20), egui::FontId::proportional(10.0), egui::Color32::from_gray(155));
+ ui.painter().text(egui::Pos2::new(cover.left(), cover.bottom() + 5.0), egui::Align2::LEFT_TOP, truncate_dock(&g.name, 18), egui::FontId::proportional(13.5), egui::Color32::WHITE);
+ ui.painter().text(egui::Pos2::new(cover.left(), cover.bottom() + 24.0), egui::Align2::LEFT_TOP, truncate_dock(&g.artist, 20), egui::FontId::proportional(11.5), egui::Color32::from_gray(160));
  if resp.clicked() { open_album = Some(g.cover_key()); }
  }
  });
  });
  ui.add_space(10.0);
  // Artists shelf
- ui.label(egui::RichText::new("Artists").size(16.0).strong().color(egui::Color32::WHITE));
+ ui.label(egui::RichText::new("Artists").size(18.5).strong().color(egui::Color32::WHITE));
  ui.add_space(2.0);
  egui::ScrollArea::horizontal().id_salt("home_artists_shelf").show(ui, |ui| {
  ui.horizontal(|ui| {
@@ -921,8 +921,8 @@ impl ReChordApp {
  if photo_req.len() < 3 && !photo_req.contains(name) { photo_req.push(name.clone()); }
  }
  ui.painter().circle_stroke(avatar.center(), 48.0, egui::Stroke::new(1.0_f32, egui::Color32::from_white_alpha(22)));
- ui.painter().text(egui::Pos2::new(rect.center().x, avatar.bottom() + 8.0), egui::Align2::CENTER_TOP, truncate_dock(name, 15), egui::FontId::proportional(11.0), egui::Color32::from_gray(210));
- ui.painter().text(egui::Pos2::new(rect.center().x, avatar.bottom() + 22.0), egui::Align2::CENTER_TOP, format!("{songs} songs"), egui::FontId::proportional(9.5), egui::Color32::from_gray(140));
+ ui.painter().text(egui::Pos2::new(rect.center().x, avatar.bottom() + 8.0), egui::Align2::CENTER_TOP, truncate_dock(name, 15), egui::FontId::proportional(13.0), egui::Color32::from_gray(215));
+ ui.painter().text(egui::Pos2::new(rect.center().x, avatar.bottom() + 24.0), egui::Align2::CENTER_TOP, format!("{songs} songs"), egui::FontId::proportional(11.0), egui::Color32::from_gray(145));
  if resp.clicked() { open_artist = Some(name.clone()); }
  }
  });
@@ -930,7 +930,7 @@ impl ReChordApp {
  // Recently played shelf
  if !recent.is_empty() {
  ui.add_space(10.0);
- ui.label(egui::RichText::new("Recently played").size(16.0).strong().color(egui::Color32::WHITE));
+ ui.label(egui::RichText::new("Recently played").size(18.5).strong().color(egui::Color32::WHITE));
  ui.add_space(2.0);
  for t in recent.iter() {
  let (rect, resp) = ui.allocate_exact_size(egui::Vec2::new(ui.available_width(), 44.0), egui::Sense::click());
@@ -945,8 +945,8 @@ impl ReChordApp {
  ui.painter().text(thumb.center(), egui::Align2::CENTER_CENTER, ini, egui::FontId::proportional(13.0), egui::Color32::from_white_alpha(170));
  if cover_req.len() < 12 && !cover_req.iter().any(|(k, _)| k == &key) { cover_req.push((key.clone(), t.clone())); }
  }
- ui.painter().text(egui::Pos2::new(rect.left() + 48.0, rect.center().y - 7.0), egui::Align2::LEFT_CENTER, truncate_dock(&t.title, 40), egui::FontId::proportional(12.5), egui::Color32::WHITE);
- ui.painter().text(egui::Pos2::new(rect.left() + 48.0, rect.center().y + 8.0), egui::Align2::LEFT_CENTER, truncate_dock(&t.artist, 30), egui::FontId::proportional(10.0), egui::Color32::from_gray(150));
+ ui.painter().text(egui::Pos2::new(rect.left() + 48.0, rect.center().y - 8.0), egui::Align2::LEFT_CENTER, truncate_dock(&t.title, 40), egui::FontId::proportional(14.0), egui::Color32::WHITE);
+ ui.painter().text(egui::Pos2::new(rect.left() + 48.0, rect.center().y + 9.0), egui::Align2::LEFT_CENTER, truncate_dock(&t.artist, 30), egui::FontId::proportional(11.5), egui::Color32::from_gray(155));
  if resp.clicked() { play_list = Some((vec![t.clone()], false)); }
  }
  }
@@ -3273,7 +3273,9 @@ impl eframe::App for ReChordApp {
  );
  if resp.clicked() {
  if tab == AppTab::Library {
- // Media Library always opens on the first item under its menu.
+ // Media Library always opens on the category browser.
+ self.library_ui.browse_landing = true;
+ self.library_ui.browse_genres = false;
  self.library_ui.open_section(LibrarySection::Songs);
  }
  self.navigate_to(tab);
@@ -5031,7 +5033,7 @@ fn home_stat_card(ui: &mut egui::Ui, palette: &AdaptivePalette, icon_tex: Option
         let icon_rect = egui::Rect::from_center_size(egui::Pos2::new(rect.right() - 30.0, rect.top() + 28.0), egui::Vec2::splat(36.0));
         p.image(tex_id, icon_rect, egui::Rect::from_min_max(egui::Pos2::ZERO, egui::Pos2::new(1.0, 1.0)), egui::Color32::WHITE);
     }
-    p.text(rect.left_top() + egui::Vec2::new(14.0, 12.0), egui::Align2::LEFT_TOP, label, egui::FontId::proportional(9.5), egui::Color32::from_gray(205));
-    p.text(rect.left_top() + egui::Vec2::new(14.0, 48.0), egui::Align2::LEFT_TOP, truncate_dock(value, 24), egui::FontId::proportional(20.0), egui::Color32::WHITE);
-    p.text(rect.left_top() + egui::Vec2::new(14.0, 88.0), egui::Align2::LEFT_TOP, truncate_dock(sub, 28), egui::FontId::proportional(10.0), egui::Color32::from_gray(175));
+    p.text(rect.left_top() + egui::Vec2::new(14.0, 12.0), egui::Align2::LEFT_TOP, label, egui::FontId::proportional(10.5), egui::Color32::from_gray(205));
+    p.text(rect.left_top() + egui::Vec2::new(14.0, 46.0), egui::Align2::LEFT_TOP, truncate_dock(value, 24), egui::FontId::proportional(22.0), egui::Color32::WHITE);
+    p.text(rect.left_top() + egui::Vec2::new(14.0, 86.0), egui::Align2::LEFT_TOP, truncate_dock(sub, 28), egui::FontId::proportional(11.5), egui::Color32::from_gray(175));
 }
