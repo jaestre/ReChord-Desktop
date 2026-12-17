@@ -48,7 +48,7 @@ use rechord_pc::ui::right_drawer::{show_lyrics_panel, show_queue_panel, RightDra
 use rechord_pc::ui::search_view::{show_search_view, SearchUiState};
 use rechord_pc::ui::settings_view::{show_settings_view, SettingsUiState};
 use rechord_pc::ui::setup_view::{show_setup_page, SetupUiState};
-use rechord_pc::ui::theme::{apply_rechord_theme, install_multiscript_fonts, mix_color, paint_vertical_backdrop, AdaptivePalette};
+use rechord_pc::ui::theme::{apply_rechord_theme, install_multiscript_fonts, mix_color, paint_glass_backdrop, paint_vertical_backdrop, AdaptivePalette};
 use rechord_pc::ui::video_player_view::show_video_player_stage;
 use rechord_pc::ui::vinyl_appearance_view::show_vinyl_appearance_modal;
 use rechord_pc::ui::vinyl_now_playing::{show_vinyl_now_playing, TrackDisplayMeta};
@@ -707,7 +707,7 @@ impl ReChordApp {
  let pal = self.palette;
  egui::TopBottomPanel::bottom("android_tab_bar")
  .exact_height(58.0)
- .frame(egui::Frame::new().fill(egui::Color32::from_rgb(9, 14, 26)).inner_margin(egui::Margin::symmetric(6, 4)))
+ .frame(egui::Frame::new().fill(egui::Color32::from_rgba_unmultiplied(9, 14, 26, 214)).inner_margin(egui::Margin::symmetric(6, 4)))
  .show(ctx, |ui| {
  // Search lives in the top-right bar; the middle tab is the PEQ.
  let tabs = [
@@ -3111,6 +3111,15 @@ impl eframe::App for ReChordApp {
  let mut nav = NavHeader::new(can_back, can_fwd);
 
  // =====================================================================
+ // v1.08b GLASS WALLPAPER: the vibrant backdrop behind every translucent panel.
+ // =====================================================================
+ paint_glass_backdrop(
+ &ctx.layer_painter(egui::LayerId::new(egui::Order::Background, egui::Id::new("rechord_glass_wallpaper"))),
+ ctx.screen_rect(),
+ &self.palette,
+ );
+
+ // =====================================================================
  // ZONE 1: PERSISTENT BOTTOM BAR (ONLY OUTSIDE Now Playing!)
  // =====================================================================
  if !video_fullscreen && self.active_tab != AppTab::NowPlaying && !self.config.android_ui {
@@ -3119,7 +3128,7 @@ impl eframe::App for ReChordApp {
  .exact_height(84.0)
  .frame(
  egui::Frame::new()
- .fill(egui::Color32::from_rgb(9, 14, 26))
+ .fill(egui::Color32::from_rgba_unmultiplied(9, 14, 26, 214))
  .inner_margin(egui::Margin::same(0)),
  )
  .show(ctx, |ui| {
@@ -3414,7 +3423,7 @@ impl eframe::App for ReChordApp {
  .max_width(460.0)
  .frame(
  egui::Frame::new()
- .fill(egui::Color32::from_rgb(9, 14, 26))
+ .fill(egui::Color32::from_rgba_unmultiplied(9, 14, 26, 214))
  .inner_margin(egui::Margin::symmetric(12, 10)),
  )
  .show(ctx, |ui| {
@@ -3473,7 +3482,7 @@ impl eframe::App for ReChordApp {
  egui::CentralPanel::default()
  .frame(
  egui::Frame::new()
- .fill(egui::Color32::from_rgb(10, 16, 28))
+ .fill(egui::Color32::TRANSPARENT)
  .inner_margin(if self.config.android_ui || matches!(self.active_tab, AppTab::NowPlaying | AppTab::Settings) {
  egui::Margin::same(0)
  } else {
