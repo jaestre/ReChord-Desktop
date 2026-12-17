@@ -77,3 +77,73 @@ pub fn source_tag_badge(ui: &mut Ui, tag: crate::library::TrackTag) -> egui::Res
         crate::library::TrackTag::Spotify => ui.add(SpotifyBadge),
     }
 }
+
+/// Source-file quality marker for the slot where the Hi-Res AUDIO logo lives:
+/// the Hi-Res logo for hi-res lossless, otherwise a FLAC/MP3/AAC/WAV sticker.
+pub fn source_quality_badge(
+    ui: &mut Ui,
+    format: &str,
+    bit_depth: Option<u8>,
+    sample_rate: u32,
+    badges: &HiResBadges,
+) -> egui::Response {
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(42.0, 16.0), Sense::hover());
+    paint_source_quality(ui, rect, format, bit_depth, sample_rate, badges)
+}
+
+pub fn paint_source_quality(
+    ui: &mut Ui,
+    rect: Rect,
+    format: &str,
+    bit_depth: Option<u8>,
+    sample_rate: u32,
+    badges: &HiResBadges,
+) -> egui::Response {
+    let f = format.trim().to_ascii_uppercase();
+    let lossless = matches!(
+        f.as_str(),
+        "FLAC" | "ALAC" | "WAV" | "WAVE" | "AIFF" | "APE" | "WAVPACK" | "DSF" | "DFF" | "MQA"
+    ) || f.contains("LOSSLESS");
+    let bd = bit_depth.unwrap_or(0);
+    if lossless && (bd >= 24 || sample_rate > 48_000) {
+        return ui
+            .put(rect, Image::new((badges.audio_tex.id(), rect.size())).corner_radius(CornerRadius::same(3)))
+            .on_hover_text(format!(
+                "Hi-Res AUDIO source ({}-bit · {} kHz)",
+                if bd > 0 { bd.to_string() } else { "?".into() },
+                sample_rate / 1000
+            ));
+    }
+    let label = match f.as_str() {
+        "FLAC" => "FLAC",
+        "WAV" | "WAVE" => "WAV",
+        "MP3" | "MPEG" => "MP3",
+        "AAC" | "M4A" | "MP4" | "MPEG-4 AAC" => "AAC",
+        "" => "AUDIO",
+        other => other,
+    };
+    let (fill, text_col) = match label {
+        "FLAC" => (Color32::from_rgb(30, 84, 58), Color32::from_rgb(160, 245, 196)),
+        "WAV" => (Color32::from_rgb(28, 60, 100), Color32::from_rgb(158, 214, 255)),
+        "MP3" => (Color32::from_rgb(92, 68, 26), Color32::from_rgb(255, 220, 150)),
+        "AAC" => (Color32::from_rgb(76, 44, 92), Color32::from_rgb(230, 190, 255)),
+        _ => (Color32::from_rgb(44, 52, 66), Color32::from_gray(210)),
+    };
+    let painter = ui.painter();
+    painter.rect_filled(rect, CornerRadius::same(4), fill);
+    painter.rect_stroke(
+        rect,
+        CornerRadius::same(4),
+        Stroke::new(1.0, text_col.gamma_multiply(0.35)),
+        egui::StrokeKind::Inside,
+    );
+    painter.text(
+        rect.center(),
+        Align2::CENTER_CENTER,
+        label,
+        FontId::proportional(9.5),
+        text_col,
+    );
+    ui.interact(rect, ui.id().with(("src_quality", label)), Sense::hover())
+        .on_hover_text(format!("Source file: {label}"))
+}

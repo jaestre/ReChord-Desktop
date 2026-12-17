@@ -78,9 +78,9 @@ fn load_window_icon() -> std::sync::Arc<egui::IconData> {
 }
 
 #[cfg(feature = "tts")]
-const BUILD_TITLE: &str = "ReChord PC v1.08b - Bit-Perfect Audiophile Player";
+const BUILD_TITLE: &str = "ReChord PC v1.08b";
 #[cfg(not(feature = "tts"))]
-const BUILD_TITLE: &str = "ReChord PC v1.08 - Bit-Perfect Audiophile Player";
+const BUILD_TITLE: &str = "ReChord PC v1.08b";
 
 fn main() -> eframe::Result<()> {
  let options = eframe::NativeOptions {
@@ -707,14 +707,14 @@ impl ReChordApp {
  let pal = self.palette;
  egui::TopBottomPanel::bottom("android_tab_bar")
  .exact_height(58.0)
- .frame(egui::Frame::new().fill(egui::Color32::from_rgb(16, 18, 24)).inner_margin(egui::Margin::symmetric(6, 4)))
+ .frame(egui::Frame::new().fill(egui::Color32::from_rgb(9, 14, 26)).inner_margin(egui::Margin::symmetric(6, 4)))
  .show(ctx, |ui| {
  // Search lives in the top-right bar; the middle tab is the PEQ.
  let tabs = [
  (AppTab::Home, IconKind::Home, "Home"),
  (AppTab::Library, IconKind::RecordCrate, "Library"),
  (AppTab::ParametricEq, IconKind::SlidersEq, "EQ"),
- (AppTab::Explore, IconKind::Binoculars, "Explore"),
+ (AppTab::Explore, IconKind::Telescope, "Explore"),
  (AppTab::Settings, IconKind::SettingsGear, "Settings"),
  ];
  let w = ui.available_width() / tabs.len() as f32;
@@ -724,8 +724,8 @@ impl ReChordApp {
  let (rect, resp) = ui.allocate_exact_size(egui::Vec2::new(w, 50.0), egui::Sense::click());
  let sel = self.active_tab == tab;
  if sel { ui.painter().rect_filled(rect.shrink2(egui::Vec2::new(w * 0.24, 5.0)), egui::CornerRadius::same(16), pal.accent.gamma_multiply(0.20)); }
- draw_icon(ui.painter(), icon, egui::Pos2::new(rect.center().x, rect.center().y - 6.0), 8.0, if sel { pal.accent } else { egui::Color32::from_gray(175) });
- ui.painter().text(egui::Pos2::new(rect.center().x, rect.center().y + 14.0), egui::Align2::CENTER_CENTER, label, egui::FontId::proportional(9.5), if sel { egui::Color32::WHITE } else { egui::Color32::from_gray(155) });
+ draw_icon(ui.painter(), icon, egui::Pos2::new(rect.center().x, rect.center().y - 6.0), 9.0, if sel { pal.accent } else { egui::Color32::from_gray(175) });
+ ui.painter().text(egui::Pos2::new(rect.center().x, rect.center().y + 14.0), egui::Align2::CENTER_CENTER, label, egui::FontId::proportional(11.0), if sel { egui::Color32::WHITE } else { egui::Color32::from_gray(155) });
  if resp.clicked() { clicked = Some(tab); }
  }
  });
@@ -738,7 +738,7 @@ impl ReChordApp {
  let repeat_mode = self.player.repeat;
  egui::TopBottomPanel::bottom("android_mini_player")
  .exact_height(66.0)
- .frame(egui::Frame::new().fill(egui::Color32::from_rgb(20, 22, 28)).inner_margin(egui::Margin::symmetric(10, 6)))
+ .frame(egui::Frame::new().fill(egui::Color32::from_rgb(14, 20, 34)).inner_margin(egui::Margin::symmetric(10, 6)))
  .show(ctx, |ui| {
  let full = ui.max_rect();
  let bar_bg = ui.interact(full, ui.id().with("android_mini_bar_bg"), egui::Sense::click());
@@ -3119,7 +3119,7 @@ impl eframe::App for ReChordApp {
  .exact_height(84.0)
  .frame(
  egui::Frame::new()
- .fill(egui::Color32::from_rgb(16, 18, 24))
+ .fill(egui::Color32::from_rgb(9, 14, 26))
  .inner_margin(egui::Margin::same(0)),
  )
  .show(ctx, |ui| {
@@ -3140,6 +3140,8 @@ impl eframe::App for ReChordApp {
  self.album_egui_tex.as_ref().map(|t| t.id()),
  &snap_clone,
  &self.palette,
+ cur_track.is_some(),
+ &self.badges,
  );
 
  if bar_act.jump_to_now_playing {
@@ -3202,16 +3204,17 @@ impl eframe::App for ReChordApp {
  .exact_width(192.0)
  .frame(
  egui::Frame::new()
- .fill(egui::Color32::from_rgb(14, 16, 20))
+ .fill(egui::Color32::from_rgba_unmultiplied(10, 16, 30, 236))
  .inner_margin(egui::Margin::symmetric(12, 14)),
  )
  .show(ctx, |ui| {
  // Classic rail: the real ReChord app icon, centred.
  ui.vertical_centered(|ui| {
- let (logo_rect, _) = ui.allocate_exact_size(egui::Vec2::new(ui.available_width(), 58.0), egui::Sense::hover());
+ let (logo_rect, _) = ui.allocate_exact_size(egui::Vec2::new(ui.available_width(), 52.0), egui::Sense::hover());
  let tex = self.rechord_icon_texture(ui.ctx());
- let img_rect = egui::Rect::from_center_size(logo_rect.center(), egui::Vec2::splat(52.0));
+ let img_rect = egui::Rect::from_center_size(logo_rect.center(), egui::Vec2::splat(48.0));
  ui.put(img_rect, egui::Image::new((tex.id(), img_rect.size())).corner_radius(egui::CornerRadius::same(12)));
+ ui.label(egui::RichText::new("ReChord").size(17.0).strong().color(egui::Color32::WHITE));
  });
  ui.add_space(12.0);
 
@@ -3219,7 +3222,7 @@ impl eframe::App for ReChordApp {
  (AppTab::Search, IconKind::SearchGlass, "Search"),
  (AppTab::NowPlaying, IconKind::Play, "Now Playing"),
  (AppTab::Library, IconKind::RecordCrate, "Media Library"),
- (AppTab::Explore, IconKind::Binoculars, "Explore"),
+ (AppTab::Explore, IconKind::Telescope, "Explore"),
  (AppTab::ParametricEq, IconKind::SlidersEq, "Parametric EQ"),
  ];
 
@@ -3254,14 +3257,14 @@ impl eframe::App for ReChordApp {
  ui.painter(),
  icon,
  egui::Pos2::new(rect.left() + 18.0, rect.center().y),
- 9.0,
+ 10.0,
  icon_col,
  );
  ui.painter().text(
  egui::Pos2::new(rect.left() + 38.0, rect.center().y),
  egui::Align2::LEFT_CENTER,
  label,
- egui::FontId::proportional(13.5),
+ egui::FontId::proportional(15.0),
  if selected {
  egui::Color32::WHITE
  } else {
@@ -3316,8 +3319,8 @@ impl eframe::App for ReChordApp {
  if selected || resp.hovered() {
  ui.painter().rect_filled(rect, egui::CornerRadius::same(10), if selected { self.palette.accent.gamma_multiply(0.22) } else { egui::Color32::from_white_alpha(12) });
  }
- draw_icon(ui.painter(), IconKind::SettingsGear, egui::Pos2::new(rect.left() + 18.0, rect.center().y), 9.0, if selected { self.palette.accent } else { egui::Color32::from_gray(180) });
- ui.painter().text(egui::Pos2::new(rect.left() + 38.0, rect.center().y), egui::Align2::LEFT_CENTER, "Settings", egui::FontId::proportional(13.5), if selected { egui::Color32::WHITE } else { egui::Color32::from_gray(195) });
+ draw_icon(ui.painter(), IconKind::SettingsGear, egui::Pos2::new(rect.left() + 18.0, rect.center().y), 10.0, if selected { self.palette.accent } else { egui::Color32::from_gray(180) });
+ ui.painter().text(egui::Pos2::new(rect.left() + 38.0, rect.center().y), egui::Align2::LEFT_CENTER, "Settings", egui::FontId::proportional(15.0), if selected { egui::Color32::WHITE } else { egui::Color32::from_gray(195) });
  if resp.clicked() { self.navigate_to(AppTab::Settings); }
  ui.add_space(6.0);
  ui.separator();
@@ -3362,7 +3365,7 @@ impl eframe::App for ReChordApp {
  .max_width(360.0)
  .frame(
  egui::Frame::new()
- .fill(egui::Color32::from_rgb(15, 17, 22))
+ .fill(egui::Color32::from_rgb(10, 16, 28))
  .inner_margin(egui::Margin::symmetric(12, 10)),
  )
  .show(ctx, |ui| {
@@ -3385,7 +3388,7 @@ impl eframe::App for ReChordApp {
  .max_width(400.0)
  .frame(
  egui::Frame::new()
- .fill(egui::Color32::from_rgb(17, 19, 25))
+ .fill(egui::Color32::from_rgb(12, 18, 30))
  .inner_margin(egui::Margin::symmetric(12, 10)),
  )
  .show(ctx, |ui| {
@@ -3409,7 +3412,7 @@ impl eframe::App for ReChordApp {
  .max_width(460.0)
  .frame(
  egui::Frame::new()
- .fill(egui::Color32::from_rgb(16, 18, 24))
+ .fill(egui::Color32::from_rgb(9, 14, 26))
  .inner_margin(egui::Margin::symmetric(12, 10)),
  )
  .show(ctx, |ui| {
@@ -3468,7 +3471,7 @@ impl eframe::App for ReChordApp {
  egui::CentralPanel::default()
  .frame(
  egui::Frame::new()
- .fill(egui::Color32::from_rgb(15, 17, 21))
+ .fill(egui::Color32::from_rgb(10, 16, 28))
  .inner_margin(if self.config.android_ui || matches!(self.active_tab, AppTab::NowPlaying | AppTab::Settings) {
  egui::Margin::same(0)
  } else {

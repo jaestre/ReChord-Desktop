@@ -46,6 +46,7 @@ pub enum IconKind {
     SearchGlass,
     Home,
     Binoculars,
+    Telescope,
     RecordCrate,
     Microphone,
     Tidal,
@@ -626,21 +627,67 @@ pub fn draw_icon(painter: &Painter, kind: IconKind, c: Pos2, r: f32, color: Colo
             }
         }
         IconKind::RecordCrate => {
-            // Library: a record crate with sleeves and a vinyl peeking out.
-            painter.rect_filled(
-                Rect::from_center_size(Pos2::new(c.x - r * 0.05, c.y - r * 0.30), Vec2::new(r * 0.95, r * 0.55)),
-                CornerRadius::same(2),
-                color.gamma_multiply(0.55),
+            // Library: an open box of old records - sleeves and a vinyl
+            // peeking out, with a music note stamped on the crate front.
+            let body = Rect::from_min_max(
+                Pos2::new(c.x - r * 0.74, c.y - r * 0.04),
+                Pos2::new(c.x + r * 0.74, c.y + r * 0.76),
             );
-            painter.circle_filled(Pos2::new(c.x + r * 0.30, c.y - r * 0.34), r * 0.26, color.gamma_multiply(0.85));
-            let body = Rect::from_center_size(Pos2::new(c.x, c.y + r * 0.18), Vec2::new(r * 1.30, r * 0.85));
+            // Record sleeves standing in the box.
+            for (i, off) in [-0.36_f32, -0.10, 0.16].iter().enumerate() {
+                let sleeve = Rect::from_min_size(
+                    Pos2::new(c.x + r * off, c.y - r * (0.80 - i as f32 * 0.05)),
+                    Vec2::new(r * 0.34, r * 0.86),
+                );
+                painter.rect_stroke(
+                    sleeve,
+                    CornerRadius::same(1),
+                    Stroke::new(stroke.width, color.gamma_multiply(0.45 + 0.16 * i as f32)),
+                    egui::StrokeKind::Middle,
+                );
+            }
+            // Vinyl peeking above the box.
+            painter.circle_filled(
+                Pos2::new(c.x + r * 0.30, c.y - r * 0.30),
+                r * 0.27,
+                color.gamma_multiply(0.85),
+            );
+            painter.circle_filled(Pos2::new(c.x + r * 0.30, c.y - r * 0.30), r * 0.06, Color32::from_rgb(13, 8, 25));
+            // Crate front and top slat.
             painter.rect_stroke(body, CornerRadius::same(2), stroke, egui::StrokeKind::Middle);
-            painter.line_segment([body.left_top(), body.right_bottom()], stroke);
-            painter.line_segment([body.left_bottom(), body.right_top()], stroke);
             painter.line_segment(
-                [Pos2::new(body.left(), body.top() + r * 0.24), Pos2::new(body.right(), body.top() + r * 0.24)],
+                [Pos2::new(body.left(), body.top() + r * 0.20), Pos2::new(body.right(), body.top() + r * 0.20)],
                 stroke,
             );
+            // Music note on the crate.
+            let note = Pos2::new(c.x + r * 0.02, c.y + r * 0.34);
+            painter.line_segment(
+                [Pos2::new(note.x + r * 0.11, note.y - r * 0.20), Pos2::new(note.x + r * 0.11, note.y + r * 0.08)],
+                stroke,
+            );
+            painter.line_segment(
+                [Pos2::new(note.x + r * 0.11, note.y - r * 0.20), Pos2::new(note.x - r * 0.02, note.y - r * 0.10)],
+                stroke,
+            );
+            painter.circle_filled(Pos2::new(note.x, note.y + r * 0.10), r * 0.10, color);
+        }
+        IconKind::Telescope => {
+            // Explore: a telescope on a tripod, pointing up-right.
+            let base = Pos2::new(c.x - r * 0.28, c.y + r * 0.02);
+            let dir = Vec2::new(0.82, -0.57);
+            let end = Pos2::new(base.x + dir.x * r * 1.10, base.y + dir.y * r * 1.10);
+            let w = r * 0.22;
+            // Barrel: a soft thick body with a crisp outline.
+            painter.line_segment([base, end], Stroke::new(w * 2.0, color.gamma_multiply(0.28)));
+            painter.line_segment([base, end], stroke);
+            // Lens rim and eyepiece.
+            painter.circle_stroke(end, w, stroke);
+            painter.circle_filled(Pos2::new(base.x - dir.x * r * 0.10, base.y - dir.y * r * 0.10), w * 0.55, color);
+            // Tripod.
+            let pivot = Pos2::new(base.x + r * 0.10, base.y + r * 0.26);
+            painter.line_segment([pivot, Pos2::new(pivot.x - r * 0.36, pivot.y + r * 0.66)], stroke);
+            painter.line_segment([pivot, Pos2::new(pivot.x + r * 0.36, pivot.y + r * 0.66)], stroke);
+            painter.line_segment([pivot, Pos2::new(pivot.x, pivot.y + r * 0.72)], stroke);
         }
         IconKind::Tidal => {
             // TIDAL mark: three diamonds in a row, one below the middle.
