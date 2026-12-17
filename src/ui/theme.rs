@@ -211,6 +211,33 @@ pub fn apply_rechord_theme(ctx: &egui::Context) {
     ctx.set_style(style);
 }
 
+/// v1.08b: the vibrant wallpaper the translucent glass panels sit on.
+pub fn paint_glass_backdrop(painter: &egui::Painter, rect: egui::Rect, palette: &AdaptivePalette) {
+    paint_vertical_backdrop(painter, rect, palette.bg_top, palette.bg_bottom);
+    let blob = |center: egui::Pos2, radius: f32, color: Color32| {
+        let mut mesh = egui::Mesh::default();
+        mesh.colored_vertex(center, color);
+        let n = 48usize;
+        for i in 0..=n {
+            let a = i as f32 / n as f32 * std::f32::consts::TAU;
+            mesh.colored_vertex(
+                center + egui::vec2(a.cos() * radius, a.sin() * radius * 0.72),
+                Color32::TRANSPARENT,
+            );
+        }
+        for i in 0..n {
+            mesh.add_triangle(0, 1 + i as u32, 2 + i as u32);
+        }
+        painter.add(egui::Shape::mesh(mesh));
+    };
+    let (w, h) = (rect.width(), rect.height());
+    let a = palette.accent;
+    blob(egui::Pos2::new(rect.left() + w * 0.18, rect.top() + h * 0.18), w * 0.52, a.gamma_multiply(0.30));
+    blob(egui::Pos2::new(rect.right() - w * 0.08, rect.top() + h * 0.08), w * 0.46, Color32::from_rgba_unmultiplied(124, 92, 255, 68));
+    blob(egui::Pos2::new(rect.right() - w * 0.04, rect.bottom() - h * 0.06), w * 0.48, Color32::from_rgba_unmultiplied(38, 208, 255, 58));
+    blob(egui::Pos2::new(rect.left() + w * 0.42, rect.bottom() - h * 0.10), w * 0.36, Color32::from_rgba_unmultiplied(30, 120, 190, 60));
+}
+
 /// Paints a smooth vertical dark gradient backdrop matching the Android Now Playing canvas.
 pub fn paint_vertical_backdrop(painter: &egui::Painter, rect: egui::Rect, top: Color32, bottom: Color32) {
     let mut mesh = egui::Mesh::default();
