@@ -863,6 +863,21 @@ impl ReChordApp {
 
  egui::ScrollArea::vertical().id_salt("android_home_scroll").auto_shrink([false, false]).show(ui, |ui| {
  let covers = &self.library_cover_tex;
+ // v1.08b: featured hero banner, matching the glass concept.
+ if let Some(g) = albums.first() {
+ let (hero, hero_resp) = ui.allocate_exact_size(egui::Vec2::new(ui.available_width(), 172.0), egui::Sense::click());
+ paint_vertical_backdrop(ui.painter(), hero, pal.accent.gamma_multiply(0.60), pal.bg_bottom);
+ ui.painter().rect_filled(hero, egui::CornerRadius::same(20), egui::Color32::from_rgba_unmultiplied(10, 16, 30, 40));
+ ui.painter().rect_stroke(hero, egui::CornerRadius::same(20), egui::Stroke::new(1.0, egui::Color32::from_white_alpha(26)), egui::StrokeKind::Inside);
+ ui.painter().text(egui::Pos2::new(hero.left() + 24.0, hero.top() + 28.0), egui::Align2::LEFT_CENTER, "FEATURED ALBUM", egui::FontId::proportional(10.5), egui::Color32::from_white_alpha(200));
+ ui.painter().text(egui::Pos2::new(hero.left() + 24.0, hero.top() + 62.0), egui::Align2::LEFT_CENTER, truncate_dock(&g.name, 34), egui::FontId::proportional(30.0), egui::Color32::WHITE);
+ ui.painter().text(egui::Pos2::new(hero.left() + 24.0, hero.top() + 90.0), egui::Align2::LEFT_CENTER, truncate_dock(&g.artist, 40), egui::FontId::proportional(14.0), egui::Color32::from_white_alpha(210));
+ let play_r = egui::Rect::from_min_size(egui::Pos2::new(hero.left() + 24.0, hero.top() + 112.0), egui::Vec2::new(118.0, 34.0));
+ ui.painter().rect_filled(play_r, egui::CornerRadius::same(17), egui::Color32::WHITE);
+ ui.painter().text(play_r.center(), egui::Align2::CENTER_CENTER, "▶  Play album", egui::FontId::proportional(13.5), egui::Color32::from_rgb(10, 16, 28));
+ if hero_resp.clicked() { open_album = Some(g.cover_key()); }
+ ui.add_space(12.0);
+ }
  // Your Listening Experience - the Android library's live stat cards.
  ui.add_space(4.0);
  ui.label(egui::RichText::new("Your Listening Experience").size(18.5).strong().color(egui::Color32::WHITE));
