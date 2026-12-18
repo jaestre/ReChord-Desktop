@@ -183,7 +183,7 @@ pub fn apply_rechord_theme(ctx: &egui::Context) {
     visuals.panel_fill = Color32::from_rgb(10, 16, 28);
     visuals.window_fill = Color32::from_rgba_unmultiplied(20, 28, 44, 240);
     visuals.window_corner_radius = CornerRadius::same(20);
-    visuals.window_stroke = Stroke::new(1.0, Color32::from_white_alpha(26));
+    visuals.window_stroke = Stroke::new(1.0, Color32::from_white_alpha(16));
     visuals.widgets.noninteractive.bg_fill = Color32::from_rgb(17, 24, 38);
     visuals.widgets.inactive.bg_fill = Color32::from_rgb(26, 35, 52);
     visuals.widgets.inactive.corner_radius = CornerRadius::same(12);
@@ -232,10 +232,11 @@ pub fn paint_glass_backdrop(painter: &egui::Painter, rect: egui::Rect, palette: 
     };
     let (w, h) = (rect.width(), rect.height());
     let a = palette.accent;
-    blob(egui::Pos2::new(rect.left() + w * 0.18, rect.top() + h * 0.18), w * 0.52, a.gamma_multiply(0.30));
-    blob(egui::Pos2::new(rect.right() - w * 0.08, rect.top() + h * 0.08), w * 0.46, Color32::from_rgba_unmultiplied(124, 92, 255, 68));
-    blob(egui::Pos2::new(rect.right() - w * 0.04, rect.bottom() - h * 0.06), w * 0.48, Color32::from_rgba_unmultiplied(38, 208, 255, 58));
-    blob(egui::Pos2::new(rect.left() + w * 0.42, rect.bottom() - h * 0.10), w * 0.36, Color32::from_rgba_unmultiplied(30, 120, 190, 60));
+    // v1.08b redesign: one gradient less + a dimmer shine. Three soft blobs
+    // over the base gradient; the old fourth blue blob was removed.
+    blob(egui::Pos2::new(rect.left() + w * 0.18, rect.top() + h * 0.18), w * 0.52, a.gamma_multiply(0.20));
+    blob(egui::Pos2::new(rect.right() - w * 0.08, rect.top() + h * 0.08), w * 0.46, Color32::from_rgba_unmultiplied(124, 92, 255, 44));
+    blob(egui::Pos2::new(rect.right() - w * 0.04, rect.bottom() - h * 0.06), w * 0.48, Color32::from_rgba_unmultiplied(38, 208, 255, 38));
 }
 
 /// Paints a smooth vertical dark gradient backdrop matching the Android Now Playing canvas.
