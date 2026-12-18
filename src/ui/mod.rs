@@ -15,9 +15,31 @@ impl PlayerLayout { pub fn toggle(self) -> Self { match self { Self::Vinyl => Se
 pub struct NavHeader { pub can_back: bool, pub can_fwd: bool, pub back: bool, pub forward: bool }
 impl NavHeader {
     pub fn new(can_back: bool, can_fwd: bool) -> Self { Self { can_back, can_fwd, back: false, forward: false } }
+    /// v1.08b: circular glass navigation buttons instead of default squares.
     pub fn show(&mut self, ui: &mut egui::Ui) {
-        if ui.add_enabled(self.can_back, egui::Button::new(egui::RichText::new("◀").size(12.0)).corner_radius(egui::CornerRadius::same(10))).on_hover_text("Back").clicked() { self.back = true; }
-        if ui.add_enabled(self.can_fwd, egui::Button::new(egui::RichText::new("▶").size(12.0)).corner_radius(egui::CornerRadius::same(10))).on_hover_text("Forward").clicked() { self.forward = true; }
+        let round = |ui: &mut egui::Ui, id: &str, enabled: bool, glyph: &str, tip: &str| -> bool {
+            let (rect, _) = ui.allocate_exact_size(egui::Vec2::splat(30.0), egui::Sense::hover());
+            let center = rect.center();
+            let resp = ui.interact(rect, ui.id().with(id), egui::Sense::click()).on_hover_text(tip);
+            let p = ui.painter();
+            p.circle_filled(center, 15.0, egui::Color32::from_rgba_unmultiplied(20, 32, 50, 205));
+            p.circle_stroke(center, 15.0, egui::Stroke::new(1.0, egui::Color32::from_white_alpha(20)));
+            p.text(
+                center,
+                egui::Align2::CENTER_CENTER,
+                glyph,
+                egui::FontId::proportional(17.0),
+                if enabled {
+                    if resp.hovered() { egui::Color32::WHITE } else { egui::Color32::from_gray(205) }
+                } else {
+                    egui::Color32::from_white_alpha(70)
+                },
+            );
+            ui.add_space(3.0);
+            enabled && resp.clicked()
+        };
+        if round(ui, "nav_back_circle", self.can_back, "‹", "Back") { self.back = true; }
+        if round(ui, "nav_fwd_circle", self.can_fwd, "›", "Forward") { self.forward = true; }
         ui.add_space(2.0);
     }
 }

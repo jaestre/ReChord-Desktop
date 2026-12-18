@@ -23,7 +23,7 @@ use rechord_pc::integrations::tidal::{
  tidal_base_url, tidal_download_to, tidal_download_to_policy, tidal_search, tidal_search_interactive, TidalSearchItem,
 };
 use rechord_pc::integrations::youtube_music::{
- cache_track_audio_locally, download_video_mp4, fetch_recommendation_items, fetch_video_recommendation_items, prebuffer_video_stream, resolve_video_stream_url, search_youtube_music_artist_photo, search_youtube_music_songs, search_youtube_music_videos,
+ cache_track_audio_locally, download_video_mp4, fetch_image_bytes, fetch_ytm_avatar_url, fetch_recommendation_items, fetch_video_recommendation_items, prebuffer_video_stream, resolve_video_stream_url, search_youtube_music_artist_photo, search_youtube_music_songs, search_youtube_music_videos,
  YtmSearchItem,
 };
 use rechord_pc::library::{artist_key, extract_cover_art_bytes, primary_artist_name, upgrade_artwork_url, MediaKind, MediaLibrary, TrackEntry};
@@ -170,6 +170,8 @@ enum BgTaskResult {
  bitrate_kbps: u32,
  },
  CookieExtractDone(Result<String, String>),
+ /// v1.08b: YouTube Music profile picture bytes (or none when unavailable).
+ YtmAvatar(Option<Vec<u8>>),
  TrackCachedNoPlay {
  item: YtmSearchItem,
  source_label: String,
@@ -284,6 +286,8 @@ struct ReChordApp {
  base_palette: AdaptivePalette,
  album_gl_tex: Option<glow::Texture>,
  album_egui_tex: Option<egui::TextureHandle>,
+ /// v1.08b: signed-in YouTube Music profile picture for the header chip.
+ ytm_avatar_tex: Option<egui::TextureHandle>,
  loaded_art_track_id: Option<String>,
 
  lyrics: SyncedLyrics,
@@ -484,6 +488,7 @@ impl ReChordApp {
  base_palette: AdaptivePalette::cyan_ocean(),
  album_gl_tex: None,
  album_egui_tex: None,
+ ytm_avatar_tex: None,
  loaded_art_track_id: None,
  lyrics: SyncedLyrics::default(),
  lyrics_loading: false,
@@ -662,6 +667,15 @@ impl ReChordApp {
 
  // No linked YouTube Music or Spotify account -> mandatory setup prompt.
  app.setup_gate_active = !app.vault.has_ytm() && !app.vault.has_spotify();
+ // v1.08b: load the signed-in YouTube Music profile picture off the UI thread.
+ if app.vault.has_ytm() {
+ let tx = app.bg_tx.clone();
+ let cookie = app.vault.ytm_cookie_header.clone();
+ thread::spawn(move || {
+ let bytes = fetch_ytm_avatar_url(&cookie).and_then(|url| fetch_image_bytes(&url));
+ let _ = tx.send(BgTaskResult::YtmAvatar(bytes));
+ });
+ }
 
  app.refresh_palette();
  app
@@ -690,6 +704,7 @@ impl ReChordApp {
  LibrarySection::Artists => IconKind::PeopleGroup,
  LibrarySection::Playlists => IconKind::QueueList,
  LibrarySection::Videos => IconKind::LayoutSwitch,
+ _ => IconKind::LibraryGrid,
  };
  let mut clicked: Option<LibrarySection> = None;
  header_row(ui, "Music");
@@ -804,6 +819,12 @@ impl ReChordApp {
  if t == AppTab::Library {
  self.library_ui.browse_landing = true;
  self.library_ui.browse_genres = false;
+ self.library_ui.browse_years = false;
+ self.library_ui.browse_folders = false;
+ self.library_ui.genre_filter = None;
+ self.library_ui.year_filter = None;
+ self.library_ui.folder_filter = None;
+ self.library_ui.smart_filter = None;
  self.library_ui.open_section(LibrarySection::Songs);
  }
  self.navigate_to(t);
@@ -846,7 +867,7 @@ impl ReChordApp {
  // The vinyl record is the identity piece of this panel.
  let size = ui.available_width().min(258.0);
  let (vinyl_rect, _) = ui.allocate_exact_size(egui::Vec2::new(size, size), egui::Sense::hover());
- paint_vinyl(ui.painter(), vinyl_rect.center(), size * 0.48, &title, &pal);
+ paint_vinyl(ui.painter(), vinyl_rect.center(), size * 0.48, &title, &pal, None, false);
  ui.add_space(12.0);
 
  ui.label(egui::RichText::new(truncate_dock(&title, 30)).size(20.0).strong().color(egui::Color32::WHITE));
@@ -940,10 +961,17 @@ impl ReChordApp {
  ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
  let (av, _) = ui.allocate_exact_size(egui::Vec2::splat(34.0), egui::Sense::hover());
  ui.painter().circle_filled(av.center(), 17.0, mix_color(pal.button_fill, pal.accent, 0.55));
- ui.painter().text(av.center(), egui::Align2::CENTER_CENTER, "JD", egui::FontId::proportional(11.0), egui::Color32::WHITE);
- let (sb, sb_resp) = ui.allocate_exact_size(egui::Vec2::splat(34.0), egui::Sense::click());
- ui.painter().circle_filled(sb.center(), 17.0, egui::Color32::from_white_alpha(14));
- draw_icon(ui.painter(), IconKind::SearchGlass, sb.center(), 8.0, egui::Color32::from_gray(200));
+ if let Some(tex) = &self.ytm_avatar_tex {
+ let avatar_rect = egui::Rect::from_center_size(av.center(), egui::Vec2::splat(34.0));
+ ui.painter().image(tex.id(), avatar_rect, egui::Rect::from_min_max(egui::Pos2::ZERO, egui::Pos2::new(1.0, 1.0)), egui::Color32::WHITE);
+ } else {
+ draw_icon(ui.painter(), IconKind::PeopleGroup, av.center(), 7.5, egui::Color32::WHITE);
+ }
+ let (sb, sb_resp) = ui.allocate_exact_size(egui::Vec2::new(132.0, 34.0), egui::Sense::click());
+ ui.painter().rect_filled(sb, egui::CornerRadius::same(17), egui::Color32::from_rgba_unmultiplied(20, 32, 50, 205));
+ ui.painter().rect_stroke(sb, egui::CornerRadius::same(17), egui::Stroke::new(1.0, egui::Color32::from_white_alpha(20)), egui::StrokeKind::Inside);
+ draw_icon(ui.painter(), IconKind::SearchGlass, egui::Pos2::new(sb.left() + 20.0, sb.center().y), 8.0, egui::Color32::from_gray(200));
+ ui.painter().text(egui::Pos2::new(sb.left() + 36.0, sb.center().y), egui::Align2::LEFT_CENTER, "Search", egui::FontId::proportional(13.0), egui::Color32::from_gray(175));
  if sb_resp.clicked() { self.navigate_to(AppTab::Search); }
  });
  });
@@ -987,7 +1015,7 @@ impl ReChordApp {
  let bar_bg = ui.interact(full, ui.id().with("android_mini_bar_bg"), egui::Sense::click());
  // Left: artwork + titles.
  let art = egui::Rect::from_center_size(egui::Pos2::new(full.left() + 32.0, full.center().y), egui::Vec2::splat(42.0));
- paint_vinyl(ui.painter(), art.center(), 20.0, "", &pal);
+ paint_vinyl(ui.painter(), art.center(), 20.0, "", &pal, None, false);
  let title = cur.as_ref().map(|t| t.title.clone()).unwrap_or_else(|| "Nothing playing".into());
  let subtitle = cur.as_ref().map(|t| t.artist.clone()).unwrap_or_else(|| "Pick a song to start".into());
  ui.painter().text(egui::Pos2::new(art.right() + 10.0, full.center().y - 9.0), egui::Align2::LEFT_CENTER, truncate_dock(&title, 24), egui::FontId::proportional(15.0), egui::Color32::WHITE);
@@ -1069,14 +1097,6 @@ impl ReChordApp {
  ui.horizontal(|ui| {
  nav.show(ui);
  ui.label(egui::RichText::new(if self.config.android_ui { "Good evening" } else { "Home" }).size(30.0).strong().color(egui::Color32::WHITE));
- ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
- // v1.08: the retired logo's spot is now the TIDAL-style search bar.
- let (pill, pill_resp) = ui.allocate_exact_size(egui::Vec2::new(220.0, 28.0), egui::Sense::click());
- ui.painter().rect_filled(pill, egui::CornerRadius::same(14), egui::Color32::from_rgb(30, 33, 40));
- draw_icon(ui.painter(), IconKind::SearchGlass, egui::Pos2::new(pill.left() + 16.0, pill.center().y), 7.0, egui::Color32::from_gray(180));
- ui.painter().text(egui::Pos2::new(pill.left() + 30.0, pill.center().y), egui::Align2::LEFT_CENTER, "Search", egui::FontId::proportional(11.5), egui::Color32::from_gray(150));
- if pill_resp.clicked() { self.navigate_to(AppTab::Search); }
- });
  });
  if !self.config.android_ui {
  ui.label(egui::RichText::new(format!("{track_count} tracks · {album_count} albums · {artist_count} artists")).size(13.0).color(egui::Color32::from_gray(160)));
@@ -1102,7 +1122,12 @@ impl ReChordApp {
  }
 
  let mut view_all: Option<LibrarySection> = None;
- egui::ScrollArea::vertical().id_salt("android_home_scroll").auto_shrink([false, false]).show(ui, |ui| {
+ // v1.08b: keep the scroll bar on the outer edge of the UI, not inset.
+ let sb_edge = egui::Rect::from_min_max(
+ egui::Pos2::new(ui.max_rect().right() - 10.0, ui.max_rect().top()),
+ egui::Pos2::new(ui.max_rect().right() + 16.0, ui.max_rect().bottom()),
+ );
+ egui::ScrollArea::vertical().id_salt("android_home_scroll").auto_shrink([false, false]).scroll_bar_rect(sb_edge).show(ui, |ui| {
  let covers = &self.library_cover_tex;
  // v1.08b redesign: featured hero with the record on the right.
  if let Some(g) = albums.first() {
@@ -1112,7 +1137,8 @@ impl ReChordApp {
  ui.painter().rect_stroke(hero, egui::CornerRadius::same(24), egui::Stroke::new(1.0, egui::Color32::from_white_alpha(16)), egui::StrokeKind::Inside);
  if hero.width() > 520.0 {
  let disc_c = egui::Pos2::new(hero.right() - 108.0, hero.center().y + 6.0);
- paint_vinyl(ui.painter(), disc_c, 86.0, &g.name, &pal);
+ let disc_cover = covers.get(&g.cover_key()).map(|t| t.id());
+ paint_vinyl(ui.painter(), disc_c, 86.0, &g.name, &pal, disc_cover, true);
  }
  ui.painter().text(egui::Pos2::new(hero.left() + 26.0, hero.top() + 30.0), egui::Align2::LEFT_CENTER, "FEATURED ALBUM", egui::FontId::proportional(11.0), egui::Color32::from_white_alpha(200));
  ui.painter().text(egui::Pos2::new(hero.left() + 26.0, hero.top() + 68.0), egui::Align2::LEFT_CENTER, truncate_dock(&g.name, 30), egui::FontId::proportional(32.0), egui::Color32::WHITE);
@@ -1171,9 +1197,9 @@ impl ReChordApp {
  ui.add_space(14.0);
  }
 
- // Albums for you.
+ // Featured Album view.
  ui.horizontal(|ui| {
- ui.label(egui::RichText::new("Albums for you").size(21.0).strong().color(egui::Color32::WHITE));
+ ui.label(egui::RichText::new("Featured Album").size(21.0).strong().color(egui::Color32::WHITE));
  ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
  if ui.add(egui::Button::new(egui::RichText::new("View all").size(12.5).color(egui::Color32::from_gray(165))).fill(egui::Color32::TRANSPARENT)).clicked() {
  view_all = Some(LibrarySection::Albums);
@@ -1210,10 +1236,10 @@ impl ReChordApp {
  ui.add_space(4.0);
  egui::ScrollArea::horizontal().id_salt("home_stats_shelf").show(ui, |ui| {
  ui.horizontal(|ui| {
- home_stat_card(ui, &pal, Some(icon_tex), "MINUTES LISTENED", &format!("{listened_min}"), &format!("{total_plays} plays · All time"));
- home_stat_card(ui, &pal, Some(icon_tex), "TOP ARTIST", &top_artist, "by plays");
- home_stat_card(ui, &pal, Some(icon_tex), "TOP SONG", &top_song, "by plays");
- home_stat_card(ui, &pal, Some(icon_tex), "TOP ALBUM", &top_album, "by plays");
+ home_stat_card(ui, &pal, "MINUTES LISTENED", &format!("{listened_min}"), &format!("{total_plays} plays · All time"));
+ home_stat_card(ui, &pal, "TOP ARTIST", &top_artist, "by plays");
+ home_stat_card(ui, &pal, "TOP SONG", &top_song, "by plays");
+ home_stat_card(ui, &pal, "TOP ALBUM", &top_album, "by plays");
  });
  });
  ui.add_space(12.0);
@@ -2627,6 +2653,19 @@ impl ReChordApp {
  "Add-on {} failed: {e}",
  if download_only { "download" } else { "stream" }
  );
+ }
+ }
+ }
+ BgTaskResult::YtmAvatar(bytes) => {
+ if let Some(bytes) = bytes {
+ if let Ok(img) = image::load_from_memory(&bytes) {
+ let rgba = img.to_rgba8();
+ let tex = ctx.load_texture(
+ "ytm_profile_avatar",
+ egui::ColorImage::from_rgba_unmultiplied([rgba.width() as usize, rgba.height() as usize], rgba.as_raw()),
+ egui::TextureOptions::LINEAR,
+ );
+ self.ytm_avatar_tex = Some(tex);
  }
  }
  }
@@ -5204,22 +5243,17 @@ mod loading_gif_tests {
 
 fn truncate_dock(s: &str, max_chars: usize) -> String { if s.chars().count() <= max_chars { s.to_string() } else { let mut out: String = s.chars().take(max_chars.saturating_sub(1)).collect(); out.push('…'); out } }
 
-fn home_stat_card(ui: &mut egui::Ui, palette: &AdaptivePalette, icon_tex: Option<egui::TextureId>, label: &str, value: &str, sub: &str) {
+fn home_stat_card(ui: &mut egui::Ui, palette: &AdaptivePalette, label: &str, value: &str, sub: &str) {
     let (rect, _) = ui.allocate_exact_size(egui::Vec2::new(214.0, 134.0), egui::Sense::hover());
     let p = ui.painter();
-    // Android-style engaging fade: tinted base + layered soft glow, kept inside
-    // the rounded rect so no square corner ever shows.
+    // The color fade that matches the new backdrop - no white logo disc.
     p.rect_filled(rect, egui::CornerRadius::same(16), mix_color(palette.card_fill, palette.accent, 0.12));
-    let glow_c = egui::Pos2::new(rect.right() - 56.0, rect.top() + 46.0);
-    for (rad, a) in [(52.0_f32, 6u8), (40.0, 10), (28.0, 15), (16.0, 22)] {
-        p.circle_filled(glow_c, rad, palette.accent.gamma_multiply(a as f32 / 255.0));
+    let fade_c = egui::Pos2::new(rect.right() - 40.0, rect.top() + 38.0);
+    for (rad, a) in [(46.0_f32, 8u8), (34.0, 14), (23.0, 22), (12.0, 34)] {
+        p.circle_filled(fade_c, rad, mix_color(palette.bg_bottom, palette.accent, a as f32 / 90.0));
     }
+    p.circle_stroke(fade_c, 15.0, egui::Stroke::new(1.0, egui::Color32::from_white_alpha(16)));
     p.rect_stroke(rect, egui::CornerRadius::same(16), egui::Stroke::new(1.0_f32, egui::Color32::from_white_alpha(26)), egui::StrokeKind::Inside);
-    // The real ReChord app icon, top right.
-    if let Some(tex_id) = icon_tex {
-        let icon_rect = egui::Rect::from_center_size(egui::Pos2::new(rect.right() - 30.0, rect.top() + 28.0), egui::Vec2::splat(36.0));
-        p.image(tex_id, icon_rect, egui::Rect::from_min_max(egui::Pos2::ZERO, egui::Pos2::new(1.0, 1.0)), egui::Color32::WHITE);
-    }
     p.text(rect.left_top() + egui::Vec2::new(14.0, 12.0), egui::Align2::LEFT_TOP, label, egui::FontId::proportional(10.5), egui::Color32::from_gray(205));
     p.text(rect.left_top() + egui::Vec2::new(14.0, 46.0), egui::Align2::LEFT_TOP, truncate_dock(value, 24), egui::FontId::proportional(22.0), egui::Color32::WHITE);
     p.text(rect.left_top() + egui::Vec2::new(14.0, 86.0), egui::Align2::LEFT_TOP, truncate_dock(sub, 28), egui::FontId::proportional(11.5), egui::Color32::from_gray(175));
