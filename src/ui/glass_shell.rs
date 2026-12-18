@@ -8,17 +8,18 @@ use crate::ui::theme::{mix_color, AdaptivePalette};
 /// Dim glass tile: the toned-down shine from the approved render.
 pub fn paint_glass_card(ui: &Ui, rect: Rect, hovered: bool, radius: u8) {
     let p = ui.painter();
-    p.rect_filled(
-        rect,
-        CornerRadius::same(radius),
-        Color32::from_rgba_unmultiplied(255, 255, 255, if hovered { 6 } else { 0 }),
-    );
-    p.rect_stroke(
-        rect,
-        CornerRadius::same(radius),
-        Stroke::new(1.0, Color32::from_white_alpha(if hovered { 10 } else { 0 })),
-        egui::StrokeKind::Inside,
-    );
+    let fill = if hovered {
+        Color32::from_rgb(23, 33, 59)
+    } else {
+        Color32::from_rgb(18, 26, 48)
+    };
+    let border = if hovered {
+        Color32::from_rgb(62, 86, 142)
+    } else {
+        Color32::from_rgb(36, 50, 84)
+    };
+    p.rect_filled(rect, CornerRadius::same(radius), fill);
+    p.rect_stroke(rect, CornerRadius::same(radius), Stroke::new(1.0, border), egui::StrokeKind::Inside);
 }
 
 /// A stylised spinning record with a tonearm, used by the Now Playing rail.

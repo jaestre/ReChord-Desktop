@@ -1,3 +1,11 @@
+pub const OBSIDIAN_CANVAS: Color32   = Color32::from_rgb(11, 16, 32);
+pub const OBSIDIAN_RAIL: Color32     = Color32::from_rgb(13, 19, 37);
+pub const OBSIDIAN_CARD: Color32     = Color32::from_rgb(18, 26, 48);
+pub const OBSIDIAN_CARD_ALT: Color32 = Color32::from_rgb(23, 33, 59);
+pub const OBSIDIAN_MEDIABAR: Color32 = Color32::from_rgb(10, 15, 29);
+pub const OBSIDIAN_BORDER: Color32   = Color32::from_rgb(36, 50, 84);
+pub const RECHORD_ORANGE: Color32    = Color32::from_rgb(230, 92, 40);
+
 use egui::{Color32, CornerRadius, Stroke, Style, Visuals};
 
 #[derive(Debug, Clone, Copy)]

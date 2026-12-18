@@ -2,8 +2,8 @@
 
 **Status:** open for collaborative fixes. The current `1.08b` build is intentionally left in its present state — do not delete or "clean up" these UI elements as a shortcut. Treat this file as the failure log and the handoff brief.
 
-**Last updated:** 2026-12-19
-**Current artifact:** `ReChord-PC-v1.08b.exe` (commit `230fdb3`)
+**Last updated:** 2026-12-19 (after merging the ReChord 1.9 redesign)
+**Current artifact:** `ReChord-PC-v1.08b.exe` built from the ReChord 1.9 source (title kept at v1.08b by request)
 **Spec that was repeatedly missed:** the rendered glass concepts, most recently `rechord_compare_render_v2.png` / `rechord_compare_render_v4.png` (copies in `C:\Users\JAESTER\Pictures\`).
 
 ---
@@ -93,3 +93,40 @@ Eleven categories are implemented: Songs, Artists, Albums, Album Artists, Genres
 4. Port the Media Library icons from the Android reference as filled glyphs in rounded squares.
 5. Draw the Hi-Res badge at native aspect ratio in every call site; audit `assets/` dimensions before sizing.
 6. Diff live screenshots against the pinned render in both Classic and Mobile before calling any fix complete.
+
+---
+
+## 5. What the ReChord 1.9 folder teaches (merged 2026-12-19)
+
+The 1.9 tree (`ReChord 1.9/`, documented in its `REDESIGN_V1_9.md`) resolves several of the failures above. Its contents were synced into this project and v1.08b was rebuilt from it.
+
+### 5.1 Glass was replaced by solid layered surfaces
+- **The fix for the "hairline lines" problem:** stop chasing translucent glass. `paint_glass_card` in `src/ui/glass_shell.rs` now paints **opaque** cards with a 1 px border, and the theme defines a fixed surface stack in `src/ui/theme.rs`:
+  - canvas `#0b1020`, rail `#0d1325`, card `#121a30`, card-alt `#17213b`, media bar `#0a0f1d`, border `#243254`, accent orange `#e65c28`.
+- Because there is no backdrop blur in egui, a solid card with a border reads as a clean rounded bubble, while a near-transparent fill reads as a broken outline. **Do not lower card alpha to fake glass.**
+
+### 5.2 One unified palette, not per-screen colors
+- "Unified Deep Obsidian Midnight-Navy Theme" across Classic and Mobile-on-PC: the same canvas/card/border/accent values everywhere, with the orange accent for active states. This replaces the earlier mix of cyan/violet washes.
+
+### 5.3 Four-tier, unstretched source-quality badges
+- `src/ui/badges.rs`: 1:1 square `Hi-Res AUDIO` sticker for >= 24-bit lossless, a `Dolby Atmos` spatial wordmark, a `Lossless` badge for 16-bit lossless, and crisp `MP3`/`AAC` tags for lossy files. Every tier is drawn at its own aspect ratio - the badge never stretches to fill a slot.
+
+### 5.4 Immutable Classic navigation order
+- `Home -> Now Playing -> Library -> Equalizer -> Explore -> Settings`, with the persistent media bar hidden on Now Playing. This settles the right-column question: transport lives on the Now Playing page and in the dock, not in a permanent side column.
+
+### 5.5 Rigid tonearm math (from `docs/BUILD_AND_PORTING_SPEC.md`)
+- Fixed pivot `(cx + 0.96R, cy - 0.82R)`, constant arm length `L_eff = 1.4159R`, with exact angles: `86.23°` park (`1.080R`), `92.55°` outer edge (`0.945R` at `0:00`), `116.31°` inner groove (`0.425R`). Use these numbers instead of eyeballing the tonearm.
+
+### 5.6 Layout and assets
+- Non-overlapping 3-zone layout: `SidePanel::left` nav, `SidePanel::right` lyrics/queue, `CentralPanel` for the page content.
+- The 1.9 assets add a font family for every role: DM Sans, Figtree, Google Sans Flex, Inter, SF Pro Display, JetBrains Mono Nerd, Lucide icon font and Noto Sans Devanagari. Prefer the Lucide icon font over hand-drawn line primitives for the Media Library glyphs.
+- The un-mirrored vinyl artwork is drawn by a GLSL shader that flips texture V (`0.5 - ruv.y * 0.5`).
+
+### 5.7 Verification workflow (from `docs/PROTOTYPING_WORKFLOW.md`)
+- Every build is the complete production binary (`cargo build --release`), gated by `cargo test --all-targets`, then compared 1:1 against the reference assets before being called done - the same discipline this file has been asking for.
+
+### 5.8 Merge notes
+- Synced `ReChord 1.9/` into the project root with robocopy `/E` (no `/MIR`): every 1.9 file overwrote its counterpart, and files that exist only here (`reference_assets/`, `src/Loading.gif`, the exe) were kept. Nothing was deleted.
+- `BUILD_TITLE` was set back to `ReChord PC v1.08b` in `src/main.rs` as requested; `ReChord 1.9/REDESIGN_V1_9.md` documents the source redesign.
+- Cold reset on 2026-12-19: only the ReChord PC profile folders were renamed (`%APPDATA%\ReChordPC` and `%LOCALAPPDATA%\ReChordPC` -> `*.coldreset-20261218-210302`); no other app or add-on data was touched.
+- `cargo test --all-targets` PASS (5 unit + 1 bin + 12 spec); release build PASS; smoke launch PASS.
