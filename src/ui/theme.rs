@@ -180,7 +180,9 @@ pub fn apply_rechord_theme(ctx: &egui::Context) {
     let mut visuals = Visuals::dark();
 
     // Cool translucent glass over a deep navy canvas.
-    visuals.panel_fill = Color32::from_rgb(10, 16, 28);
+    // Transparent base: panels paint their own rounded glass, so no square
+    // matte rectangle is left showing behind the rounded corners.
+    visuals.panel_fill = Color32::TRANSPARENT;
     visuals.window_fill = Color32::from_rgba_unmultiplied(20, 28, 44, 240);
     visuals.window_corner_radius = CornerRadius::same(20);
     visuals.window_stroke = Stroke::new(1.0, Color32::from_white_alpha(16));

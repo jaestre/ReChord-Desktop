@@ -163,10 +163,11 @@ pub fn show_persistent_bottom_bar(
             .on_hover_text(*tip);
 
         if idx == 3 {
-            painter.circle_filled(pos, 18.0, Color32::WHITE);
-            draw_icon(&painter, *icon, pos, 10.5, Color32::from_rgb(16, 18, 22));
+            painter.circle_filled(pos, 18.0, palette.accent);
+            painter.circle_stroke(pos, 18.0, Stroke::new(1.0, Color32::from_white_alpha(70)));
+            draw_icon(&painter, *icon, pos, 10.5, Color32::WHITE);
         } else {
-            if resp.hovered() { painter.rect_filled(r, CornerRadius::same(8), Color32::from_white_alpha(14)); }
+            if resp.hovered() { painter.rect_filled(r, CornerRadius::same(8), palette.accent.gamma_multiply(0.25)); }
             let col = if resp.hovered() {
                 Color32::WHITE
             } else if *active {
@@ -201,7 +202,7 @@ pub fn show_persistent_bottom_bar(
         ui.id().with("bar_scrub"),
         Sense::click_and_drag(),
     );
-    painter.rect_filled(scrub_rect, CornerRadius::same(3), Color32::from_white_alpha(28));
+    painter.rect_filled(scrub_rect, CornerRadius::same(3), palette.accent.gamma_multiply(0.22));
     let fill_w = scrub_rect.width() * progress_01.clamp(0.0, 1.0);
     painter.rect_filled(
         Rect::from_min_size(scrub_rect.min, Vec2::new(fill_w, scrub_rect.height())),
@@ -249,7 +250,7 @@ pub fn show_persistent_bottom_bar(
         ui.id().with("bar_vol"),
         Sense::click_and_drag(),
     );
-    painter.rect_filled(vol_bar, CornerRadius::same(3), Color32::from_white_alpha(26));
+    painter.rect_filled(vol_bar, CornerRadius::same(3), palette.accent.gamma_multiply(0.24));
     painter.rect_filled(
         Rect::from_min_size(
             vol_bar.min,
@@ -280,7 +281,7 @@ pub fn show_persistent_bottom_bar(
         let resp = ui
             .interact(r, ui.id().with(("bar_rbtn", idx)), Sense::click())
             .on_hover_text(*tip);
-        if resp.hovered() { painter.rect_filled(r, CornerRadius::same(8), Color32::from_white_alpha(14)); }
+        if resp.hovered() { painter.rect_filled(r, CornerRadius::same(8), palette.accent.gamma_multiply(0.25)); }
         let col = if resp.hovered() {
             Color32::WHITE
         } else if *active {
@@ -319,9 +320,9 @@ pub fn show_persistent_bottom_bar(
             dac_pill,
             CornerRadius::same(10),
             if dac_resp.hovered() {
-                Color32::from_rgb(38, 43, 54)
+                Color32::from_rgba_unmultiplied(34, 50, 76, 170)
             } else {
-                Color32::from_rgb(26, 30, 38)
+                Color32::from_rgba_unmultiplied(20, 34, 54, 150)
             },
         );
         painter.text(

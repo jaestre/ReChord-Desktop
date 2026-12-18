@@ -22,8 +22,8 @@ impl NavHeader {
             let center = rect.center();
             let resp = ui.interact(rect, ui.id().with(id), egui::Sense::click()).on_hover_text(tip);
             let p = ui.painter();
-            p.circle_filled(center, 15.0, egui::Color32::from_rgba_unmultiplied(20, 32, 50, 205));
-            p.circle_stroke(center, 15.0, egui::Stroke::new(1.0, egui::Color32::from_white_alpha(20)));
+            p.circle_filled(center, 15.0, egui::Color32::from_rgba_unmultiplied(20, 32, 50, 45));
+            p.circle_stroke(center, 15.0, egui::Stroke::new(1.0, egui::Color32::from_white_alpha(10)));
             p.text(
                 center,
                 egui::Align2::CENTER_CENTER,
