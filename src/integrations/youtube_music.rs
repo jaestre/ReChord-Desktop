@@ -56,6 +56,32 @@ fn memory_search_cache() -> &'static RwLock<HashMap<String, SearchCacheEntry>> {
 
 fn now_secs() -> u64 { SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0) }
 
+/// Keeps only the cookies YouTube Music needs for authenticated innertube
+/// calls. Browser exports can carry hundreds of kilobytes of unrelated
+/// cookies, and servers abort the connection when the header is that large.
+fn essential_ytm_cookies(cookie_header: &str) -> String {
+    // Drop session-token and analytics noise, which is most of the bulk in a
+    // browser export; keep everything else that might matter for auth.
+    let mut seen: HashSet<String> = HashSet::new();
+    let mut out: Vec<String> = Vec::new();
+    for part in cookie_header.split(';') {
+        let part = part.trim();
+        let Some((k, v)) = part.split_once('=') else { continue };
+        let k = k.trim();
+        let noisy = k.starts_with("ST-")
+            || k.starts_with("_ga")
+            || k.starts_with("__utm")
+            || k.starts_with("_gid")
+            || k.starts_with("_gat")
+            || k.starts_with("_gcl")
+            || k == "SMSV"
+            || v.len() > 4000;
+        if noisy || !seen.insert(k.to_string()) { continue; }
+        out.push(part.to_string());
+    }
+    out.join("; ")
+}
+
 fn read_cached_search(key: &str, max_age_secs: u64) -> Option<Vec<YtmSearchItem>> {
     let now = now_secs();
     if let Ok(guard) = memory_search_cache().read() {
@@ -136,11 +162,20 @@ pub fn fetch_ytm_avatar_url(cookie_header: &str) -> Option<String> {
         "context": ytm_context(),
         "accountMenuRequest": { "isAccountMenuOpened": true }
     });
-    let json = post_innertube(
+    let json = match post_innertube(
         "https://music.youtube.com/youtubei/v1/account/account_menu?prettyPrint=false",
         body,
         cookie_header,
-    ).ok()?;
+    ) {
+        Ok(j) => j,
+        Err(e) => {
+            let _ = std::fs::write(
+                "C:\\Users\\JAESTER\\AppData\\Local\\Temp\\opencode\\avatar_api_debug.txt",
+                format!("account_menu error: {e}\n"),
+            );
+            return None;
+        }
+    };
     fn find_thumb(v: &Value) -> Option<String> {
         match v {
             Value::Object(map) => {
@@ -161,9 +196,9 @@ pub fn fetch_ytm_avatar_url(cookie_header: &str) -> Option<String> {
             _ => None,
         }
     }
-    find_thumb(&json)
+    let thumb = find_thumb(&json);
+    thumb
 }
-
 /// Downloads raw image bytes for an avatar URL using the app's HTTP agent.
 pub fn fetch_image_bytes(url: &str) -> Option<Vec<u8>> {
     use std::io::Read;
@@ -178,8 +213,9 @@ fn post_innertube(endpoint: &str, body: Value, cookie_header: &str) -> Result<Va
     let origin = "https://music.youtube.com";
     let mut req = ytm_agent().post(endpoint).set("Content-Type", "application/json").set("Origin", origin).set("X-Origin", origin).set("Referer", "https://music.youtube.com/").set("X-Goog-AuthUser", "0").set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36");
     if !cookie_header.trim().is_empty() {
-        req = req.set("Cookie", cookie_header.trim());
-        if let Some(auth) = build_sapisidhash_header(cookie_header, origin) { req = req.set("Authorization", &auth); }
+        let cookie_header = essential_ytm_cookies(cookie_header);
+        req = req.set("Cookie", cookie_header.as_str());
+        if let Some(auth) = build_sapisidhash_header(&cookie_header, origin) { req = req.set("Authorization", &auth); }
     }
     req.send_json(body).map_err(|e| format!("YTM request failed: {e}"))?.into_json().map_err(|e| format!("YTM JSON parse failed: {e}"))
 }

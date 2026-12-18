@@ -247,7 +247,9 @@ pub fn paint_circular_texture(p: &Painter, center: Pos2, radius: f32, tex: Textu
     p.add(egui::Shape::mesh(mesh));
 }
 
-/// A vinyl sleeve: square cover on the left with the record peeking out right.
+/// A vinyl sleeve: a square cover with exactly half of the record sticking
+/// out to the right. The square is sized from the rect's height so it fully
+/// covers the circle, and the disc's centre sits on the cover's right edge.
 pub fn paint_sleeve(
     p: &Painter,
     rect: Rect,
@@ -257,11 +259,11 @@ pub fn paint_sleeve(
     b: Color32,
     palette: &AdaptivePalette,
 ) {
-    let sleeve_w = rect.width() * 0.62;
-    let sleeve = Rect::from_min_size(rect.min, Vec2::new(sleeve_w, rect.height()));
-    // Record behind the sleeve: the photographic vinyl asset.
-    let disc_r = rect.height() * 0.46;
-    let disc_c = Pos2::new(sleeve.right() + disc_r * 0.55, rect.center().y);
+    let side = rect.height().min(rect.width());
+    let sleeve = Rect::from_min_size(rect.min, Vec2::splat(side));
+    // Record behind the sleeve: half of it sticks out on the right.
+    let disc_r = side * 0.5;
+    let disc_c = Pos2::new(sleeve.right(), sleeve.center().y);
     paint_photo_record(p, disc_c, disc_r, None);
     // Sleeve.
     if let Some(tex) = cover {
