@@ -867,12 +867,23 @@ impl ReChordApp {
 
  /// v1.05.03 A/B: Android-style Home - shelves built from the Media Library.
  /// v1.9 shared page header: title, centred search pill and profile avatar.
- fn page_header(&mut self, ui: &mut egui::Ui, title: &str) {
+ fn page_header(&mut self, ui: &mut egui::Ui, title: &str, with_search: bool) {
  let avatar_tex = self.ytm_avatar_tex.as_ref().map(|t| t.id());
+ let brand_tex = if avatar_tex.is_none() { Some(self.rechord_icon_texture(ui.ctx()).id()) } else { None };
  let mut go_search = false;
  ui.horizontal(|ui| {
  let (title_text, title_size) = if self.config.android_ui { (format!("ReChord · {title}"), 18.0_f32) } else { (title.to_string(), 28.0_f32) };
  ui.label(egui::RichText::new(title_text).size(title_size).strong().color(egui::Color32::WHITE));
+ if !with_search {
+ ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+ let (av, _) = ui.allocate_exact_size(egui::Vec2::splat(34.0), egui::Sense::hover());
+ let p = ui.painter();
+ if let Some(tex) = avatar_tex { paint_circular_texture(p, av.center(), 17.0, tex, egui::Color32::WHITE); }
+ else if let Some(tex) = brand_tex { p.image(tex, av, egui::Rect::from_min_max(egui::Pos2::ZERO, egui::Pos2::new(1.0, 1.0)), egui::Color32::WHITE); }
+ p.circle_stroke(av.center(), 17.0, egui::Stroke::new(1.0, OBSIDIAN_BORDER));
+ });
+ return;
+ }
  let pill_w = 520.0_f32.min((ui.available_width() - 110.0).max(160.0));
  let gap = ((ui.available_width() - pill_w) * 0.5 - 40.0).max(8.0);
  ui.add_space(gap);
@@ -888,9 +899,8 @@ impl ReChordApp {
  let p = ui.painter();
  if let Some(tex) = avatar_tex {
  paint_circular_texture(p, av.center(), 17.0, tex, egui::Color32::WHITE);
- } else {
- p.circle_filled(av.center(), 17.0, egui::Color32::from_rgb(60, 76, 104));
- draw_icon(p, IconKind::Person, av.center(), 6.5, egui::Color32::WHITE);
+ } else if let Some(tex) = brand_tex {
+ p.image(tex, av, egui::Rect::from_min_max(egui::Pos2::ZERO, egui::Pos2::new(1.0, 1.0)), egui::Color32::WHITE);
  }
  p.circle_stroke(av.center(), 17.0, egui::Stroke::new(1.0, OBSIDIAN_BORDER));
  });
@@ -933,7 +943,8 @@ impl ReChordApp {
 
  let (mut cover_req, mut open_album, mut play_list, mut queue_tracks): (Vec<(String, TrackEntry)>, Option<String>, Option<(Vec<TrackEntry>, bool)>, Option<Vec<TrackEntry>>) = (Vec::new(), None, None, None);
 
- self.page_header(ui, "Home");
+ let brand_id = self.rechord_icon_texture(ui.ctx()).id();
+ self.page_header(ui, "Home", true);
 
  let sb_edge = egui::Rect::from_min_max(
  egui::Pos2::new(ui.max_rect().right() - 10.0, ui.max_rect().top()),
@@ -944,15 +955,16 @@ impl ReChordApp {
  ui.label(egui::RichText::new("YOUR LISTENING EXPERIENCE").size(11.5).strong().color(egui::Color32::from_gray(150)));
  ui.add_space(6.0);
  let gap = 12.0;
- let card_w = ((ui.available_width() - gap * 3.0) / 4.0).max(150.0);
+ let brand_tex = Some(brand_id);
+ let card_w = ((ui.available_width() - gap * 3.0) / 4.0).max(120.0);
  ui.horizontal(|ui| {
- listening_stat_card(ui, card_w, egui::Color32::from_rgba_unmultiplied(96, 140, 82, 130), "YOUR LISTENING EXPERIENCE", &format!("{listened_min}"), "MINUTES LISTENED", &format!("{total_plays} plays · All time"), &user_name, &member_since);
+ listening_stat_card(ui, card_w, egui::Color32::from_rgba_unmultiplied(96, 140, 82, 130), brand_tex, "YOUR LISTENING EXPERIENCE", &format!("{listened_min}"), "MINUTES LISTENED", &format!("{total_plays} plays · All time"), &user_name, &member_since);
  ui.add_space(gap);
- listening_stat_card(ui, card_w, egui::Color32::from_rgba_unmultiplied(120, 130, 64, 120), "YOUR LISTENING EXPERIENCE", &top_song, "TOP SONG", "by plays", &user_name, &member_since);
+ listening_stat_card(ui, card_w, egui::Color32::from_rgba_unmultiplied(120, 130, 64, 120), brand_tex, "YOUR LISTENING EXPERIENCE", &top_song, "TOP SONG", "by plays", &user_name, &member_since);
  ui.add_space(gap);
- listening_stat_card(ui, card_w, egui::Color32::from_rgba_unmultiplied(104, 88, 170, 130), "YOUR LISTENING EXPERIENCE", &top_artist, "TOP ARTIST", "by plays", &user_name, &member_since);
+ listening_stat_card(ui, card_w, egui::Color32::from_rgba_unmultiplied(104, 88, 170, 130), brand_tex, "YOUR LISTENING EXPERIENCE", &top_artist, "TOP ARTIST", "by plays", &user_name, &member_since);
  ui.add_space(gap);
- listening_stat_card(ui, card_w, egui::Color32::from_rgba_unmultiplied(140, 100, 60, 120), "YOUR LISTENING EXPERIENCE", &top_album, "TOP ALBUM", "by plays", &user_name, &member_since);
+ listening_stat_card(ui, card_w, egui::Color32::from_rgba_unmultiplied(140, 100, 60, 120), brand_tex, "YOUR LISTENING EXPERIENCE", &top_album, "TOP ALBUM", "by plays", &user_name, &member_since);
  });
  ui.add_space(16.0);
 
@@ -1066,7 +1078,7 @@ impl ReChordApp {
  let volume = self.player.volume_01;
  let orange = RECHORD_ORANGE;
 
- self.page_header(ui, "Now Playing");
+ self.page_header(ui, "Now Playing", false);
  ui.add_space(6.0);
 
  let disc_side = ((ui.available_height() - 250.0).min(ui.available_width() - 140.0)).clamp(180.0, 440.0);
@@ -1116,6 +1128,7 @@ impl ReChordApp {
  } else { snap.container_format.to_uppercase() };
  ui.label(egui::RichText::new(fmt).size(11.5).color(egui::Color32::from_gray(170)));
  ui.add_space(6.0);
+ if cur.is_some() {
  let backend = match snap.backend {
  rechord_pc::audio::telemetry::OutputBackend::WasapiExclusivePolled
  | rechord_pc::audio::telemetry::OutputBackend::WasapiExclusiveEvents => "WASAPI Exclusive",
@@ -1128,28 +1141,9 @@ impl ReChordApp {
  ui.painter().rect_stroke(chip, egui::CornerRadius::same(11), egui::Stroke::new(1.0, egui::Color32::from_rgb(64, 96, 140)), egui::StrokeKind::Inside);
  ui.painter().text(chip.center(), egui::Align2::CENTER_CENTER, backend, egui::FontId::proportional(10.0), egui::Color32::from_rgb(190, 220, 245));
  ui.allocate_exact_size(egui::Vec2::new(112.0, 22.0), egui::Sense::hover());
+ }
  });
  ui.add_space(10.0);
-
- // Progress with times.
- ui.horizontal(|ui| {
- let bar_w = 430.0_f32.min(ui.available_width() - 120.0);
- ui.add_space(((ui.available_width() - bar_w) * 0.5).max(0.0));
- ui.label(egui::RichText::new(elapsed_str).size(10.5).color(egui::Color32::from_gray(150)));
- ui.add_space(6.0);
- let (bar, resp) = ui.allocate_exact_size(egui::Vec2::new(bar_w - 90.0, 14.0), egui::Sense::click_and_drag());
- let line = egui::Rect::from_center_size(bar.center(), egui::Vec2::new(bar.width(), 4.0));
- ui.painter().rect_filled(line, egui::CornerRadius::same(2), egui::Color32::from_rgb(40, 56, 88));
- let fill_w = line.width() * progress_01.clamp(0.0, 1.0);
- ui.painter().rect_filled(egui::Rect::from_min_size(line.min, egui::Vec2::new(fill_w, line.height())), egui::CornerRadius::same(2), orange);
- ui.painter().circle_filled(egui::Pos2::new(line.left() + fill_w, line.center().y), 5.0, egui::Color32::WHITE);
- if (resp.clicked() || resp.dragged()) && resp.interact_pointer_pos().is_some() {
- act.seek_changed = Some(((resp.interact_pointer_pos().unwrap().x - line.left()) / line.width()).clamp(0.0, 1.0));
- }
- ui.add_space(6.0);
- ui.label(egui::RichText::new(duration_str).size(10.5).color(egui::Color32::from_gray(150)));
- });
- ui.add_space(6.0);
 
  // Transport.
  ui.horizontal(|ui| {
@@ -5113,13 +5107,16 @@ fn month_year_from_epoch(secs: u64) -> String {
  format!("{:02}/{:02}", m, year.rem_euclid(100))
 }
 
-fn listening_stat_card(ui: &mut egui::Ui, width: f32, wash: egui::Color32, title: &str, value: &str, label: &str, sub: &str, name: &str, since: &str) {
+fn listening_stat_card(ui: &mut egui::Ui, width: f32, wash: egui::Color32, brand_tex: Option<egui::TextureId>, title: &str, value: &str, label: &str, sub: &str, name: &str, since: &str) {
  let (rect, _) = ui.allocate_exact_size(egui::Vec2::new(width, 122.0), egui::Sense::hover());
  let p = ui.painter();
  p.rect_filled(rect, egui::CornerRadius::same(10), OBSIDIAN_CARD);
  paint_radial_wash(p, rect, wash, rect.left_top() + egui::vec2(rect.width() * 0.30, rect.height() * 0.32), rect.width() * 0.95);
  p.rect_stroke(rect, egui::CornerRadius::same(10), egui::Stroke::new(1.0, OBSIDIAN_BORDER), egui::StrokeKind::Inside);
- paint_wave_mark(p, egui::Pos2::new(rect.right() - 20.0, rect.top() + 20.0), 10.0, egui::Color32::from_white_alpha(190));
+ let brand = egui::Rect::from_center_size(egui::Pos2::new(rect.right() - 22.0, rect.top() + 20.0), egui::Vec2::splat(20.0));
+ if let Some(tex) = brand_tex {
+ p.image(tex, brand, egui::Rect::from_min_max(egui::Pos2::ZERO, egui::Pos2::new(1.0, 1.0)), egui::Color32::from_white_alpha(220));
+ }
  p.text(rect.left_top() + egui::vec2(12.0, 10.0), egui::Align2::LEFT_TOP, title, egui::FontId::proportional(9.5), egui::Color32::from_gray(160));
  p.text(rect.left_top() + egui::vec2(12.0, 30.0), egui::Align2::LEFT_TOP, truncate_dock(value, 16), egui::FontId::proportional(21.0), egui::Color32::WHITE);
  p.text(rect.left_top() + egui::vec2(12.0, 58.0), egui::Align2::LEFT_TOP, label, egui::FontId::proportional(9.0), egui::Color32::from_gray(150));
