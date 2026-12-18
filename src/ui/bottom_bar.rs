@@ -50,246 +50,133 @@ pub fn show_persistent_bottom_bar(
     let mut actions = BottomBarActions::default();
     let full = ui.max_rect();
     let painter = ui.painter().clone();
+    let orange = crate::ui::theme::RECHORD_ORANGE;
+    let border = crate::ui::theme::OBSIDIAN_BORDER;
 
-    // Top subtle divider border
+    // Flat bar: a hairline top border, no floating tile.
     painter.line_segment(
         [full.left_top(), full.right_top()],
-        Stroke::new(1.0, Color32::from_white_alpha(22)),
+        Stroke::new(1.0, border),
     );
 
-    let total_w = full.width();
-    let left_w = (total_w * 0.28).clamp(220.0, 340.0);
-    let right_w = (total_w * 0.31).clamp(280.0, 410.0);
-    let center_left = full.left() + left_w;
-    let center_right = full.right() - right_w;
-    let center_x = (center_left + center_right) * 0.5;
-
-    // -------------------------------------------------------------------------
-    // LEFT: Mini Album Art + Title/Artist (click -> Now Playing) + Heart
-    // -------------------------------------------------------------------------
-    let art_rect = Rect::from_center_size(
-        Pos2::new(full.left() + 36.0, full.center().y),
-        Vec2::splat(52.0),
-    );
+    // ---------------------------------------------------------------------
+    // LEFT: cover + title / artist / format
+    // ---------------------------------------------------------------------
+    let art = Rect::from_center_size(Pos2::new(full.left() + 38.0, full.center().y - 4.0), Vec2::splat(52.0));
     if let Some(tex) = cover_tex {
-        ui.put(
-            art_rect,
-            Image::new((tex, Vec2::splat(52.0))).corner_radius(CornerRadius::same(8)),
-        );
+        ui.put(art, Image::new((tex, Vec2::splat(52.0))).corner_radius(CornerRadius::same(6)));
     } else {
-        painter.rect_filled(art_rect, CornerRadius::same(8), Color32::from_rgb(36, 40, 50));
-        draw_icon(&painter, IconKind::Play, art_rect.center(), 10.0, palette.accent);
+        painter.rect_filled(art, CornerRadius::same(6), Color32::from_rgb(30, 40, 62));
+        draw_icon(&painter, IconKind::MusicNote, art.center(), 10.0, palette.accent);
     }
     let meta_click = Rect::from_min_max(
         Pos2::new(full.left() + 8.0, full.top() + 8.0),
-        Pos2::new(full.left() + left_w - 42.0, full.bottom() - 8.0),
+        Pos2::new(full.left() + 330.0, full.bottom() - 8.0),
     );
-    if ui
-        .interact(meta_click, ui.id().with("bar_jump_np"), Sense::click())
-        .on_hover_text("Return to Now Playing")
-        .clicked()
-    {
+    if ui.interact(meta_click, ui.id().with("bar_jump_np"), Sense::click()).on_hover_text("Return to Now Playing").clicked() {
         actions.jump_to_now_playing = true;
     }
+    let text_x = art.right() + 14.0;
+    let format_line = {
+        let codec = if snap.container_format.trim().is_empty() { "AUDIO".to_string() } else { snap.container_format.to_uppercase() };
+        match (snap.source_bit_depth, snap.source_sample_rate) {
+            (Some(bd), sr) if sr > 0 => format!("{codec} · {bd}-bit · {:.1} kHz", sr as f32 / 1000.0),
+            (None, sr) if sr > 0 => format!("{codec} · {:.1} kHz", sr as f32 / 1000.0),
+            _ => codec,
+        }
+    };
+    painter.text(Pos2::new(text_x, full.center().y - 20.0), Align2::LEFT_CENTER, truncate_chars(title, 30), FontId::proportional(14.5), Color32::WHITE);
+    painter.text(Pos2::new(text_x, full.center().y - 2.0), Align2::LEFT_CENTER, truncate_chars(artist, 34), FontId::proportional(11.5), Color32::from_gray(165));
+    painter.text(Pos2::new(text_x, full.center().y + 15.0), Align2::LEFT_CENTER, format_line, FontId::proportional(10.0), Color32::from_gray(135));
 
-    let text_x = art_rect.right() + 12.0;
-    let title_clip = truncate_chars(title, 26);
-    let artist_clip = truncate_chars(artist, 28);
-    painter.text(
-        Pos2::new(text_x, full.center().y - 10.0),
-        Align2::LEFT_CENTER,
-        title_clip,
-        FontId::proportional(13.5),
-        Color32::WHITE,
-    );
-    painter.text(
-        Pos2::new(text_x, full.center().y + 10.0),
-        Align2::LEFT_CENTER,
-        artist_clip,
-        FontId::proportional(11.5),
-        Color32::from_gray(165),
-    );
-
-    let heart_rect = Rect::from_center_size(
-        Pos2::new(full.left() + left_w - 22.0, full.center().y),
-        Vec2::splat(30.0),
-    );
-    let heart_resp = ui
-        .interact(heart_rect, ui.id().with("bar_heart"), Sense::click())
-        .on_hover_text("Favorite");
-    draw_icon(&painter,
-        if is_liked {
-            IconKind::HeartFilled
-        } else {
-            IconKind::HeartOutline
-        },
-        heart_rect.center(),
-        10.0,
-        if is_liked {
-            Color32::from_rgb(245, 92, 118)
-        } else {
-            Color32::from_gray(175)
-        },
-    );
-    if heart_resp.clicked() {
-        actions.toggle_like = true;
-    }
-
-    // -------------------------------------------------------------------------
-    // CENTER: Transport (Shuffle | Prev | Play/Pause | Next | 3-State Repeat) + Scrubber
-    // -------------------------------------------------------------------------
+    // ---------------------------------------------------------------------
+    // CENTER: transport + progress
+    // ---------------------------------------------------------------------
+    let center_x = full.center().x;
     let ctrl_y = full.top() + 26.0;
     let repeat_icon = IconKind::from_repeat_mode(repeat_mode);
     let controls = [
-        (-152.0_f32, IconKind::Shuffle, if shuffle { "Shuffle: ON" } else { "Shuffle: OFF" }, shuffle),
-        (-102.0, IconKind::Headphones, "Audio Output", false),
-        (-52.0, IconKind::PrevTrack, "Previous Track", false),
-        (
-            0.0,
-            if is_playing { IconKind::Pause } else { IconKind::Play },
-            "Play / Pause (releases USB DAC when paused)",
-            true,
-        ),
-        (52.0, IconKind::NextTrack, "Next Track", false),
-        (102.0, repeat_icon, repeat_mode.label(), repeat_mode != RepeatMode::Off),
+        (-104.0_f32, IconKind::Shuffle, if shuffle { "Shuffle: ON" } else { "Shuffle: OFF" }, shuffle),
+        (-56.0, IconKind::PrevTrack, "Previous Track", false),
+        (0.0, if is_playing { IconKind::Pause } else { IconKind::Play }, "Play / Pause", true),
+        (56.0, IconKind::NextTrack, "Next Track", false),
+        (104.0, repeat_icon, repeat_mode.label(), repeat_mode != RepeatMode::Off),
     ];
-
     for (idx, (dx, icon, tip, active)) in controls.iter().enumerate() {
         let pos = Pos2::new(center_x + dx, ctrl_y);
-        let diam = if idx == 3 { 38.0 } else { 30.0 };
-        let r = Rect::from_center_size(pos, Vec2::splat(diam));
-        let resp = ui
-            .interact(r, ui.id().with(("bar_ctrl", idx)), Sense::click())
-            .on_hover_text(*tip);
-
-        if idx == 3 {
-            painter.circle_filled(pos, 18.0, palette.accent);
-            painter.circle_stroke(pos, 18.0, Stroke::new(1.0, Color32::from_white_alpha(70)));
-            draw_icon(&painter, *icon, pos, 10.5, Color32::WHITE);
+        let r = Rect::from_center_size(pos, Vec2::splat(if idx == 2 { 44.0 } else { 30.0 }));
+        let resp = ui.interact(r, ui.id().with(("bar_ctrl", idx)), Sense::click()).on_hover_text(*tip);
+        if idx == 2 {
+            painter.circle_filled(pos, 22.0, Color32::WHITE);
+            draw_icon(&painter, *icon, pos, if is_playing { 10.0 } else { 11.5 }, Color32::from_rgb(14, 18, 30));
         } else {
-            if resp.hovered() { painter.rect_filled(r, CornerRadius::same(8), palette.accent.gamma_multiply(0.25)); }
-            let col = if resp.hovered() {
-                Color32::WHITE
-            } else if *active {
-                palette.accent
-            } else {
-                Color32::from_gray(175)
-            };
-            draw_icon(&painter, *icon, pos, 10.5, col);
-            if *active && (idx == 0 || idx == 5) {
-                painter.circle_filled(Pos2::new(pos.x, pos.y + 13.0), 2.0, palette.accent);
-            }
+            if resp.hovered() { painter.circle_filled(pos, 15.0, Color32::from_white_alpha(12)); }
+            draw_icon(&painter, *icon, pos, 9.0, if *active { orange } else { Color32::from_gray(175) });
         }
         if resp.clicked() {
             match idx {
                 0 => actions.toggle_shuffle = true,
-                1 => actions.open_audio_output = true,
-                2 => actions.prev_track = true,
-                3 => actions.toggle_play = true,
-                4 => actions.next_track = true,
-                5 => actions.cycle_repeat = true,
+                1 => actions.prev_track = true,
+                2 => actions.toggle_play = true,
+                3 => actions.next_track = true,
+                4 => actions.cycle_repeat = true,
                 _ => {}
             }
         }
     }
 
-    // Center Scrubber Bar
-    let scrub_y = full.bottom() - 18.0;
-    let bar_w = (center_right - center_left - 96.0).clamp(160.0, 520.0);
-    let scrub_rect = Rect::from_center_size(Pos2::new(center_x, scrub_y), Vec2::new(bar_w, 5.0));
-    let scrub_resp = ui.interact(
-        scrub_rect.expand(6.0),
-        ui.id().with("bar_scrub"),
-        Sense::click_and_drag(),
-    );
-    painter.rect_filled(scrub_rect, CornerRadius::same(3), palette.accent.gamma_multiply(0.22));
-    let fill_w = scrub_rect.width() * progress_01.clamp(0.0, 1.0);
+    // Progress bar with elapsed / duration under the transport.
+    let scrub_y = full.bottom() - 20.0;
+    let bar_w = 420.0_f32.min(full.width() * 0.42);
+    let scrub = Rect::from_center_size(Pos2::new(center_x, scrub_y), Vec2::new(bar_w, 4.0));
+    let scrub_resp = ui.interact(scrub.expand(6.0), ui.id().with("bar_scrub"), Sense::click_and_drag());
+    painter.rect_filled(scrub, CornerRadius::same(2), Color32::from_rgb(40, 56, 88));
+    let fill_w = scrub.width() * progress_01.clamp(0.0, 1.0);
     painter.rect_filled(
-        Rect::from_min_size(scrub_rect.min, Vec2::new(fill_w, scrub_rect.height())),
-        CornerRadius::same(3),
-        palette.accent,
+        Rect::from_min_size(scrub.min, Vec2::new(fill_w, scrub.height())),
+        CornerRadius::same(2),
+        orange,
     );
-    painter.circle_filled(Pos2::new(scrub_rect.left() + fill_w, scrub_y), 4.5, Color32::WHITE);
-
-    painter.text(
-        Pos2::new(scrub_rect.left() - 8.0, scrub_y),
-        Align2::RIGHT_CENTER,
-        elapsed_str,
-        FontId::proportional(10.5),
-        Color32::from_gray(165),
-    );
-    painter.text(
-        Pos2::new(scrub_rect.right() + 8.0, scrub_y),
-        Align2::LEFT_CENTER,
-        duration_str,
-        FontId::proportional(10.5),
-        Color32::from_gray(165),
-    );
-    if (scrub_resp.clicked() || scrub_resp.dragged())
-        && scrub_resp.interact_pointer_pos().is_some()
-    {
+    painter.circle_filled(Pos2::new(scrub.left() + fill_w, scrub_y), 5.0, Color32::WHITE);
+    painter.text(Pos2::new(scrub.left() - 10.0, scrub_y), Align2::RIGHT_CENTER, elapsed_str, FontId::proportional(10.5), Color32::from_gray(150));
+    painter.text(Pos2::new(scrub.right() + 10.0, scrub_y), Align2::LEFT_CENTER, duration_str, FontId::proportional(10.5), Color32::from_gray(150));
+    if (scrub_resp.clicked() || scrub_resp.dragged()) && scrub_resp.interact_pointer_pos().is_some() {
         let px = scrub_resp.interact_pointer_pos().unwrap().x;
-        actions.seek_changed =
-            Some(((px - scrub_rect.left()) / scrub_rect.width()).clamp(0.0, 1.0));
+        actions.seek_changed = Some(((px - scrub.left()) / scrub.width()).clamp(0.0, 1.0));
     }
 
-    // -------------------------------------------------------------------------
-    // RIGHT: Lyrics | Queue | PEQ | Audio Output / DAC Pill + Fidelity + Volume
-    // -------------------------------------------------------------------------
-    let row1_y = full.top() + 26.0;
-    let row2_y = full.bottom() - 20.0;
-    let right_x = full.right() - 16.0;
-
-    // Volume slider on top-right
-    let vol_bar = Rect::from_min_max(
-        Pos2::new(right_x - 94.0, row1_y - 3.0),
-        Pos2::new(right_x, row1_y + 3.0),
-    );
-    let vol_resp = ui.interact(
-        vol_bar.expand(6.0),
-        ui.id().with("bar_vol"),
-        Sense::click_and_drag(),
-    );
-    painter.rect_filled(vol_bar, CornerRadius::same(3), palette.accent.gamma_multiply(0.24));
+    // ---------------------------------------------------------------------
+    // RIGHT: quality badge, output chip, lyrics, queue, EQ, volume
+    // ---------------------------------------------------------------------
+    let row_y = ctrl_y;
+    let right_x = full.right() - 18.0;
+    let vol = Rect::from_min_max(Pos2::new(right_x - 90.0, row_y - 2.0), Pos2::new(right_x, row_y + 2.0));
+    let vol_resp = ui.interact(vol.expand(7.0), ui.id().with("bar_vol"), Sense::click_and_drag());
+    painter.rect_filled(vol, CornerRadius::same(2), Color32::from_rgb(40, 56, 88));
     painter.rect_filled(
-        Rect::from_min_size(
-            vol_bar.min,
-            Vec2::new(vol_bar.width() * volume_01.clamp(0.0, 1.0), vol_bar.height()),
-        ),
-        CornerRadius::same(3),
-        palette.accent,
+        Rect::from_min_size(vol.min, Vec2::new(vol.width() * volume_01.clamp(0.0, 1.0), vol.height())),
+        CornerRadius::same(2),
+        orange,
     );
-    draw_icon(&painter,
-        IconKind::SpeakerHigh,
-        Pos2::new(vol_bar.left() - 14.0, row1_y),
-        8.5,
-        Color32::from_gray(185),
-    );
+    let knob_x = vol.left() + vol.width() * volume_01.clamp(0.0, 1.0);
+    painter.circle_filled(Pos2::new(knob_x, row_y), 5.5, Color32::WHITE);
+    painter.text(Pos2::new(vol.left() - 14.0, row_y), Align2::RIGHT_CENTER, "", FontId::proportional(1.0), Color32::TRANSPARENT);
+    draw_icon(&painter, IconKind::SpeakerHigh, Pos2::new(vol.left() - 16.0, row_y), 8.0, Color32::from_gray(185));
     if (vol_resp.clicked() || vol_resp.dragged()) && vol_resp.interact_pointer_pos().is_some() {
         let px = vol_resp.interact_pointer_pos().unwrap().x;
-        actions.volume_changed = Some(((px - vol_bar.left()) / vol_bar.width()).clamp(0.0, 1.0));
+        actions.volume_changed = Some(((px - vol.left()) / vol.width()).clamp(0.0, 1.0));
     }
 
-    // Action icons left of volume: Lyrics | Queue | PEQ | Audio Output
     let icon_btns = [
-        (vol_bar.left() - 134.0, IconKind::LyricsBubble, "Toggle Synced Lyrics", lyrics_open),
-        (vol_bar.left() - 102.0, IconKind::QueueList, "Toggle Play Queue", queue_open),
-        (vol_bar.left() - 70.0, IconKind::SlidersEq, "Parametric EQ", snap.peq_active),
+        (vol.left() - 48.0, IconKind::LyricsBubble, "Toggle Synced Lyrics", lyrics_open),
+        (vol.left() - 82.0, IconKind::QueueList, "Toggle Play Queue", queue_open),
+        (vol.left() - 116.0, IconKind::SlidersEq, "Parametric EQ", snap.peq_active),
     ];
     for (idx, (x, icon, tip, active)) in icon_btns.iter().enumerate() {
-        let r = Rect::from_center_size(Pos2::new(*x, row1_y), Vec2::splat(28.0));
-        let resp = ui
-            .interact(r, ui.id().with(("bar_rbtn", idx)), Sense::click())
-            .on_hover_text(*tip);
-        if resp.hovered() { painter.rect_filled(r, CornerRadius::same(8), palette.accent.gamma_multiply(0.25)); }
-        let col = if resp.hovered() {
-            Color32::WHITE
-        } else if *active {
-            palette.accent
-        } else {
-            Color32::from_gray(175)
-        };
-        draw_icon(&painter, *icon, r.center(), 10.0, col);
+        let r = Rect::from_center_size(Pos2::new(*x, row_y), Vec2::splat(28.0));
+        let resp = ui.interact(r, ui.id().with(("bar_rbtn", idx)), Sense::click()).on_hover_text(*tip);
+        if resp.hovered() { painter.rect_filled(r, CornerRadius::same(8), Color32::from_white_alpha(10)); }
+        draw_icon(&painter, *icon, r.center(), 9.0, if *active { orange } else if resp.hovered() { Color32::WHITE } else { Color32::from_gray(175) });
         if resp.clicked() {
             match idx {
                 0 => actions.toggle_lyrics_drawer = true,
@@ -300,48 +187,29 @@ pub fn show_persistent_bottom_bar(
         }
     }
 
-    // Bottom-right integrated DAC + Fidelity Pill (hidden while nothing plays).
-    if has_track {
-        let (score, headline) = snap.fidelity_score();
-        let dac_pill = Rect::from_min_max(
-            Pos2::new(full.right() - right_w + 16.0, row2_y - 11.0),
-            Pos2::new(right_x, row2_y + 11.0),
-        );
-        // Source-file quality sticker (Hi-Res logo or FLAC/MP3/AAC/WAV).
-        let badge_rect = Rect::from_min_size(
-            Pos2::new(dac_pill.left() - 50.0, row2_y - 9.0),
-            Vec2::new(42.0, 18.0),
-        );
-        paint_source_quality(ui, badge_rect, &snap.container_format, snap.source_bit_depth, snap.source_sample_rate, badges);
-        let dac_resp = ui
-            .interact(dac_pill, ui.id().with("bar_dac_pill"), Sense::click())
-            .on_hover_text("Click to switch Audio Output / Right-click for Audio Pipeline");
-        painter.rect_filled(
-            dac_pill,
-            CornerRadius::same(10),
-            if dac_resp.hovered() {
-                Color32::from_rgba_unmultiplied(34, 50, 76, 170)
-            } else {
-                Color32::from_rgba_unmultiplied(20, 34, 54, 150)
-            },
-        );
-        painter.text(
-            dac_pill.center(),
-            Align2::CENTER_CENTER,
-            truncate_chars(&format!("{} · {score}/100 {headline}", snap.device_name), 44),
-            FontId::proportional(11.0),
-            if score >= 98 {
-                Color32::from_rgb(92, 224, 148)
-            } else {
-                palette.accent_soft
-            },
-        );
-        if dac_resp.clicked() {
-            actions.open_audio_output = true;
-        } else if dac_resp.secondary_clicked() {
-            actions.open_audio_pipeline = true;
-        }
-    }
+    // Output chip (the active transport backend).
+    let backend = match snap.backend {
+        crate::audio::telemetry::OutputBackend::WasapiExclusivePolled
+        | crate::audio::telemetry::OutputBackend::WasapiExclusiveEvents => "WASAPI Exclusive",
+        crate::audio::telemetry::OutputBackend::CoreAudioHog => "CoreAudio Hog",
+        crate::audio::telemetry::OutputBackend::AlsaDirect => "ALSA Direct",
+        crate::audio::telemetry::OutputBackend::SharedOsMixer => "WASAPI Shared",
+    };
+    let chip_w = 104.0_f32.max(backend.len() as f32 * 6.6 + 20.0);
+    let chip = Rect::from_min_max(
+        Pos2::new(vol.left() - 116.0 - 16.0 - chip_w, row_y - 12.0),
+        Pos2::new(vol.left() - 116.0 - 16.0, row_y + 12.0),
+    );
+    let chip_resp = ui.interact(chip, ui.id().with("bar_out_chip"), Sense::click()).on_hover_text("Switch Audio Output");
+    painter.rect_filled(chip, CornerRadius::same(12), Color32::from_rgba_unmultiplied(30, 48, 76, 120));
+    painter.rect_stroke(chip, CornerRadius::same(12), Stroke::new(1.0, Color32::from_rgb(64, 96, 140)), egui::StrokeKind::Inside);
+    painter.text(chip.center(), Align2::CENTER_CENTER, backend, FontId::proportional(10.5), Color32::from_rgb(190, 220, 245));
+    if chip_resp.clicked() { actions.open_audio_output = true; }
+
+    // Source quality sticker at the far right of the chip row.
+    let badge = Rect::from_center_size(Pos2::new(chip.left() - 26.0, row_y), Vec2::splat(28.0));
+    paint_source_quality(ui, badge, &snap.container_format, snap.source_bit_depth, snap.source_sample_rate, badges)
+        .on_hover_text("Source quality");
 
     actions
 }

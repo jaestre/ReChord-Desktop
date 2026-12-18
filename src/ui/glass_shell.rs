@@ -133,6 +133,90 @@ pub fn paint_gradient_cover(p: &Painter, rect: Rect, letter: &str, a: Color32, b
     );
 }
 
+/// A soft radial colour wash fading into the card - the listening-experience
+/// gradient the sandbox render uses.
+pub fn paint_radial_wash(p: &Painter, rect: Rect, color: Color32, origin: Pos2, spread: f32) {
+    let mut mesh = egui::Mesh::default();
+    mesh.colored_vertex(origin, color);
+    let n = 40usize;
+    let clip = rect;
+    for i in 0..=n {
+        let a = i as f32 / n as f32 * std::f32::consts::TAU;
+        let v = origin + Vec2::new(a.cos() * spread, a.sin() * spread * 0.78);
+        let clamped = Pos2::new(v.x.clamp(clip.left(), clip.right()), v.y.clamp(clip.top(), clip.bottom()));
+        mesh.colored_vertex(clamped, Color32::TRANSPARENT);
+    }
+    for i in 0..n {
+        mesh.add_triangle(0, 1 + i as u32, 2 + i as u32);
+    }
+    p.add(egui::Shape::mesh(mesh));
+}
+
+/// The ReChord "wave" mark (three stacked ripples) used on stat cards.
+pub fn paint_wave_mark(p: &Painter, center: Pos2, size: f32, color: Color32) {
+    for (i, dy) in [-0.34_f32, 0.0, 0.34].iter().enumerate() {
+        let w = size * (0.52 - i as f32 * 0.10);
+        let y = center.y + dy * size;
+        let mut pts = Vec::new();
+        for k in 0..=10 {
+            let t = k as f32 / 10.0;
+            let x = center.x - w + t * w * 2.0;
+            pts.push(Pos2::new(x, y + (t * std::f32::consts::PI).sin() * size * 0.08));
+        }
+        p.add(egui::Shape::line(pts, Stroke::new(size * 0.07, color)));
+    }
+}
+
+/// Draws a texture clipped to a circle by building a textured triangle fan.
+pub fn paint_circular_texture(p: &Painter, center: Pos2, radius: f32, tex: TextureId, tint: Color32) {
+    let mut mesh = egui::Mesh::default();
+    mesh.texture_id = tex;
+    let n = 64usize;
+    mesh.vertices.push(egui::epaint::Vertex { pos: center, uv: Pos2::new(0.5, 0.5), color: tint });
+    for i in 0..=n {
+        let a = i as f32 / n as f32 * std::f32::consts::TAU;
+        let (s, c) = a.sin_cos();
+        mesh.vertices.push(egui::epaint::Vertex {
+            pos: center + Vec2::new(c * radius, s * radius),
+            uv: Pos2::new(0.5 + c * 0.5, 0.5 + s * 0.5),
+            color: tint,
+        });
+    }
+    for i in 0..n {
+        mesh.add_triangle(0, 1 + i as u32, 2 + i as u32);
+    }
+    p.add(egui::Shape::mesh(mesh));
+}
+
+/// A vinyl sleeve: square cover on the left with the record peeking out right.
+pub fn paint_sleeve(
+    p: &Painter,
+    rect: Rect,
+    cover: Option<TextureId>,
+    letter: &str,
+    a: Color32,
+    b: Color32,
+    palette: &AdaptivePalette,
+) {
+    let sleeve_w = rect.width() * 0.62;
+    let sleeve = Rect::from_min_size(rect.min, Vec2::new(sleeve_w, rect.height()));
+    // Record behind the sleeve.
+    let disc_r = rect.height() * 0.46;
+    let disc_c = Pos2::new(sleeve.right() + disc_r * 0.55, rect.center().y);
+    p.circle_filled(disc_c, disc_r, Color32::from_rgb(18, 16, 26));
+    for i in 1..=6 {
+        p.circle_stroke(disc_c, disc_r * (0.36 + i as f32 * 0.10), Stroke::new(1.0, Color32::from_white_alpha(8)));
+    }
+    p.circle_filled(disc_c, disc_r * 0.30, mix_color(palette.button_fill, palette.accent, 0.5));
+    p.circle_filled(disc_c, disc_r * 0.05, Color32::from_rgb(10, 8, 16));
+    // Sleeve.
+    if let Some(tex) = cover {
+        p.image(tex, sleeve, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
+    } else {
+        paint_gradient_cover(p, sleeve, letter, a, b);
+    }
+}
+
 pub fn truncate(s: &str, max: usize) -> String {
     if s.chars().count() <= max {
         s.to_string()
