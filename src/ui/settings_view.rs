@@ -310,7 +310,7 @@ pub fn show_settings_view(
 }
 
 fn settings_card(ui: &mut Ui, title: &str, add_contents: impl FnOnce(&mut Ui)) {
-    egui::Frame::new().fill(Color32::from_rgb(24, 27, 34)).corner_radius(CornerRadius::same(14)).stroke(Stroke::new(1.0_f32, Color32::from_white_alpha(18))).inner_margin(Margin::same(14)).show(ui, |ui| {
+    egui::Frame::new().fill(Color32::from_rgb(18, 26, 48)).corner_radius(CornerRadius::same(12)).stroke(Stroke::new(1.0_f32, Color32::from_rgb(36, 50, 84))).inner_margin(Margin::same(14)).show(ui, |ui| {
         // v1.08b: tiles fill the shell so the scroll bar sits at the edge.
         ui.set_min_width(ui.available_width());
 

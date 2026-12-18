@@ -1,8 +1,8 @@
 [package]
 name = "rechord-pc"
-version = "1.0.8"
+version = "1.9.0"
 edition = "2021"
-description = "ReChord PC v1.08 - Bit-Perfect Audiophile Windows Desktop Player with WASAPI Exclusive USB DAC engine, 64-bit Peace PEQ with DAC-aware AutoEQ tuning, Windows DPAPI vault, Exact Language/Version-Verified Lossless TIDAL Add-on, Classic/Mobile UI switching, YouTube Music homescreen import with per-shelf toggles, Video Radio in the Play Queue with pre-buffered video playback, Smart Playlists, Visible UI 100-Song Non-Repeat Smart Shuffle, On-Demand Add-on Priority Ordering & Switches, Context-Aware Play Queue Library Button, Fast Cached YouTube Music Video Search & 50-Video Radio Auto-Queue, Synced Lyrics, and BitChord-Conformant Listen Together"
+description = "ReChord PC v1.9 - Bit-Perfect Audiophile Windows Desktop Player with WASAPI Exclusive USB DAC engine, 64-bit Peace PEQ with DAC-aware AutoEQ tuning, Windows DPAPI vault, Exact Language/Version-Verified Lossless TIDAL Add-on, Classic/Mobile UI switching, YouTube Music homescreen import with per-shelf toggles, Video Radio in the Play Queue with pre-buffered video playback, Smart Playlists, Visible UI 100-Song Non-Repeat Smart Shuffle, On-Demand Add-on Priority Ordering & Switches, Context-Aware Play Queue Library Button, Fast Cached YouTube Music Video Search & 50-Video Radio Auto-Queue, Synced Lyrics, and BitChord-Conformant Listen Together"
 
 [lib]
 name = "rechord_pc"
