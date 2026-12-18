@@ -57,9 +57,12 @@ pub fn paint_vinyl(
         p.add(egui::Shape::line(arc, Stroke::new(2.0, Color32::from_white_alpha(12u8.saturating_sub(i as u8)))));
     }
 
-    // Centre label: real album artwork stuck to the record, or a brand tint.
+    // Centre label: real album artwork stuck to the record, or the classic
+    // red label from the reference vinyl (black disc, red label, white spindle).
     let lr = radius * 0.37;
-    p.circle_filled(center, lr, mix_color(palette.button_fill, palette.accent, 0.45));
+    p.circle_filled(center, lr, Color32::from_rgb(214, 46, 56));
+    p.circle_filled(center, lr * 0.94, Color32::from_rgb(226, 54, 64));
+    p.circle_stroke(center, lr * 0.94, Stroke::new(1.0, Color32::from_white_alpha(40)));
     if let Some(tex) = cover {
         let art = Rect::from_center_size(center, Vec2::splat(lr * 1.94));
         p.image(
@@ -87,7 +90,9 @@ pub fn paint_vinyl(
             Color32::from_white_alpha(235),
         );
     }
-    p.circle_filled(center, radius * 0.035, Color32::from_rgb(8, 6, 14));
+    // White spindle ring on the red label, like the reference photo.
+    p.circle_stroke(center, radius * 0.045, Stroke::new(1.5, Color32::from_white_alpha(220)));
+    p.circle_filled(center, radius * 0.018, Color32::from_rgb(14, 12, 18));
 
     // Tonearm: pivot at the top-right; parked to the side when paused.
     let pivot = center + Vec2::new(radius * 0.92, -radius * 0.90);

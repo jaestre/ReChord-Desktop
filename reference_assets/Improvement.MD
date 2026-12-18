@@ -137,7 +137,20 @@ The 1.9 tree (`ReChord 1.9/`, documented in its `REDESIGN_V1_9.md`) resolves sev
   - Mobile: `ReChord · Page` header, orange-filled active tab, shared media bar above the tab bar.
 - Palette: canvas `#0b1020`, cards `#121a30` / `#17213b`, border `#243254`, accent orange `#e65c28`.
 
-### 5.9 Merge notes
+### 5.9 Fix round after the render review (2026-12-19)
+- The profile chip uses the YouTube Music avatar (`fetch_ytm_avatar_url` -> `account/account_menu` thumbnail); the brand icon is only the signed-out fallback. The avatar cannot appear without a YTM login, so it needs `Sign in with Google` first.
+- Stat cards carry the ReChord app icon (from assets) at the top right instead of the wave mark.
+- Source-quality slot draws exactly one marker, in priority order Atmos > Hi-Res > Lossless > codec:
+  - Atmos uses `assets/quality/atmos.png` cropped by UV to the right half, so the wordmark reads "Atmos" without "Dolby".
+  - Lossless (16-bit or better) uses `assets/quality/lossless.png` (the wave) with no "Lossless" word.
+  - The Hi-Res sticker keeps its square aspect (`side = min(w, h)`), so it never overlaps neighbouring badges.
+- Now Playing is a vinyl view again: no search bar (Search lives in the left rail) and no progress bar/scrubber (AGENTS.md rule). The media bar keeps the 1.08-style transport.
+- `WASAPI Exclusive` chip is hidden while nothing plays (Now Playing line and media bar).
+- Media Library category tiles are equal width; the Hi-Res sticker is painted, never `ui.put` (which advanced the layout cursor and overlapped the Albums tile).
+- The PEQ pre-amp gain is a slider instead of a drag value.
+- Vinyl placeholder label is the classic red label with a white spindle ring, matching the reference photo. The attached photo itself cannot be written into `assets/` from chat, so the look is drawn procedurally in `paint_vinyl`.
+
+### 5.10 Merge notes
 - Synced `ReChord 1.9/` into the project root with robocopy `/E` (no `/MIR`): every 1.9 file overwrote its counterpart, and files that exist only here (`reference_assets/`, `src/Loading.gif`, the exe) were kept. Nothing was deleted.
 - `BUILD_TITLE` was set back to `ReChord PC v1.08b` in `src/main.rs` as requested; `ReChord 1.9/REDESIGN_V1_9.md` documents the source redesign.
 - Cold reset on 2026-12-19: only the ReChord PC profile folders were renamed (`%APPDATA%\ReChordPC` and `%LOCALAPPDATA%\ReChordPC` -> `*.coldreset-20261218-210302`); no other app or add-on data was touched.

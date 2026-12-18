@@ -119,25 +119,26 @@ pub fn paint_source_quality(
     let hi_res = lossless && (bd >= 24 || sample_rate > 48_000);
     let p = ui.painter();
 
-    let hover = if hi_res {
-        let side = rect.height().min(rect.width()).max(22.0);
+    let hover = if is_atmos {
+        // The Atmos asset with the "Dolby" half omitted (UV crop), unstretched.
+        let h = (rect.height() * 0.62).clamp(10.0, 18.0);
+        let w = h * 2.3;
+        let badge = Rect::from_center_size(rect.center(), Vec2::new(w, h));
+        p.image(badges.atmos_tex.id(), badge, Rect::from_min_max(egui::Pos2::new(0.47, 0.0), egui::Pos2::new(1.0, 1.0)), Color32::from_rgb(242, 246, 255));
+        "Spatial audio (Atmos)".to_string()
+    } else if hi_res {
+        // The Hi-Res sticker keeps its exact square shape in every slot.
+        let side = rect.height().min(rect.width()).max(14.0);
         let badge = Rect::from_center_size(rect.center(), Vec2::splat(side));
         p.image(badges.audio_tex.id(), badge, Rect::from_min_max(egui::Pos2::ZERO, egui::Pos2::new(1.0, 1.0)), Color32::WHITE);
         format!("Hi-Res AUDIO source ({}-bit · {} kHz)", if bd > 0 { bd.to_string() } else { "?".into() }, sample_rate / 1000)
-    } else if is_atmos {
-        let w = rect.width().max(76.0);
-        let h = (w * 95.0 / 665.0).clamp(12.0, rect.height().max(18.0));
-        let badge = Rect::from_center_size(rect.center(), Vec2::new(w, h));
-        p.image(badges.atmos_tex.id(), badge, Rect::from_min_max(egui::Pos2::ZERO, egui::Pos2::new(1.0, 1.0)), Color32::from_rgb(242, 246, 255));
-        "Dolby Atmos Spatial Audio".to_string()
     } else if lossless {
-        let pill = Rect::from_center_size(rect.center(), Vec2::new(rect.width().max(76.0), 22.0));
-        p.rect_filled(pill, CornerRadius::same(5), BADGE_BACKDROP);
-        p.rect_stroke(pill, CornerRadius::same(5), Stroke::new(1.0, Color32::from_rgb(36, 50, 84)), egui::StrokeKind::Inside);
-        let ic = Rect::from_min_size(egui::Pos2::new(pill.left() + 6.0, pill.center().y - 6.0), Vec2::new(17.0, 12.0));
+        // The Lossless wave asset only - no "Lossless" word.
+        let h = (rect.height() * 0.72).clamp(10.0, 20.0);
+        let w = h * 1.4;
+        let ic = Rect::from_center_size(rect.center(), Vec2::new(w, h));
         p.image(badges.lossless_tex.id(), ic, Rect::from_min_max(egui::Pos2::ZERO, egui::Pos2::new(1.0, 1.0)), Color32::from_rgb(226, 234, 250));
-        p.text(egui::Pos2::new(pill.left() + 28.0, pill.center().y), Align2::LEFT_CENTER, "Lossless", FontId::proportional(10.5), Color32::from_rgb(226, 234, 250));
-        "16-bit Lossless Audio".to_string()
+        format!("Lossless {}-bit · {} kHz", if bd > 0 { bd.to_string() } else { "?".into() }, sample_rate / 1000)
     } else {
         let label = match f.as_str() {
             "FLAC" => "FLAC",

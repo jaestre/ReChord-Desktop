@@ -250,12 +250,12 @@ pub fn show_peq_full_view(
 
             let eff_preamp = cfg.effective_preamp_db(sr);
             if cfg.preamp_mode == PreampMode::Manual {
+                // v1.9: the pre-amp is a slider, matching the render.
                 if ui
                     .add(
-                        egui::DragValue::new(&mut cfg.manual_preamp_db)
-                            .range(-24.0..=12.0)
-                            .speed(0.1)
-                            .suffix(" dB"),
+                        egui::Slider::new(&mut cfg.manual_preamp_db, -24.0..=12.0)
+                            .suffix(" dB")
+                            .show_value(true),
                     )
                     .changed()
                 {

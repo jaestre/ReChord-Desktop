@@ -376,8 +376,9 @@ pub fn show_library_view(ui: &mut Ui, library: &mut MediaLibrary, ui_state: &mut
                             let (cell, _) = ui.allocate_exact_size(Vec2::new(tile_w, 64.0), Sense::hover());
                             let mut child = ui.new_child(egui::UiBuilder::new().max_rect(cell));
                             if category_tile(&mut child, *icon, label, sub).clicked() { picked = Some(idx); }
-                            if idx == 1 { // Hi-Res tile carries the Hi-Res sticker
-                                badges.put_audio_at(ui, Rect::from_center_size(Pos2::new(cell.right() - 28.0, cell.center().y), Vec2::splat(26.0)));
+                            if idx == 1 { // Hi-Res sticker, painted only (no layout shift)
+                                let br = Rect::from_center_size(Pos2::new(cell.right() - 26.0, cell.center().y), Vec2::splat(24.0));
+                                ui.painter().image(badges.audio_tex.id(), br, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
                             }
                         }
                     });
