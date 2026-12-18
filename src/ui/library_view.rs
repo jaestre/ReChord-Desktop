@@ -252,23 +252,16 @@ fn category_tile(ui: &mut Ui, icon: IconKind, label: &str, sub: &str) -> egui::R
 
 pub fn show_library_view(ui: &mut Ui, library: &mut MediaLibrary, ui_state: &mut LibraryUiState, active_track_id: Option<&str>, badges: &HiResBadges, palette: &AdaptivePalette, covers: &HashMap<String, TextureHandle>, android_tabs: bool, nav: &mut NavHeader, artist_photos: &HashMap<String, TextureHandle>) -> LibraryActions {
     let mut actions = LibraryActions::default();
-    ui.horizontal(|ui| {
-        nav.show(ui);
-        ui.label(egui::RichText::new("Library").size(28.0).strong().color(Color32::WHITE));
-        if !ui_state.browse_landing {
-            ui.label(egui::RichText::new(format!("· {}", ui_state.section.label())).size(20.0).color(Color32::from_gray(150)));
-        }
-        ui.add_space(10.0);
-        ui.label(egui::RichText::new(format!("{} tracks · {} albums", library.tracks.len(), library.album_groups().len())).size(12.5).color(Color32::from_gray(150)));
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            let (pill, resp) = ui.allocate_exact_size(Vec2::new(420.0_f32.min(ui.available_width() - 8.0), 32.0), Sense::click());
-            ui.painter().rect_filled(pill, CornerRadius::same(16), OBSIDIAN_CARD);
-            ui.painter().rect_stroke(pill, CornerRadius::same(16), Stroke::new(1.0, OBSIDIAN_BORDER), egui::StrokeKind::Inside);
-            draw_icon(ui.painter(), IconKind::SearchGlass, Pos2::new(pill.left() + 16.0, pill.center().y), 7.0, Color32::from_gray(150));
-            ui.painter().text(Pos2::new(pill.left() + 30.0, pill.center().y), egui::Align2::LEFT_CENTER, "Search songs, albums, artists…", egui::FontId::proportional(12.0), Color32::from_gray(140));
-            if resp.clicked() { actions.open_search = true; }
+    if !android_tabs {
+        ui.horizontal(|ui| {
+            nav.show(ui);
+            if !ui_state.browse_landing {
+                ui.label(egui::RichText::new(format!("Library / {}", ui_state.section.label())).size(15.0).color(Color32::WHITE));
+            }
+            ui.add_space(10.0);
+            ui.label(egui::RichText::new(format!("{} tracks · {} albums", library.tracks.len(), library.album_groups().len())).size(12.5).color(Color32::from_gray(150)));
         });
-    });
+    }
     if !ui_state.status_message.is_empty() { ui.label(egui::RichText::new(&ui_state.status_message).size(12.0).color(Color32::from_rgb(92, 224, 148))); }
     ui.add_space(8.0);
 
@@ -379,6 +372,7 @@ pub fn show_library_view(ui: &mut Ui, library: &mut MediaLibrary, ui_state: &mut
                 let mut picked: Option<usize> = None;
                 for (row_idx, chunk) in cats.chunks(3).enumerate() {
                     ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = gap;
                         for (col, (label, sub, icon)) in chunk.iter().enumerate() {
                             let idx = row_idx * 3 + col;
                             let (cell, _) = ui.allocate_exact_size(Vec2::new(tile_w, 64.0), Sense::hover());
@@ -415,6 +409,7 @@ pub fn show_library_view(ui: &mut Ui, library: &mut MediaLibrary, ui_state: &mut
                 let gap = 12.0;
                 let card_w = ((ui.available_width() - gap) / 2.0).max(240.0);
                 ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 0.0;
                     for (fi, g) in featured.iter().enumerate() {
                         if fi > 0 { ui.add_space(gap); }
                         let (card, resp) = ui.allocate_exact_size(Vec2::new(card_w, 118.0), Sense::click());

@@ -71,16 +71,8 @@ pub fn show_peq_full_view(
     egui::ScrollArea::vertical().show(ui, |ui| {
         ui.add_space(6.0);
 
-        // ROW 1: Title + Master Toggle + Hardware DAC Pass-Through
+        // ROW 1: Master Toggle + Hardware DAC Pass-Through
         ui.horizontal_wrapped(|ui| {
-            ui.label(
-                egui::RichText::new("Parametric EQ — Peace Mode (64-bit f64)")
-                    .size(22.0)
-                    .strong()
-                    .color(Color32::WHITE),
-            );
-            ui.add_space(10.0);
-
             let status_text = if !cfg.enabled {
                 "Bypassed (100/100 Bit-Perfect)"
             } else if cfg.hardware_dac_peq_passthrough {

@@ -5,6 +5,10 @@ use eframe::egui_glow;
 use eframe::glow::{self, HasContext};
 use egui::{Color32, Pos2, Rect, Stroke, Ui, Vec2};
 
+/// Photographic tonearm asset (`assets/quality/Tonearm.png`, 1024x1536) with
+/// the gimbal pivot at ~(819, 250) and the stylus tip at ~(392, 1478).
+const TONEARM_PNG: &[u8] = include_bytes!("../../assets/quality/Tonearm.png");
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum VinylColorMode {
     Black,
@@ -237,8 +241,60 @@ impl VinylEngine {
         ui.painter().add(cb);
     }
 
+    /// Paints the photographic tonearm asset rotated about its gimbal pivot.
+    /// Returns false when the texture cannot be loaded (procedural fallback).
+    fn paint_asset_tonearm(&self, painter: &egui::Painter, disc_center: Pos2, disc_radius: f32) -> bool {
+        let Some(tex) = crate::ui::glass_shell::embedded_texture(painter.ctx(), "tonearm_asset", TONEARM_PNG) else {
+            return false;
+        };
+        let r = disc_radius;
+        let pivot = Pos2::new(
+            disc_center.x + Self::PIVOT_OFFSET_X * r,
+            disc_center.y + Self::PIVOT_OFFSET_Y * r,
+        );
+        let (wx, wy) = Self::stylus_disc_coords_normalized(self.tonearm_angle_deg);
+        let stylus = Pos2::new(disc_center.x + wx * r, disc_center.y + wy * r);
+
+        const IMG_W: f32 = 1024.0;
+        const IMG_H: f32 = 1536.0;
+        let pivot_img = Pos2::new(819.0, 250.0);
+        let stylus_img = Pos2::new(392.0, 1478.0);
+
+        let img_v = stylus_img - pivot_img;
+        let world_v = stylus - pivot;
+        let scale = world_v.length() / img_v.length();
+        let rot = world_v.angle() - img_v.angle();
+        let (sin_r, cos_r) = rot.sin_cos();
+        let map = |x: f32, y: f32| -> Pos2 {
+            let d = Vec2::new(x - pivot_img.x, y - pivot_img.y) * scale;
+            pivot + Vec2::new(d.x * cos_r - d.y * sin_r, d.x * sin_r + d.y * cos_r)
+        };
+
+        let mut mesh = egui::Mesh::default();
+        mesh.texture_id = tex.id();
+        for (x, y, u, v) in [
+            (0.0, 0.0, 0.0, 0.0),
+            (IMG_W, 0.0, 1.0, 0.0),
+            (IMG_W, IMG_H, 1.0, 1.0),
+            (0.0, IMG_H, 0.0, 1.0),
+        ] {
+            mesh.vertices.push(egui::epaint::Vertex {
+                pos: map(x, y),
+                uv: Pos2::new(u, v),
+                color: Color32::WHITE,
+            });
+        }
+        mesh.add_triangle(0, 1, 2);
+        mesh.add_triangle(0, 2, 3);
+        painter.add(egui::Shape::mesh(mesh));
+        true
+    }
+
     /// Draws the strictly RIGID, FIXED-LENGTH turntable tonearm starting from the very outer vinyl edge (`0.945 R`).
     pub fn paint_rigid_tonearm(&self, painter: &egui::Painter, disc_center: Pos2, disc_radius: f32) {
+        if self.paint_asset_tonearm(painter, disc_center, disc_radius) {
+            return;
+        }
         let r = disc_radius;
         let pivot = Pos2::new(
             disc_center.x + Self::PIVOT_OFFSET_X * r,
