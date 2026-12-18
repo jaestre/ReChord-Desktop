@@ -627,67 +627,58 @@ pub fn draw_icon(painter: &Painter, kind: IconKind, c: Pos2, r: f32, color: Colo
             }
         }
         IconKind::RecordCrate => {
-            // Library: an open box of old records - sleeves and a vinyl
-            // peeking out, with a music note stamped on the crate front.
-            let body = Rect::from_min_max(
-                Pos2::new(c.x - r * 0.74, c.y - r * 0.04),
-                Pos2::new(c.x + r * 0.74, c.y + r * 0.76),
-            );
-            // Record sleeves standing in the box.
-            for (i, off) in [-0.36_f32, -0.10, 0.16].iter().enumerate() {
-                let sleeve = Rect::from_min_size(
-                    Pos2::new(c.x + r * off, c.y - r * (0.80 - i as f32 * 0.05)),
-                    Vec2::new(r * 0.34, r * 0.86),
-                );
-                painter.rect_stroke(
-                    sleeve,
-                    CornerRadius::same(1),
-                    Stroke::new(stroke.width, color.gamma_multiply(0.45 + 0.16 * i as f32)),
-                    egui::StrokeKind::Middle,
-                );
+            // Library: the reference's open crate of old records. 24x24 SVG
+            // coordinates mapped into the icon square so the shape stays true.
+            let pt = |x: f32, y: f32| Pos2::new(c.x + (x - 12.0) * r / 12.0, c.y + (y - 12.0) * r / 12.0);
+            // Two sleeves leaning in the back.
+            painter.rect_stroke(Rect::from_min_max(pt(4.6, 4.2), pt(16.6, 13.2)),
+                CornerRadius::same(2), Stroke::new(stroke.width, color.gamma_multiply(0.55)), egui::StrokeKind::Middle);
+            painter.rect_stroke(Rect::from_min_max(pt(6.4, 3.2), pt(18.4, 12.8)),
+                CornerRadius::same(2), Stroke::new(stroke.width, color.gamma_multiply(0.85)), egui::StrokeKind::Middle);
+            // Record peeking above the crate (upper half only).
+            let rc = pt(14.5, 12.8);
+            let rr = r * 4.9 / 12.0;
+            let mut arc = Vec::new();
+            for i in 0..=18 {
+                let a = std::f32::consts::PI + i as f32 / 18.0 * std::f32::consts::PI;
+                arc.push(Pos2::new(rc.x + a.cos() * rr, rc.y + a.sin() * rr));
             }
-            // Vinyl peeking above the box.
-            painter.circle_filled(
-                Pos2::new(c.x + r * 0.30, c.y - r * 0.30),
-                r * 0.27,
-                color.gamma_multiply(0.85),
-            );
-            painter.circle_filled(Pos2::new(c.x + r * 0.30, c.y - r * 0.30), r * 0.06, Color32::from_rgb(13, 8, 25));
-            // Crate front and top slat.
-            painter.rect_stroke(body, CornerRadius::same(2), stroke, egui::StrokeKind::Middle);
-            painter.line_segment(
-                [Pos2::new(body.left(), body.top() + r * 0.20), Pos2::new(body.right(), body.top() + r * 0.20)],
-                stroke,
-            );
-            // Music note on the crate.
-            let note = Pos2::new(c.x + r * 0.02, c.y + r * 0.34);
-            painter.line_segment(
-                [Pos2::new(note.x + r * 0.11, note.y - r * 0.20), Pos2::new(note.x + r * 0.11, note.y + r * 0.08)],
-                stroke,
-            );
-            painter.line_segment(
-                [Pos2::new(note.x + r * 0.11, note.y - r * 0.20), Pos2::new(note.x - r * 0.02, note.y - r * 0.10)],
-                stroke,
-            );
-            painter.circle_filled(Pos2::new(note.x, note.y + r * 0.10), r * 0.10, color);
+            arc.push(arc[0]);
+            painter.add(egui::Shape::convex_polygon(arc, color.gamma_multiply(0.85), Stroke::NONE));
+            painter.circle_filled(pt(14.5, 10.4), rr * 0.16, egui::Color32::from_rgb(13, 8, 25));
+            // Crate body and front slat.
+            painter.rect_stroke(Rect::from_min_max(pt(3.8, 12.6), pt(20.2, 20.4)),
+                CornerRadius::same(2), stroke, egui::StrokeKind::Middle);
+            painter.line_segment([pt(3.8, 14.6), pt(20.2, 14.6)], stroke);
+            // Stamped music note.
+            painter.line_segment([pt(13.6, 15.0), pt(13.6, 17.8)], stroke);
+            painter.line_segment([pt(13.6, 15.0), pt(15.6, 15.4)], stroke);
+            painter.circle_filled(pt(12.6, 18.1), r * 0.09, color);
         }
         IconKind::Telescope => {
-            // Explore: a telescope on a tripod, pointing up-right.
-            let base = Pos2::new(c.x - r * 0.28, c.y + r * 0.02);
-            let dir = Vec2::new(0.82, -0.57);
-            let end = Pos2::new(base.x + dir.x * r * 1.10, base.y + dir.y * r * 1.10);
-            let w = r * 0.22;
-            // Barrel: a soft thick body with a crisp outline.
-            painter.line_segment([base, end], Stroke::new(w * 2.0, color.gamma_multiply(0.28)));
-            painter.line_segment([base, end], stroke);
-            // Lens rim and eyepiece.
-            painter.circle_stroke(end, w, stroke);
-            painter.circle_filled(Pos2::new(base.x - dir.x * r * 0.10, base.y - dir.y * r * 0.10), w * 0.55, color);
-            // Tripod.
-            let pivot = Pos2::new(base.x + r * 0.10, base.y + r * 0.26);
-            painter.line_segment([pivot, Pos2::new(pivot.x - r * 0.36, pivot.y + r * 0.66)], stroke);
-            painter.line_segment([pivot, Pos2::new(pivot.x + r * 0.36, pivot.y + r * 0.66)], stroke);
-            painter.line_segment([pivot, Pos2::new(pivot.x, pivot.y + r * 0.72)], stroke);
+            // Explore: the reference's telescope tube and three-legged stand,
+            // rotated -37 degrees around the icon centre.
+            let rot = |x: f32, y: f32| {
+                let ang = -37.0_f32.to_radians();
+                let (s, c0) = (ang.sin(), ang.cos());
+                let (dx, dy) = (x - 10.0, y - 10.0);
+                (10.0 + dx * c0 - dy * s, 10.0 + dx * s + dy * c0)
+            };
+            let pt = |x: f32, y: f32| {
+                let (rx, ry) = rot(x, y);
+                Pos2::new(c.x + (rx - 12.0) * r / 12.0, c.y + (ry - 12.0) * r / 12.0)
+            };
+            let tube = [pt(3.6, 8.4), pt(16.0, 8.4), pt(16.0, 12.0), pt(3.6, 12.0)];
+            painter.add(egui::Shape::convex_polygon(tube.to_vec(), Color32::TRANSPARENT, stroke));
+            let lens = pt(16.2, 10.2);
+            painter.circle_filled(lens, r * 0.16, color.gamma_multiply(0.20));
+            painter.circle_stroke(lens, r * 0.16, stroke);
+            let eye = [pt(2.4, 9.2), pt(4.0, 9.2), pt(4.0, 11.2), pt(2.4, 11.2)];
+            painter.add(egui::Shape::convex_polygon(eye.to_vec(), color, Stroke::NONE));
+            let stand = pt(9.2, 13.4);
+            painter.line_segment([stand, pt(6.4, 20.6)], stroke);
+            painter.line_segment([stand, pt(12.0, 20.6)], stroke);
+            painter.line_segment([stand, pt(9.2, 20.6)], stroke);
         }
         IconKind::Tidal => {
             // TIDAL mark: three diamonds in a row, one below the middle.

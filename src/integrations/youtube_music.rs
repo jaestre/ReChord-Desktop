@@ -129,6 +129,51 @@ fn ytm_agent() -> &'static ureq::Agent {
 
 fn ytm_context() -> Value { json!({ "client": { "clientName": "WEB_REMIX", "clientVersion": "1.20250101.01.00", "hl": "en", "gl": "US" } }) }
 
+/// v1.08b: the signed-in YouTube Music account avatar, for the profile chip.
+pub fn fetch_ytm_avatar_url(cookie_header: &str) -> Option<String> {
+    if cookie_header.trim().is_empty() { return None; }
+    let body = json!({
+        "context": ytm_context(),
+        "accountMenuRequest": { "isAccountMenuOpened": true }
+    });
+    let json = post_innertube(
+        "https://music.youtube.com/youtubei/v1/account/account_menu?prettyPrint=false",
+        body,
+        cookie_header,
+    ).ok()?;
+    fn find_thumb(v: &Value) -> Option<String> {
+        match v {
+            Value::Object(map) => {
+                if let Some(thumbs) = map.get("thumbnails").and_then(|t| t.as_array()) {
+                    if let Some(url) = thumbs.first().and_then(|t| t.get("url")).and_then(|u| u.as_str()) {
+                        if url.starts_with("http") { return Some(url.to_string()); }
+                    }
+                }
+                for val in map.values() {
+                    if let Some(found) = find_thumb(val) { return Some(found); }
+                }
+                None
+            }
+            Value::Array(items) => {
+                for item in items { if let Some(found) = find_thumb(item) { return Some(found); } }
+                None
+            }
+            _ => None,
+        }
+    }
+    find_thumb(&json)
+}
+
+/// Downloads raw image bytes for an avatar URL using the app's HTTP agent.
+pub fn fetch_image_bytes(url: &str) -> Option<Vec<u8>> {
+    use std::io::Read;
+    let response = ytm_agent().get(url).call().ok()?;
+    let mut reader = response.into_reader();
+    let mut bytes = Vec::new();
+    reader.read_to_end(&mut bytes).ok()?;
+    if bytes.is_empty() { None } else { Some(bytes) }
+}
+
 fn post_innertube(endpoint: &str, body: Value, cookie_header: &str) -> Result<Value, String> {
     let origin = "https://music.youtube.com";
     let mut req = ytm_agent().post(endpoint).set("Content-Type", "application/json").set("Origin", origin).set("X-Origin", origin).set("Referer", "https://music.youtube.com/").set("X-Goog-AuthUser", "0").set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36");

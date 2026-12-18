@@ -1075,6 +1075,50 @@ impl MediaLibrary {
 
     pub fn album_groups(&self) -> Vec<AlbumGroup> { Self::group_albums(&self.tracks) }
 
+    /// v1.08b: the last folder(s) added to the library. When several folders
+    /// were added, every one of them must fall inside the same 24-hour span.
+    pub fn recently_added_tracks(&self) -> Vec<TrackEntry> {
+        let folder_of = |t: &TrackEntry| {
+            t.file_path.as_deref()
+                .and_then(|p| Path::new(p).parent())
+                .map(|p| p.to_string_lossy().to_string())
+                .unwrap_or_else(|| t.album.clone())
+        };
+        let mut per_folder: HashMap<String, u64> = HashMap::new();
+        for t in &self.tracks {
+            let folder = folder_of(t);
+            let e = per_folder.entry(folder).or_insert(0);
+            if t.added_epoch_secs > *e { *e = t.added_epoch_secs; }
+        }
+        let newest = per_folder.values().copied().max().unwrap_or(0);
+        if newest == 0 { return Vec::new(); }
+        let folders: std::collections::HashSet<String> = per_folder
+            .into_iter()
+            .filter(|(_, ts)| *ts > 0 && newest.saturating_sub(*ts) <= 86_400)
+            .map(|(f, _)| f)
+            .collect();
+        self.tracks.iter().filter(|t| folders.contains(&folder_of(t))).cloned().collect()
+    }
+
+    /// v1.08b: the last 10 songs that were played.
+    pub fn recently_played_tracks(&self) -> Vec<TrackEntry> {
+        let mut v: Vec<TrackEntry> = self.tracks.iter().filter(|t| t.last_played_epoch_secs > 0).cloned().collect();
+        v.sort_by(|a, b| b.last_played_epoch_secs.cmp(&a.last_played_epoch_secs));
+        v.truncate(10);
+        v
+    }
+
+    /// v1.08b: top 10% by play count; ties go to the more recently played song.
+    pub fn most_played_tracks(&self) -> Vec<TrackEntry> {
+        let mut v: Vec<TrackEntry> = self.tracks.clone();
+        v.sort_by(|a, b| b.play_count.cmp(&a.play_count)
+            .then_with(|| b.last_played_epoch_secs.cmp(&a.last_played_epoch_secs))
+            .then_with(|| a.title.to_lowercase().cmp(&b.title.to_lowercase())));
+        let n = (self.tracks.len() + 9) / 10;
+        v.truncate(n);
+        v
+    }
+
     /// All albums (with their songs) that belong to `artist` in this library.
     pub fn artist_album_groups(&self, artist: &str) -> Vec<AlbumGroup> {
         let matching: Vec<TrackEntry> = self.tracks.iter().filter(|t| artist_page_matches(&t.artist, artist)).cloned().collect();

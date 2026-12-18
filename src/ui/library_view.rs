@@ -8,13 +8,30 @@ use crate::ui::NavHeader;
 
 /// v1.05 rebuild: Media Library sub-sections shown in the nav rail.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum LibrarySection { Songs, Albums, Artists, Playlists, Videos }
+pub enum LibrarySection {
+    Songs, Artists, Albums, AlbumArtists, Genres, Years, Folders, Playlists,
+    RecentlyAdded, RecentlyPlayed, MostPlayed, Videos,
+}
 impl LibrarySection {
-    pub const ALL: [LibrarySection; 5] = [Self::Songs, Self::Albums, Self::Artists, Self::Playlists, Self::Videos];
+    pub const ALL: [LibrarySection; 12] = [
+        Self::Songs, Self::Artists, Self::Albums, Self::AlbumArtists, Self::Genres,
+        Self::Years, Self::Folders, Self::Playlists, Self::RecentlyAdded,
+        Self::RecentlyPlayed, Self::MostPlayed, Self::Videos,
+    ];
     pub fn label(self) -> &'static str {
-        match self { Self::Songs => "Songs", Self::Albums => "Albums", Self::Artists => "Artists", Self::Playlists => "Playlists", Self::Videos => "Videos" }
+        match self {
+            Self::Songs => "Songs", Self::Artists => "Artists", Self::Albums => "Albums",
+            Self::AlbumArtists => "Album Artists", Self::Genres => "Genres", Self::Years => "Years",
+            Self::Folders => "Folders", Self::Playlists => "Playlists",
+            Self::RecentlyAdded => "Recently Added", Self::RecentlyPlayed => "Recently Played",
+            Self::MostPlayed => "Most Played", Self::Videos => "Videos",
+        }
     }
 }
+
+/// v1.08b: the three rule-based category views.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SmartFilter { RecentlyAdded, RecentlyPlayed, MostPlayed }
 
 /// Snapshot of the Media Library sub-navigation for Back/Forward.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -56,11 +73,16 @@ pub struct LibraryUiState {
     /// v1.08b: the Media Library opens on a category browser.
     pub browse_landing: bool,
     pub browse_genres: bool,
+    pub browse_years: bool,
+    pub browse_folders: bool,
     pub genre_filter: Option<String>,
+    pub year_filter: Option<String>,
+    pub folder_filter: Option<String>,
+    pub smart_filter: Option<SmartFilter>,
 }
 impl Default for LibraryUiState {
     fn default() -> Self {
-        Self { search_query: String::new(), favorites_only: false, hi_res_only: false, min_stars: 0, sort_mode: LibrarySortMode::TitleAsc, selected_playlist: None, new_playlist_name: String::new(), status_message: String::new(), editing_playlist: None, edit_filter: String::new(), renaming_playlist: None, rename_buf: String::new(), pending_delete_playlist: None, section: LibrarySection::Songs, open_album: None, open_artist: None, selected_track_id: None, editing_track: None, properties_track: None, edit_buf: EditTrackBuffer::default(), back_stack: Vec::new(), forward_stack: Vec::new(), browse_landing: true, browse_genres: false, genre_filter: None }
+        Self { search_query: String::new(), favorites_only: false, hi_res_only: false, min_stars: 0, sort_mode: LibrarySortMode::TitleAsc, selected_playlist: None, new_playlist_name: String::new(), status_message: String::new(), editing_playlist: None, edit_filter: String::new(), renaming_playlist: None, rename_buf: String::new(), pending_delete_playlist: None, section: LibrarySection::Songs, open_album: None, open_artist: None, selected_track_id: None, editing_track: None, properties_track: None, edit_buf: EditTrackBuffer::default(), back_stack: Vec::new(), forward_stack: Vec::new(), browse_landing: true, browse_genres: false, browse_years: false, browse_folders: false, genre_filter: None, year_filter: None, folder_filter: None, smart_filter: None }
     }
 }
 impl LibraryUiState {
@@ -262,28 +284,50 @@ pub fn show_library_view(ui: &mut Ui, library: &mut MediaLibrary, ui_state: &mut
         return actions;
     }
 
-    // v1.08b: category browser as the Media Library's default view.
+    // v1.08b: category browser as the Media Library's default view - 11 categories.
     if ui_state.browse_landing && ui_state.open_album.is_none() && ui_state.open_artist.is_none() {
         ui.add_space(4.0);
-        if ui_state.browse_genres {
+        let drill_title = if ui_state.browse_genres { Some("Genres") }
+            else if ui_state.browse_years { Some("Years") }
+            else if ui_state.browse_folders { Some("Folders") }
+            else { None };
+        if let Some(title) = drill_title {
             ui.horizontal(|ui| {
-                if ui.add(egui::Button::new(egui::RichText::new("‹  All categories").size(13.0)).fill(Color32::TRANSPARENT)).clicked() { ui_state.browse_genres = false; }
-                ui.label(egui::RichText::new("Genres").size(20.0).strong().color(Color32::WHITE));
+                if ui.add(egui::Button::new(egui::RichText::new("‹  All categories").size(13.0)).fill(Color32::TRANSPARENT)).clicked() {
+                    ui_state.browse_genres = false;
+                    ui_state.browse_years = false;
+                    ui_state.browse_folders = false;
+                }
+                ui.label(egui::RichText::new(title).size(20.0).strong().color(Color32::WHITE));
             });
             ui.add_space(6.0);
             let mut counts: std::collections::BTreeMap<String, usize> = std::collections::BTreeMap::new();
-            for t in &library.tracks {
-                let g = t.genre.trim();
-                if !g.is_empty() { *counts.entry(g.to_string()).or_insert(0) += 1; }
+            for tr in &library.tracks {
+                let key = if ui_state.browse_genres {
+                    tr.genre.trim().to_string()
+                } else if ui_state.browse_years {
+                    tr.year.clone().unwrap_or_default().trim().to_string()
+                } else {
+                    tr.file_path.as_deref()
+                        .and_then(|p| std::path::Path::new(p).parent())
+                        .map(|p| p.to_string_lossy().to_string())
+                        .unwrap_or_default()
+                };
+                if !key.is_empty() { *counts.entry(key).or_insert(0) += 1; }
             }
             if counts.is_empty() {
-                ui.label(egui::RichText::new("No genre tags in your library yet.").size(14.0).color(Color32::from_gray(170)));
+                ui.label(egui::RichText::new("Nothing tagged here yet.").size(14.0).color(Color32::from_gray(170)));
             }
-            egui::ScrollArea::vertical().id_salt("browse_genres").show(ui, |ui| {
-                for (g, n) in counts {
-                    if browse_row(ui, IconKind::GlobeMusic, &g, &format!("{n} track{}", if n == 1 { "" } else { "s" }), palette).clicked() {
-                        ui_state.genre_filter = Some(g.clone());
+            let salt = if ui_state.browse_genres { "browse_genres" } else if ui_state.browse_years { "browse_years" } else { "browse_folders" };
+            egui::ScrollArea::vertical().id_salt(salt).show(ui, |ui| {
+                for (key, n) in counts {
+                    if browse_row(ui, IconKind::LibraryGrid, &key, &format!("{n} track{}", if n == 1 { "" } else { "s" }), palette).clicked() {
+                        if ui_state.browse_genres { ui_state.genre_filter = Some(key.clone()); }
+                        if ui_state.browse_years { ui_state.year_filter = Some(key.clone()); }
+                        if ui_state.browse_folders { ui_state.folder_filter = Some(key); }
                         ui_state.browse_genres = false;
+                        ui_state.browse_years = false;
+                        ui_state.browse_folders = false;
                         ui_state.browse_landing = false;
                         ui_state.section = LibrarySection::Songs;
                     }
@@ -298,34 +342,47 @@ pub fn show_library_view(ui: &mut Ui, library: &mut MediaLibrary, ui_state: &mut
             ui.add_space(8.0);
             let albums = library.album_groups().len();
             let artists = library.artist_summaries().len();
-            let hires = library.tracks.iter().filter(|t| t.is_hi_res_audio()).count();
-            let rows: [(IconKind, &str, String, u8); 8] = [
-                (IconKind::QueueList, "Playlists", format!("{} playlist{}", library.playlists.len(), if library.playlists.len() == 1 { "" } else { "s" }), 0),
+            let genres = library.tracks.iter().filter(|tr| !tr.genre.trim().is_empty())
+                .map(|tr| tr.genre.trim().to_lowercase()).collect::<std::collections::HashSet<_>>().len();
+            let years = library.tracks.iter().filter_map(|tr| tr.year.as_deref()).filter(|y| !y.trim().is_empty())
+                .collect::<std::collections::HashSet<_>>().len();
+            let mut folder_set: std::collections::BTreeSet<String> = library.watched_folders.iter().cloned().collect();
+            for tr in &library.tracks {
+                if let Some(f) = tr.file_path.as_deref().and_then(|p| std::path::Path::new(p).parent()) {
+                    folder_set.insert(f.to_string_lossy().to_string());
+                }
+            }
+            let rows: [(IconKind, &str, String, u8); 11] = [
+                (IconKind::Play, "Songs", format!("{} tracks", library.tracks.len()), 0),
                 (IconKind::PeopleGroup, "Artists", format!("{artists} artists"), 1),
                 (IconKind::LibraryGrid, "Albums", format!("{albums} albums"), 2),
-                (IconKind::Play, "Songs", format!("{} tracks", library.tracks.len()), 3),
-                (IconKind::Download, "Downloads", "Imported local files".into(), 4),
-                (IconKind::Waveform, "Hi-Res", format!("{hires} hi-res tracks"), 5),
-                (IconKind::PeopleGroup, "Album Artists", format!("{artists} artists"), 6),
-                (IconKind::GlobeMusic, "Genres", "Browse by genre tag".into(), 7),
+                (IconKind::PeopleGroup, "Album Artists", format!("{artists} artists"), 3),
+                (IconKind::GlobeMusic, "Genres", format!("{genres} genres"), 4),
+                (IconKind::LibraryGrid, "Years", format!("{years} years"), 5),
+                (IconKind::Download, "Folders", format!("{} folders", folder_set.len()), 6),
+                (IconKind::QueueList, "Playlists", format!("{} playlists", library.playlists.len()), 7),
+                (IconKind::Download, "Recently Added", format!("{} tracks", library.recently_added_tracks().len()), 8),
+                (IconKind::Waveform, "Recently Played", format!("{} tracks", library.recently_played_tracks().len()), 9),
+                (IconKind::StarFilled, "Most Played", format!("{} tracks", library.most_played_tracks().len()), 10),
             ];
-            egui::ScrollArea::vertical().id_salt("browse_categories").show(ui, |ui| {
+            let sb_edge = Rect::from_min_max(
+                Pos2::new(ui.max_rect().right() - 10.0, ui.max_rect().top()),
+                Pos2::new(ui.max_rect().right() + 16.0, ui.max_rect().bottom()),
+            );
+            egui::ScrollArea::vertical().id_salt("browse_categories").scroll_bar_rect(sb_edge).show(ui, |ui| {
                 for (icon, label, sub, idx) in rows {
                     if browse_row(ui, icon, label, &sub, palette).clicked() {
                         match idx {
-                            0 => { ui_state.section = LibrarySection::Playlists; ui_state.browse_landing = false; }
-                            1 | 6 => { ui_state.section = LibrarySection::Artists; ui_state.browse_landing = false; }
+                            0 | 3 => { ui_state.section = if idx == 0 { LibrarySection::Songs } else { LibrarySection::AlbumArtists }; ui_state.browse_landing = false; }
+                            1 => { ui_state.section = LibrarySection::Artists; ui_state.browse_landing = false; }
                             2 => { ui_state.section = LibrarySection::Albums; ui_state.browse_landing = false; }
-                            3 => { ui_state.section = LibrarySection::Songs; ui_state.browse_landing = false; }
-                            4 => {
-                                ui_state.section = LibrarySection::Songs;
-                                ui_state.search_query.clear();
-                                ui_state.favorites_only = false;
-                                ui_state.hi_res_only = false;
-                                ui_state.browse_landing = false;
-                            }
-                            5 => { ui_state.section = LibrarySection::Songs; ui_state.hi_res_only = true; ui_state.browse_landing = false; }
-                            _ => { ui_state.browse_genres = true; }
+                            4 => { ui_state.browse_genres = true; }
+                            5 => { ui_state.browse_years = true; }
+                            6 => { ui_state.browse_folders = true; }
+                            7 => { ui_state.section = LibrarySection::Playlists; ui_state.browse_landing = false; }
+                            8 => { ui_state.section = LibrarySection::Songs; ui_state.smart_filter = Some(SmartFilter::RecentlyAdded); ui_state.browse_landing = false; }
+                            9 => { ui_state.section = LibrarySection::Songs; ui_state.smart_filter = Some(SmartFilter::RecentlyPlayed); ui_state.browse_landing = false; }
+                            _ => { ui_state.section = LibrarySection::Songs; ui_state.smart_filter = Some(SmartFilter::MostPlayed); ui_state.browse_landing = false; }
                         }
                     }
                     ui.add_space(6.0);
@@ -355,6 +412,12 @@ pub fn show_library_view(ui: &mut Ui, library: &mut MediaLibrary, ui_state: &mut
         if ui.add(egui::Button::new(egui::RichText::new("‹ Browse").size(12.5)).fill(Color32::TRANSPARENT)).clicked() {
             ui_state.browse_landing = true;
             ui_state.browse_genres = false;
+            ui_state.browse_years = false;
+            ui_state.browse_folders = false;
+            ui_state.genre_filter = None;
+            ui_state.year_filter = None;
+            ui_state.folder_filter = None;
+            ui_state.smart_filter = None;
         }
         egui::Frame::new()
             .fill(Color32::from_rgb(30, 33, 40))
@@ -409,6 +472,43 @@ pub fn show_library_view(ui: &mut Ui, library: &mut MediaLibrary, ui_state: &mut
             }
             show_track_list(ui, &filtered, active_track_id, ui_state, badges, palette, &mut actions, &playlist_names, library);
         }
+        LibrarySection::Genres | LibrarySection::Years | LibrarySection::Folders
+        | LibrarySection::RecentlyAdded | LibrarySection::RecentlyPlayed | LibrarySection::MostPlayed => {
+            let mut filtered = library.filter_and_sort_tracks(&ui_state.search_query, ui_state.favorites_only, ui_state.hi_res_only, false, ui_state.min_stars, None, ui_state.sort_mode);
+            if let Some(y) = ui_state.year_filter.clone() {
+                filtered.retain(|t| t.year.as_deref().unwrap_or("").trim() == y.trim());
+            }
+            if let Some(f) = ui_state.folder_filter.clone() {
+                filtered.retain(|t| t.file_path.as_deref()
+                    .and_then(|p| std::path::Path::new(p).parent())
+                    .map(|p| p.to_string_lossy().to_string())
+                    .unwrap_or_default() == f);
+            }
+            if let Some(sf) = ui_state.smart_filter {
+                let list = match sf {
+                    SmartFilter::RecentlyAdded => library.recently_added_tracks(),
+                    SmartFilter::RecentlyPlayed => library.recently_played_tracks(),
+                    SmartFilter::MostPlayed => library.most_played_tracks(),
+                };
+                let ids: std::collections::HashSet<String> = list.iter().map(|t| t.id.clone()).collect();
+                filtered.retain(|t| ids.contains(&t.id));
+            }
+            if ui_state.year_filter.is_some() || ui_state.folder_filter.is_some() || ui_state.smart_filter.is_some() {
+                ui.horizontal(|ui| {
+                    let name = if let Some(sf) = ui_state.smart_filter {
+                        match sf { SmartFilter::RecentlyAdded => "Recently Added", SmartFilter::RecentlyPlayed => "Recently Played", SmartFilter::MostPlayed => "Most Played" }
+                    } else if let Some(y) = &ui_state.year_filter { y.as_str() }
+                    else if let Some(f) = &ui_state.folder_filter { f.as_str() } else { "" };
+                    ui.label(egui::RichText::new(name).size(13.0).color(palette.accent));
+                    if ui.small_button("Clear").clicked() {
+                        ui_state.year_filter = None;
+                        ui_state.folder_filter = None;
+                        ui_state.smart_filter = None;
+                    }
+                });
+            }
+            show_track_list(ui, &filtered, active_track_id, ui_state, badges, palette, &mut actions, &playlist_names, library);
+        }
         LibrarySection::Videos => {
             let filtered = library.filter_and_sort_tracks(&ui_state.search_query, ui_state.favorites_only, ui_state.hi_res_only, true, ui_state.min_stars, None, ui_state.sort_mode);
             show_track_list(ui, &filtered, active_track_id, ui_state, badges, palette, &mut actions, &playlist_names, library);
@@ -418,7 +518,7 @@ pub fn show_library_view(ui: &mut Ui, library: &mut MediaLibrary, ui_state: &mut
             let albums = MediaLibrary::group_albums(&filtered);
             show_album_grid(ui, &albums, ui_state, covers, palette, &mut actions);
         }
-        LibrarySection::Artists => {
+        LibrarySection::Artists | LibrarySection::AlbumArtists => {
             let search = ui_state.search_query.clone();
             show_artists_list(ui, library, ui_state, palette, &search, covers, artist_photos, &mut actions);
         }
