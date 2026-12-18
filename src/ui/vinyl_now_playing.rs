@@ -5,7 +5,7 @@ use crate::audio::player_controller::RepeatMode;
 use crate::audio::telemetry::PipelineSnapshot;
 use crate::ui::badges::HiResBadges;
 use crate::ui::icons::{draw_icon, IconKind};
-use crate::ui::theme::{paint_vertical_backdrop, AdaptivePalette};
+use crate::ui::theme::AdaptivePalette;
 use crate::ui::vinyl_renderer::VinylEngine;
 
 #[derive(Debug, Default)]
@@ -60,11 +60,11 @@ pub fn show_vinyl_now_playing(
     meta: &TrackDisplayMeta<'_>,
     snap: &PipelineSnapshot,
     album_gl_tex: Option<glow::Texture>,
+    cover_tex: Option<egui::TextureId>,
     badges: &HiResBadges,
 ) -> NowPlayingActions {
     let mut actions = NowPlayingActions::default();
     let full_rect = ui.max_rect();
-    paint_vertical_backdrop(ui.painter(), full_rect, palette.bg_top, palette.bg_bottom);
 
     // Responsive stage width: expands cleanly on wide monitors up to 960px instead of being stuck at 620px!
     let stage_w = (full_rect.width() * 0.90).clamp(480.0, 960.0);
@@ -111,13 +111,13 @@ pub fn show_vinyl_now_playing(
         palette.vinyl_secondary,
         palette.vinyl_highlight,
     ];
-    vinyl.paint_disc_in_rect(
-        &mut vinyl_child,
-        disc_rect,
-        None,
-        None,
-        album_cols,
-        album_gl_tex,
+    let _ = (album_cols, album_gl_tex);
+    // v1.9: the photographic vinyl record with the album art on its label.
+    crate::ui::glass_shell::paint_photo_record(
+        vinyl_child.painter(),
+        disc_center,
+        disc_r,
+        cover_tex,
     );
     vinyl.paint_rigid_tonearm(vinyl_child.painter(), disc_center, disc_r);
 

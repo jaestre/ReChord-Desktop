@@ -83,11 +83,11 @@ pub fn show_explore_view(
         ui.add_space(6.0);
         ui.horizontal_wrapped(|ui| {
             nav.show(ui);
-            ui.label(egui::RichText::new("Explore").size(26.0).strong().color(Color32::WHITE));
-            ui.add_space(14.0);
-            status_chip(ui, "YouTube Music", ytm_linked, Color32::from_rgb(235, 78, 82), &mut actions.open_account_security);
-            status_chip(ui, "Spotify", spotify_linked, Color32::from_rgb(30, 215, 96), &mut actions.open_account_security);
-            status_chip(ui, "Discord", discord_linked, Color32::from_rgb(104, 118, 255), &mut actions.open_account_security);
+            if !(ytm_linked && spotify_linked && discord_linked) {
+                status_chip(ui, "YouTube Music", ytm_linked, Color32::from_rgb(235, 78, 82), &mut actions.open_account_security);
+                status_chip(ui, "Spotify", spotify_linked, Color32::from_rgb(30, 215, 96), &mut actions.open_account_security);
+                status_chip(ui, "Discord", discord_linked, Color32::from_rgb(104, 118, 255), &mut actions.open_account_security);
+            }
             if !ytm_linked && ui.button(if state.ytm_link_pending { "Finish linking from browser" } else { "Link YouTube Music..." }).clicked() {
                 actions.auto_sign_in = true;
             }
@@ -213,8 +213,8 @@ pub fn show_explore_view(
                         col_ui.put(art, egui::Image::new((tex.id(), art.size())).corner_radius(CornerRadius::same(12)));
                     } else {
                         col_ui.painter().rect_filled(art, CornerRadius::same(12), Color32::from_rgb(28, 32, 42));
-                        col_ui.painter().circle_filled(art.center(), 20.0, Color32::from_white_alpha(28));
-                        col_ui.painter().text(art.center(), Align2::CENTER_CENTER, "▶", FontId::proportional(16.0), Color32::WHITE);
+                        col_ui.painter().circle_filled(art.center(), 14.0, Color32::from_white_alpha(28));
+                        col_ui.painter().text(art.center(), Align2::CENTER_CENTER, "▶", FontId::proportional(11.0), Color32::WHITE);
                     }
                     if t.is_hi_res_video() { badges.put_video_at(col_ui, Rect::from_min_size(Pos2::new(art.right() - 28.0, art.bottom() - 28.0), Vec2::splat(22.0))); }
                     else if t.is_hi_res_audio() { badges.put_audio_at(col_ui, Rect::from_min_size(Pos2::new(art.right() - 28.0, art.bottom() - 28.0), Vec2::splat(22.0))); }

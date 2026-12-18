@@ -155,3 +155,13 @@ The 1.9 tree (`ReChord 1.9/`, documented in its `REDESIGN_V1_9.md`) resolves sev
 - `BUILD_TITLE` was set back to `ReChord PC v1.08b` in `src/main.rs` as requested; `ReChord 1.9/REDESIGN_V1_9.md` documents the source redesign.
 - Cold reset on 2026-12-19: only the ReChord PC profile folders were renamed (`%APPDATA%\ReChordPC` and `%LOCALAPPDATA%\ReChordPC` -> `*.coldreset-20261218-210302`); no other app or add-on data was touched.
 - `cargo test --all-targets` PASS (5 unit + 1 bin + 12 spec); release build PASS; smoke launch PASS.
+
+
+### 5.11 Shell parity and the right-border overflow (2026-12-19, no cold reset)
+- The Screenshots renders were measured pixel-by-pixel against live client-area captures of the running app (the renders include the 29px OS title strip, so live captures compare at a +29px y offset).
+- **Right-border overflow root cause:** the Home stat-card row divided vailable_width into four cards, but egui also inserts the style's item_spacing.x (8px) between widgets, so the row was 24px wider than the stage. egui::Frame sizes its painted background from the content min_rect, so the stage frame grew 12px past the window and its right border was clipped off-screen. The Library FEATURED VINYL ALBUMS row had the same defect. Both rows now zero item_spacing.x, and the stage content runs inside a child ui so content overflow can never move the frame again. Verified at 1600, 1487, 1280 and 1024px wide.
+- The shared page-header search pill is clamped between the title and the avatar so it cannot overlap either at narrow widths (checked at 1024px).
+- Rail: hand-painted 240px card (12px radius, 1px #243254 border, ~10px inset), 44px nav rows, full-width active pill (208x38, fill #202e54, border #425c9c, 4px orange bar), 17px playlist swatches, 198x107 Listening Room card.
+- Stage: 1px border, 12px radius, 12px gutter, 23px inner margin. Bottom media bar is flat and full-width at 72px - no floating dock frame or gap.
+- Mobile: 56px header (28px logo, ReChord - Page, centred 540x35 search pill without Ctrl K, 36px avatar) and a 56px tab bar (six equal cells, the orange active cell covers the full cell height including the border row).
+- Now Playing keeps the 1.08 vinyl/poster views with the shared page header above them. The photographic ssets/quality/vinyl_record.png now paints the disc (album art on its label) and the library sleeves; ssets/quality/Tonearm.png is rotated about its gimbal pivot to follow the existing stylus physics.

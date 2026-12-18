@@ -55,9 +55,8 @@ pub fn show_settings_view(
         ui.add_space(6.0);
         ui.horizontal(|ui| {
             nav.show(ui);
-            ui.label(egui::RichText::new("Settings & Security").size(22.0).strong().color(Color32::WHITE));
         });
-        ui.add_space(10.0);
+        ui.add_space(6.0);
 
         settings_card(ui, "Manage Media Library", |ui| {
             ui.horizontal_wrapped(|ui| {

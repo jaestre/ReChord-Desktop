@@ -5,6 +5,60 @@ use egui::{Align2, Color32, CornerRadius, FontId, Painter, Pos2, Rect, Stroke, T
 
 use crate::ui::theme::{mix_color, AdaptivePalette};
 
+/// The photographic vinyl record shipped in `assets/quality/vinyl_record.png`
+/// (571x578, disc centred at 286/283 with a 264px radius, red label ~0.34R).
+const VINYL_RECORD_PNG: &[u8] = include_bytes!("../../assets/quality/vinyl_record.png");
+
+/// Loads an embedded PNG once per egui context and caches the texture handle.
+pub fn embedded_texture(ctx: &egui::Context, id: &str, bytes: &[u8]) -> Option<egui::TextureHandle> {
+    let key = egui::Id::new(id);
+    if let Some(tex) = ctx.data(|d| d.get_temp::<egui::TextureHandle>(key)) {
+        return Some(tex);
+    }
+    let img = image::load_from_memory(bytes).ok()?.to_rgba8();
+    let size = [img.width() as usize, img.height() as usize];
+    let color = egui::ColorImage::from_rgba_unmultiplied(size, img.as_raw());
+    let tex = ctx.load_texture(id, color, egui::TextureOptions::LINEAR);
+    ctx.data_mut(|d| d.insert_temp(key, tex.clone()));
+    Some(tex)
+}
+
+/// Paints the photographic record with album artwork stuck to its label.
+pub fn paint_photo_record(p: &Painter, center: Pos2, radius: f32, cover: Option<TextureId>) {
+    let Some(tex) = embedded_texture(p.ctx(), "vinyl_record_asset", VINYL_RECORD_PNG) else {
+        p.circle_filled(center, radius, Color32::from_rgb(15, 13, 22));
+        return;
+    };
+    let mut mesh = egui::Mesh::default();
+    mesh.texture_id = tex.id();
+    let n = 96usize;
+    let (uc, vc) = (286.0 / 571.0, 283.0 / 578.0);
+    let (urx, ury) = (264.0 / 571.0, 264.0 / 578.0);
+    mesh.vertices.push(egui::epaint::Vertex {
+        pos: center,
+        uv: Pos2::new(uc, vc),
+        color: Color32::WHITE,
+    });
+    for i in 0..=n {
+        let a = i as f32 / n as f32 * std::f32::consts::TAU;
+        let (s, c) = a.sin_cos();
+        mesh.vertices.push(egui::epaint::Vertex {
+            pos: center + Vec2::new(c * radius, s * radius),
+            uv: Pos2::new(uc + c * urx, vc + s * ury),
+            color: Color32::WHITE,
+        });
+    }
+    for i in 0..n {
+        mesh.add_triangle(0, 1 + i as u32, 2 + i as u32);
+    }
+    p.add(egui::Shape::mesh(mesh));
+    if let Some(cov) = cover {
+        paint_circular_texture(p, center, radius * 0.335, cov, Color32::WHITE);
+    }
+    p.circle_stroke(center, radius, Stroke::new(1.0, Color32::from_white_alpha(20)));
+    p.circle_filled(center, (radius * 0.012).max(1.5), Color32::from_rgb(12, 12, 16));
+}
+
 /// Dim glass tile: the toned-down shine from the approved render.
 pub fn paint_glass_card(ui: &Ui, rect: Rect, hovered: bool, radius: u8) {
     let p = ui.painter();
@@ -205,15 +259,10 @@ pub fn paint_sleeve(
 ) {
     let sleeve_w = rect.width() * 0.62;
     let sleeve = Rect::from_min_size(rect.min, Vec2::new(sleeve_w, rect.height()));
-    // Record behind the sleeve.
+    // Record behind the sleeve: the photographic vinyl asset.
     let disc_r = rect.height() * 0.46;
     let disc_c = Pos2::new(sleeve.right() + disc_r * 0.55, rect.center().y);
-    p.circle_filled(disc_c, disc_r, Color32::from_rgb(18, 16, 26));
-    for i in 1..=6 {
-        p.circle_stroke(disc_c, disc_r * (0.36 + i as f32 * 0.10), Stroke::new(1.0, Color32::from_white_alpha(8)));
-    }
-    p.circle_filled(disc_c, disc_r * 0.30, mix_color(palette.button_fill, palette.accent, 0.5));
-    p.circle_filled(disc_c, disc_r * 0.05, Color32::from_rgb(10, 8, 16));
+    paint_photo_record(p, disc_c, disc_r, None);
     // Sleeve.
     if let Some(tex) = cover {
         p.image(tex, sleeve, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
