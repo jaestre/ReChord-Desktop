@@ -287,6 +287,8 @@ struct ReChordApp {
  album_egui_tex: Option<egui::TextureHandle>,
  /// v1.08b: signed-in YouTube Music profile picture for the header chip.
  ytm_avatar_tex: Option<egui::TextureHandle>,
+ /// The cached profile photo is loaded once per launch.
+ avatar_cache_tried: bool,
  loaded_art_track_id: Option<String>,
 
  lyrics: SyncedLyrics,
@@ -487,6 +489,7 @@ impl ReChordApp {
  album_gl_tex: None,
  album_egui_tex: None,
  ytm_avatar_tex: None,
+ avatar_cache_tried: false,
  loaded_art_track_id: None,
  lyrics: SyncedLyrics::default(),
  lyrics_loading: false,
@@ -665,8 +668,10 @@ impl ReChordApp {
 
  // No linked YouTube Music or Spotify account -> mandatory setup prompt.
  app.setup_gate_active = !app.vault.has_ytm() && !app.vault.has_spotify();
- // v1.08b: load the signed-in YouTube Music profile picture off the UI thread.
- if app.vault.has_ytm() {
+ // Profile picture: reuse the cached photo once it exists - a linked picture
+ // is never re-synced. Only a missing cache triggers a fetch.
+ let avatar_cache = data_root_dir().join("cache").join("account_avatar.png");
+ if !avatar_cache.exists() && app.vault.has_ytm() {
  let tx = app.bg_tx.clone();
  let cookie = app.vault.ytm_cookie_header.clone();
  thread::spawn(move || {
@@ -2355,6 +2360,23 @@ impl ReChordApp {
  }
  }
 
+ // Load the cached profile photo once (no re-sync once linked).
+ if !self.avatar_cache_tried {
+ self.avatar_cache_tried = true;
+ if self.ytm_avatar_tex.is_none() {
+ if let Ok(bytes) = std::fs::read(data_root_dir().join("cache").join("account_avatar.png")) {
+ if let Ok(img) = image::load_from_memory(&bytes) {
+ let rgba = img.to_rgba8();
+ self.ytm_avatar_tex = Some(ctx.load_texture(
+ "ytm_profile_avatar",
+ egui::ColorImage::from_rgba_unmultiplied([rgba.width() as usize, rgba.height() as usize], rgba.as_raw()),
+ egui::TextureOptions::LINEAR,
+ ));
+ }
+ }
+ }
+ }
+
  while let Ok(res) = self.bg_rx.try_recv() {
  match res {
  BgTaskResult::LyricsLoaded { track_id, lyrics } => {
@@ -2569,6 +2591,10 @@ impl ReChordApp {
  if let Some(bytes) = bytes {
  if let Ok(img) = image::load_from_memory(&bytes) {
  let rgba = img.to_rgba8();
+ // Persist the picture so it is linked once and never re-synced.
+ let cache = data_root_dir().join("cache");
+ let _ = std::fs::create_dir_all(&cache);
+ let _ = std::fs::write(cache.join("account_avatar.png"), &bytes);
  let tex = ctx.load_texture(
  "ytm_profile_avatar",
  egui::ColorImage::from_rgba_unmultiplied([rgba.width() as usize, rgba.height() as usize], rgba.as_raw()),
