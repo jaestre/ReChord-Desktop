@@ -869,7 +869,6 @@ impl ReChordApp {
  /// v1.9 shared page header: title, centred search pill and profile avatar.
  fn page_header(&mut self, ui: &mut egui::Ui, title: &str, with_search: bool) {
  let avatar_tex = self.ytm_avatar_tex.as_ref().map(|t| t.id());
- let brand_tex = if avatar_tex.is_none() { Some(self.rechord_icon_texture(ui.ctx()).id()) } else { None };
  let mut go_search = false;
  ui.horizontal(|ui| {
  let (title_text, title_size) = if self.config.android_ui { (format!("ReChord · {title}"), 18.0_f32) } else { (title.to_string(), 28.0_f32) };
@@ -879,7 +878,7 @@ impl ReChordApp {
  let (av, _) = ui.allocate_exact_size(egui::Vec2::splat(34.0), egui::Sense::hover());
  let p = ui.painter();
  if let Some(tex) = avatar_tex { paint_circular_texture(p, av.center(), 17.0, tex, egui::Color32::WHITE); }
- else if let Some(tex) = brand_tex { p.image(tex, av, egui::Rect::from_min_max(egui::Pos2::ZERO, egui::Pos2::new(1.0, 1.0)), egui::Color32::WHITE); }
+ else { p.circle_filled(av.center(), 17.0, egui::Color32::from_rgb(60, 76, 104)); draw_icon(p, IconKind::Person, av.center(), 6.5, egui::Color32::WHITE); }
  p.circle_stroke(av.center(), 17.0, egui::Stroke::new(1.0, OBSIDIAN_BORDER));
  });
  return;
@@ -899,8 +898,9 @@ impl ReChordApp {
  let p = ui.painter();
  if let Some(tex) = avatar_tex {
  paint_circular_texture(p, av.center(), 17.0, tex, egui::Color32::WHITE);
- } else if let Some(tex) = brand_tex {
- p.image(tex, av, egui::Rect::from_min_max(egui::Pos2::ZERO, egui::Pos2::new(1.0, 1.0)), egui::Color32::WHITE);
+ } else {
+ p.circle_filled(av.center(), 17.0, egui::Color32::from_rgb(60, 76, 104));
+ draw_icon(p, IconKind::Person, av.center(), 6.5, egui::Color32::WHITE);
  }
  p.circle_stroke(av.center(), 17.0, egui::Stroke::new(1.0, OBSIDIAN_BORDER));
  });
@@ -4126,7 +4126,29 @@ impl eframe::App for ReChordApp {
  // open_video_file intentionally unwired: videos open from Media Library > Videos.
  } else {
 
- let actions = self.show_now_playing_v19(ui, &snap_clone, progress_01, &elapsed_str, &duration_str);
+ let (lyric_lead, lyric_rest) = if self.lyrics.lines.is_empty() {
+ (
+ String::new(),
+ if cur_track.is_some() { "Tap to open Synced Lyrics".into() } else { "Open Media Library or Explore to play songs".into() },
+ )
+ } else {
+ self.lyrics.active_preview_split(pos_ms, self.config.lyrics_offset_ms, self.config.romanize_cjk_lyrics)
+ };
+ let meta = TrackDisplayMeta {
+ title: cur_title, artist: cur_artist, album: cur_album, source_subtitle: cur_source,
+ active_lyric_lead: &lyric_lead, active_lyric_rest: &lyric_rest,
+ is_playing: self.player.is_playing,
+ is_liked: cur_track.as_ref().map(|t| t.favorite).unwrap_or(false),
+ star_rating: cur_track.as_ref().map(|t| t.star_rating).unwrap_or(0),
+ shuffle: self.player.shuffle, repeat_mode: self.player.repeat, progress_01,
+ elapsed_str: &elapsed_str, duration_str: &duration_str, volume_01: self.player.volume_01,
+ full_disc_mode: self.config.vinyl_full_disc_mode,
+ listen_together_active: self.listen_together.role != ListenRole::Idle,
+ };
+ let actions = match self.layout {
+ PlayerLayout::Vinyl => show_vinyl_now_playing(ui, &self.vinyl, &self.palette, &meta, &snap_clone, self.album_gl_tex, &self.badges),
+ PlayerLayout::Poster => show_poster_now_playing(ui, &self.palette, &meta, &snap_clone, self.album_egui_tex.as_ref().map(|t| t.id()), self.elapsed_anim_secs, &self.badges),
+ };
 
  if actions.toggle_play {
  self.player.toggle_play_pause();
