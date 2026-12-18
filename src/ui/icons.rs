@@ -50,6 +50,19 @@ pub enum IconKind {
     RecordCrate,
     Microphone,
     Tidal,
+    // v1.9 shell glyphs (match the sandbox renders).
+    MusicNote,
+    Disc,
+    Person,
+    Calendar,
+    Folder,
+    PlaylistLines,
+    BadgeSeal,
+    Clock,
+    TrendUp,
+    ExploreGrid,
+    AlbumArtist,
+    GenreCluster,
 }
 
 impl IconKind {
@@ -679,6 +692,93 @@ pub fn draw_icon(painter: &Painter, kind: IconKind, c: Pos2, r: f32, color: Colo
             painter.line_segment([stand, pt(6.4, 20.6)], stroke);
             painter.line_segment([stand, pt(12.0, 20.6)], stroke);
             painter.line_segment([stand, pt(9.2, 20.6)], stroke);
+        }
+        IconKind::MusicNote => {
+            painter.line_segment([Pos2::new(c.x + r * 0.30, c.y - r * 0.60), Pos2::new(c.x + r * 0.30, c.y + r * 0.28)], stroke);
+            painter.line_segment([Pos2::new(c.x - r * 0.22, c.y - r * 0.42), Pos2::new(c.x - r * 0.22, c.y + r * 0.40)], stroke);
+            painter.line_segment([Pos2::new(c.x + r * 0.30, c.y - r * 0.60), Pos2::new(c.x - r * 0.22, c.y - r * 0.42)], stroke);
+            painter.circle_filled(Pos2::new(c.x + r * 0.12, c.y + r * 0.34), r * 0.24, color);
+            painter.circle_filled(Pos2::new(c.x - r * 0.40, c.y + r * 0.46), r * 0.24, color);
+        }
+        IconKind::Disc => {
+            painter.circle_stroke(c, r * 0.72, stroke);
+            painter.circle_stroke(c, r * 0.30, stroke);
+            painter.circle_filled(c, r * 0.10, color);
+        }
+        IconKind::Person => {
+            painter.circle_filled(Pos2::new(c.x, c.y - r * 0.34), r * 0.26, color);
+            let mut arc = Vec::new();
+            for i in 0..=16 {
+                let a = std::f32::consts::PI + i as f32 / 16.0 * std::f32::consts::PI;
+                arc.push(Pos2::new(c.x + a.cos() * r * 0.52, c.y + r * 0.22 + a.sin() * r * 0.42));
+            }
+            painter.add(egui::Shape::convex_polygon(arc, color, Stroke::NONE));
+        }
+        IconKind::Calendar => {
+            let body = Rect::from_center_size(c, Vec2::new(r * 1.24, r * 1.12));
+            painter.rect_stroke(body, CornerRadius::same(2), stroke, egui::StrokeKind::Middle);
+            painter.line_segment([Pos2::new(body.left(), body.top() + r * 0.34), Pos2::new(body.right(), body.top() + r * 0.34)], stroke);
+            painter.line_segment([Pos2::new(body.left() + r * 0.30, body.top() - r * 0.14), Pos2::new(body.left() + r * 0.30, body.top() + r * 0.12)], stroke);
+            painter.line_segment([Pos2::new(body.right() - r * 0.30, body.top() - r * 0.14), Pos2::new(body.right() - r * 0.30, body.top() + r * 0.12)], stroke);
+        }
+        IconKind::Folder => {
+            let body = Rect::from_min_max(Pos2::new(c.x - r * 0.66, c.y - r * 0.34), Pos2::new(c.x + r * 0.66, c.y + r * 0.52));
+            painter.rect_filled(Rect::from_min_max(Pos2::new(body.left(), body.top() - r * 0.18), Pos2::new(body.left() + r * 0.56, body.top() + r * 0.06)), CornerRadius::same(2), color);
+            painter.rect_filled(body, CornerRadius::same(2), color);
+        }
+        IconKind::PlaylistLines => {
+            painter.circle_filled(Pos2::new(c.x - r * 0.42, c.y - r * 0.34), r * 0.13, color);
+            painter.line_segment([Pos2::new(c.x - r * 0.16, c.y - r * 0.34), Pos2::new(c.x + r * 0.60, c.y - r * 0.34)], stroke);
+            painter.line_segment([Pos2::new(c.x - r * 0.60, c.y), Pos2::new(c.x + r * 0.44, c.y)], stroke);
+            painter.line_segment([Pos2::new(c.x - r * 0.60, c.y + r * 0.34), Pos2::new(c.x + r * 0.20, c.y + r * 0.34)], stroke);
+            painter.line_segment([Pos2::new(c.x + r * 0.36, c.y + r * 0.18), Pos2::new(c.x + r * 0.36, c.y + r * 0.60)], stroke);
+            painter.circle_filled(Pos2::new(c.x + r * 0.20, c.y + r * 0.62), r * 0.16, color);
+        }
+        IconKind::BadgeSeal => {
+            let pts: Vec<Pos2> = (0..12).map(|i| {
+                let a = i as f32 / 12.0 * std::f32::consts::TAU;
+                let rr = if i % 2 == 0 { r * 0.72 } else { r * 0.56 };
+                Pos2::new(c.x + a.cos() * rr, c.y + a.sin() * rr)
+            }).collect();
+            painter.add(egui::Shape::convex_polygon(pts, color, Stroke::NONE));
+            painter.circle_filled(c, r * 0.30, Color32::from_rgb(20, 26, 44));
+        }
+        IconKind::Clock => {
+            painter.circle_stroke(c, r * 0.66, stroke);
+            painter.line_segment([c, Pos2::new(c.x, c.y - r * 0.34)], stroke);
+            painter.line_segment([c, Pos2::new(c.x + r * 0.24, c.y + r * 0.14)], stroke);
+        }
+        IconKind::TrendUp => {
+            painter.line_segment([Pos2::new(c.x - r * 0.56, c.y + r * 0.40), Pos2::new(c.x + r * 0.48, c.y - r * 0.40)], stroke);
+            painter.line_segment([Pos2::new(c.x + r * 0.10, c.y - r * 0.40), Pos2::new(c.x + r * 0.48, c.y - r * 0.40)], stroke);
+            painter.line_segment([Pos2::new(c.x + r * 0.48, c.y - r * 0.40), Pos2::new(c.x + r * 0.48, c.y - r * 0.02)], stroke);
+        }
+        IconKind::ExploreGrid => {
+            let s = r * 0.52;
+            for (dx, dy) in [(-1.0_f32, -1.0_f32), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)] {
+                let rr = Rect::from_center_size(Pos2::new(c.x + dx * s * 0.62, c.y + dy * s * 0.62), Vec2::splat(s));
+                painter.rect_stroke(rr, CornerRadius::same(2), stroke, egui::StrokeKind::Middle);
+            }
+        }
+        IconKind::AlbumArtist => {
+            let art = Rect::from_min_max(Pos2::new(c.x - r * 0.66, c.y - r * 0.52), Pos2::new(c.x + r * 0.26, c.y + r * 0.34));
+            painter.rect_stroke(art, CornerRadius::same(2), stroke, egui::StrokeKind::Middle);
+            painter.circle_filled(Pos2::new(c.x + r * 0.50, c.y + r * 0.10), r * 0.22, color);
+            let mut arc = Vec::new();
+            for i in 0..=12 {
+                let a = std::f32::consts::PI + i as f32 / 12.0 * std::f32::consts::PI;
+                arc.push(Pos2::new(c.x + r * 0.50 + a.cos() * r * 0.38, c.y + r * 0.44 + a.sin() * r * 0.32));
+            }
+            painter.add(egui::Shape::convex_polygon(arc, color, Stroke::NONE));
+        }
+        IconKind::GenreCluster => {
+            painter.add(egui::Shape::convex_polygon(vec![
+                Pos2::new(c.x - r * 0.62, c.y + r * 0.40),
+                Pos2::new(c.x - r * 0.10, c.y - r * 0.50),
+                Pos2::new(c.x + r * 0.34, c.y + r * 0.40),
+            ], color, Stroke::NONE));
+            painter.circle_filled(Pos2::new(c.x + r * 0.46, c.y + r * 0.12), r * 0.26, color.gamma_multiply(0.8));
+            painter.circle_filled(Pos2::new(c.x + r * 0.46, c.y + r * 0.12), r * 0.10, Color32::from_rgb(20, 26, 44));
         }
         IconKind::Tidal => {
             // TIDAL mark: three diamonds in a row, one below the middle.

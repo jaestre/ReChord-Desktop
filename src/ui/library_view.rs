@@ -3,7 +3,8 @@ use egui::{Color32, CornerRadius, Margin, Pos2, Rect, Sense, Stroke, TextureHand
 use crate::library::{artist_key, primary_artist_name, AlbumGroup, ArtistSummary, LibrarySortMode, MediaLibrary, SmartPlaylistKind, TrackEntry};
 use crate::ui::badges::{source_quality_badge, source_tag_badge, HiResBadges};
 use crate::ui::icons::{draw_icon, IconKind};
-use crate::ui::theme::{mix_color, paint_vertical_backdrop, AdaptivePalette};
+use crate::ui::theme::{mix_color, AdaptivePalette, OBSIDIAN_BORDER, OBSIDIAN_CARD, OBSIDIAN_CARD_ALT, RECHORD_ORANGE};
+use crate::ui::glass_shell::paint_sleeve;
 use crate::ui::NavHeader;
 
 /// v1.05 rebuild: Media Library sub-sections shown in the nav rail.
@@ -220,49 +221,45 @@ fn track_context_menu(resp: &egui::Response, track: &TrackEntry, ui_state: &mut 
     if reveal { reveal_in_explorer(track); }
 }
 
-/// v1.08b: one row of the Media Library category browser.
+/// v1.9 one row of a category drill-down list.
 fn browse_row(ui: &mut Ui, icon: IconKind, label: &str, sub: &str, palette: &AdaptivePalette) -> egui::Response {
-    let width = ui.available_width();
-    let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, 54.0), Sense::click());
-    let fill = if resp.hovered() {
-        Color32::from_rgba_unmultiplied(38, 50, 72, 210)
-    } else {
-        Color32::from_rgba_unmultiplied(22, 30, 46, 200)
-    };
-    ui.painter().rect_filled(rect, CornerRadius::same(14), fill);
-    ui.painter().rect_stroke(rect, CornerRadius::same(14), Stroke::new(1.0, Color32::from_white_alpha(18)), egui::StrokeKind::Inside);
-    draw_icon(ui.painter(), icon, Pos2::new(rect.left() + 26.0, rect.center().y), 9.0, if resp.hovered() { Color32::WHITE } else { palette.accent_soft });
-    ui.painter().text(Pos2::new(rect.left() + 50.0, rect.center().y - 7.0), egui::Align2::LEFT_CENTER, label, egui::FontId::proportional(15.0), Color32::WHITE);
-    ui.painter().text(Pos2::new(rect.left() + 50.0, rect.center().y + 10.0), egui::Align2::LEFT_CENTER, sub, egui::FontId::proportional(11.0), Color32::from_gray(150));
-    draw_icon(ui.painter(), IconKind::ChevronRight, Pos2::new(rect.right() - 24.0, rect.center().y), 7.0, Color32::from_gray(150));
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 52.0), Sense::click());
+    let p = ui.painter();
+    p.rect_filled(rect, CornerRadius::same(10), if resp.hovered() { OBSIDIAN_CARD_ALT } else { OBSIDIAN_CARD });
+    p.rect_stroke(rect, CornerRadius::same(10), Stroke::new(1.0, OBSIDIAN_BORDER), egui::StrokeKind::Inside);
+    let boxr = Rect::from_center_size(Pos2::new(rect.left() + 28.0, rect.center().y), Vec2::splat(32.0));
+    p.rect_filled(boxr, CornerRadius::same(8), Color32::from_rgb(31, 43, 71));
+    draw_icon(p, icon, boxr.center(), 8.0, Color32::from_gray(220));
+    p.text(Pos2::new(rect.left() + 54.0, rect.center().y - 7.0), egui::Align2::LEFT_CENTER, label, egui::FontId::proportional(14.5), Color32::WHITE);
+    p.text(Pos2::new(rect.left() + 54.0, rect.center().y + 10.0), egui::Align2::LEFT_CENTER, sub, egui::FontId::proportional(10.5), Color32::from_gray(145));
+    draw_icon(p, IconKind::ChevronRight, Pos2::new(rect.right() - 20.0, rect.center().y), 6.5, Color32::from_gray(130));
+    resp
+}
+
+/// v1.9 category tile: icon chip, label and count in a rounded obsidian card.
+fn category_tile(ui: &mut Ui, icon: IconKind, label: &str, sub: &str) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 64.0), Sense::click());
+    let p = ui.painter();
+    p.rect_filled(rect, CornerRadius::same(10), if resp.hovered() { OBSIDIAN_CARD_ALT } else { OBSIDIAN_CARD });
+    p.rect_stroke(rect, CornerRadius::same(10), Stroke::new(1.0, OBSIDIAN_BORDER), egui::StrokeKind::Inside);
+    let chip = Rect::from_center_size(Pos2::new(rect.left() + 30.0, rect.center().y), Vec2::splat(34.0));
+    p.rect_filled(chip, CornerRadius::same(9), Color32::from_rgb(31, 43, 71));
+    draw_icon(p, icon, chip.center(), 8.0, Color32::from_gray(225));
+    p.text(Pos2::new(rect.left() + 56.0, rect.center().y - 8.0), egui::Align2::LEFT_CENTER, label, egui::FontId::proportional(14.5), Color32::WHITE);
+    p.text(Pos2::new(rect.left() + 56.0, rect.center().y + 10.0), egui::Align2::LEFT_CENTER, sub, egui::FontId::proportional(10.5), Color32::from_gray(145));
     resp
 }
 
 pub fn show_library_view(ui: &mut Ui, library: &mut MediaLibrary, ui_state: &mut LibraryUiState, active_track_id: Option<&str>, badges: &HiResBadges, palette: &AdaptivePalette, covers: &HashMap<String, TextureHandle>, android_tabs: bool, nav: &mut NavHeader, artist_photos: &HashMap<String, TextureHandle>) -> LibraryActions {
     let mut actions = LibraryActions::default();
-    ui.add_space(6.0);
-    if android_tabs {
-        // Android-style fading wash behind the header.
-        let wash_rect = Rect::from_min_size(ui.cursor().min, Vec2::new(ui.available_width(), 132.0));
-        paint_vertical_backdrop(ui.painter(), wash_rect, palette.accent.gamma_multiply(0.20), Color32::TRANSPARENT);
-    }
-    ui.horizontal_wrapped(|ui| {
+    ui.horizontal(|ui| {
         nav.show(ui);
-        ui.label(egui::RichText::new("Media Library").size(22.0).strong().color(Color32::WHITE));
-        ui.add_space(10.0);
-        ui.label(egui::RichText::new(format!("{} tracks · {} albums", library.tracks.len(), library.album_groups().len())).size(12.5).color(Color32::from_gray(165)));
-        ui.add_space(10.0);
-        ui.label(egui::RichText::new(ui_state.section.label()).size(12.5).strong().color(palette.accent));
-        if android_tabs {
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                // v1.08: TIDAL-style grey search bar where the logo used to be.
-                let (pill, pill_resp) = ui.allocate_exact_size(Vec2::new(220.0, 28.0), Sense::click());
-                ui.painter().rect_filled(pill, CornerRadius::same(14), Color32::from_rgb(30, 33, 40));
-                draw_icon(ui.painter(), IconKind::SearchGlass, Pos2::new(pill.left() + 16.0, pill.center().y), 7.0, Color32::from_gray(180));
-                ui.painter().text(Pos2::new(pill.left() + 30.0, pill.center().y), egui::Align2::LEFT_CENTER, "Search", egui::FontId::proportional(11.5), Color32::from_gray(150));
-                if pill_resp.clicked() { actions.open_search = true; }
-            });
+        ui.label(egui::RichText::new("Library").size(28.0).strong().color(Color32::WHITE));
+        if !ui_state.browse_landing {
+            ui.label(egui::RichText::new(format!("· {}", ui_state.section.label())).size(20.0).color(Color32::from_gray(150)));
         }
+        ui.add_space(10.0);
+        ui.label(egui::RichText::new(format!("{} tracks · {} albums", library.tracks.len(), library.album_groups().len())).size(12.5).color(Color32::from_gray(150)));
     });
     if !ui_state.status_message.is_empty() { ui.label(egui::RichText::new(&ui_state.status_message).size(12.0).color(Color32::from_rgb(92, 224, 148))); }
     ui.add_space(8.0);
@@ -284,9 +281,9 @@ pub fn show_library_view(ui: &mut Ui, library: &mut MediaLibrary, ui_state: &mut
         return actions;
     }
 
-    // v1.08b: category browser as the Media Library's default view - 11 categories.
+    // v1.9 category browser: all 12 categories and the featured vinyl shelf.
     if ui_state.browse_landing && ui_state.open_album.is_none() && ui_state.open_artist.is_none() {
-        ui.add_space(4.0);
+        ui.add_space(2.0);
         let drill_title = if ui_state.browse_genres { Some("Genres") }
             else if ui_state.browse_years { Some("Years") }
             else if ui_state.browse_folders { Some("Folders") }
@@ -300,7 +297,7 @@ pub fn show_library_view(ui: &mut Ui, library: &mut MediaLibrary, ui_state: &mut
                 }
                 ui.label(egui::RichText::new(title).size(20.0).strong().color(Color32::WHITE));
             });
-            ui.add_space(6.0);
+            ui.add_space(4.0);
             let mut counts: std::collections::BTreeMap<String, usize> = std::collections::BTreeMap::new();
             for tr in &library.tracks {
                 let key = if ui_state.browse_genres {
@@ -316,7 +313,7 @@ pub fn show_library_view(ui: &mut Ui, library: &mut MediaLibrary, ui_state: &mut
                 if !key.is_empty() { *counts.entry(key).or_insert(0) += 1; }
             }
             if counts.is_empty() {
-                ui.label(egui::RichText::new("Nothing tagged here yet.").size(14.0).color(Color32::from_gray(170)));
+                ui.label(egui::RichText::new("Nothing tagged here yet.").size(13.0).color(Color32::from_gray(150)));
             }
             let salt = if ui_state.browse_genres { "browse_genres" } else if ui_state.browse_years { "browse_years" } else { "browse_folders" };
             egui::ScrollArea::vertical().id_salt(salt).show(ui, |ui| {
@@ -335,11 +332,8 @@ pub fn show_library_view(ui: &mut Ui, library: &mut MediaLibrary, ui_state: &mut
                 }
             });
         } else {
-            ui.horizontal(|ui| {
-                ui.label(egui::RichText::new("Browse").size(24.0).strong().color(Color32::WHITE));
-                ui.label(egui::RichText::new("Pick a category to open your collection").size(13.0).color(Color32::from_gray(165)));
-            });
-            ui.add_space(8.0);
+            ui.label(egui::RichText::new("MEDIA LIBRARY · ALL 12 CATEGORIES").size(11.0).strong().color(Color32::from_gray(145)));
+            ui.add_space(6.0);
             let albums = library.album_groups().len();
             let artists = library.artist_summaries().len();
             let genres = library.tracks.iter().filter(|tr| !tr.genre.trim().is_empty())
@@ -352,41 +346,83 @@ pub fn show_library_view(ui: &mut Ui, library: &mut MediaLibrary, ui_state: &mut
                     folder_set.insert(f.to_string_lossy().to_string());
                 }
             }
-            let rows: [(IconKind, &str, String, u8); 11] = [
-                (IconKind::Play, "Songs", format!("{} tracks", library.tracks.len()), 0),
-                (IconKind::PeopleGroup, "Artists", format!("{artists} artists"), 1),
-                (IconKind::LibraryGrid, "Albums", format!("{albums} albums"), 2),
-                (IconKind::PeopleGroup, "Album Artists", format!("{artists} artists"), 3),
-                (IconKind::GlobeMusic, "Genres", format!("{genres} genres"), 4),
-                (IconKind::LibraryGrid, "Years", format!("{years} years"), 5),
-                (IconKind::Download, "Folders", format!("{} folders", folder_set.len()), 6),
-                (IconKind::QueueList, "Playlists", format!("{} playlists", library.playlists.len()), 7),
-                (IconKind::Download, "Recently Added", format!("{} tracks", library.recently_added_tracks().len()), 8),
-                (IconKind::Waveform, "Recently Played", format!("{} tracks", library.recently_played_tracks().len()), 9),
-                (IconKind::StarFilled, "Most Played", format!("{} tracks", library.most_played_tracks().len()), 10),
+            let hires = library.tracks.iter().filter(|tr| tr.is_hi_res_audio()).count();
+            let cats: [(&str, String, IconKind); 12] = [
+                ("Songs", format!("{} songs", library.tracks.len()), IconKind::MusicNote),
+                ("Hi-Res", format!("{hires} songs"), IconKind::Waveform),
+                ("Albums", format!("{albums} albums"), IconKind::Disc),
+                ("Artists", format!("{artists} artists"), IconKind::Person),
+                ("Album Artists", format!("{artists} artists"), IconKind::AlbumArtist),
+                ("Genres", format!("{genres} genres"), IconKind::GenreCluster),
+                ("Years", format!("{years} years"), IconKind::Calendar),
+                ("Folders", format!("{} folders", folder_set.len()), IconKind::Folder),
+                ("Playlists", format!("{} playlists", library.playlists.len()), IconKind::PlaylistLines),
+                ("Recently Added", format!("{} songs", library.recently_added_tracks().len()), IconKind::BadgeSeal),
+                ("Recently Played", format!("{} songs", library.recently_played_tracks().len()), IconKind::Clock),
+                ("Most Played", format!("{} songs", library.most_played_tracks().len()), IconKind::TrendUp),
             ];
             let sb_edge = Rect::from_min_max(
                 Pos2::new(ui.max_rect().right() - 10.0, ui.max_rect().top()),
                 Pos2::new(ui.max_rect().right(), ui.max_rect().bottom()),
             );
-            egui::ScrollArea::vertical().id_salt("browse_categories").scroll_bar_rect(sb_edge).show(ui, |ui| {
-                for (icon, label, sub, idx) in rows {
-                    if browse_row(ui, icon, label, &sub, palette).clicked() {
-                        match idx {
-                            0 | 3 => { ui_state.section = if idx == 0 { LibrarySection::Songs } else { LibrarySection::AlbumArtists }; ui_state.browse_landing = false; }
-                            1 => { ui_state.section = LibrarySection::Artists; ui_state.browse_landing = false; }
-                            2 => { ui_state.section = LibrarySection::Albums; ui_state.browse_landing = false; }
-                            4 => { ui_state.browse_genres = true; }
-                            5 => { ui_state.browse_years = true; }
-                            6 => { ui_state.browse_folders = true; }
-                            7 => { ui_state.section = LibrarySection::Playlists; ui_state.browse_landing = false; }
-                            8 => { ui_state.section = LibrarySection::Songs; ui_state.smart_filter = Some(SmartFilter::RecentlyAdded); ui_state.browse_landing = false; }
-                            9 => { ui_state.section = LibrarySection::Songs; ui_state.smart_filter = Some(SmartFilter::RecentlyPlayed); ui_state.browse_landing = false; }
-                            _ => { ui_state.section = LibrarySection::Songs; ui_state.smart_filter = Some(SmartFilter::MostPlayed); ui_state.browse_landing = false; }
+            egui::ScrollArea::vertical().id_salt("v19_browse_categories").auto_shrink([false, false]).scroll_bar_rect(sb_edge).show(ui, |ui| {
+                let gap = 10.0;
+                let tile_w = ((ui.available_width() - gap * 2.0) / 3.0).max(180.0);
+                let mut picked: Option<usize> = None;
+                for (row_idx, chunk) in cats.chunks(3).enumerate() {
+                    ui.horizontal(|ui| {
+                        for (col, (label, sub, icon)) in chunk.iter().enumerate() {
+                            let idx = row_idx * 3 + col;
+                            let (cell, _) = ui.allocate_exact_size(Vec2::new(tile_w, 64.0), Sense::hover());
+                            let mut child = ui.new_child(egui::UiBuilder::new().max_rect(cell));
+                            if category_tile(&mut child, *icon, label, sub).clicked() { picked = Some(idx); }
+                            if idx == 1 { // Hi-Res tile carries the Hi-Res sticker
+                                badges.put_audio_at(ui, Rect::from_center_size(Pos2::new(cell.right() - 28.0, cell.center().y), Vec2::splat(26.0)));
+                            }
                         }
-                    }
-                    ui.add_space(6.0);
+                    });
+                    ui.add_space(gap);
                 }
+                if let Some(idx) = picked {
+                    match idx {
+                        0 => { ui_state.section = LibrarySection::Songs; ui_state.browse_landing = false; }
+                        1 => { ui_state.section = LibrarySection::Songs; ui_state.hi_res_only = true; ui_state.browse_landing = false; }
+                        2 => { ui_state.section = LibrarySection::Albums; ui_state.browse_landing = false; }
+                        3 => { ui_state.section = LibrarySection::Artists; ui_state.browse_landing = false; }
+                        4 => { ui_state.section = LibrarySection::AlbumArtists; ui_state.browse_landing = false; }
+                        5 => { ui_state.browse_genres = true; }
+                        6 => { ui_state.browse_years = true; }
+                        7 => { ui_state.browse_folders = true; }
+                        8 => { ui_state.section = LibrarySection::Playlists; ui_state.browse_landing = false; }
+                        9 => { ui_state.section = LibrarySection::Songs; ui_state.smart_filter = Some(SmartFilter::RecentlyAdded); ui_state.browse_landing = false; }
+                        10 => { ui_state.section = LibrarySection::Songs; ui_state.smart_filter = Some(SmartFilter::RecentlyPlayed); ui_state.browse_landing = false; }
+                        _ => { ui_state.section = LibrarySection::Songs; ui_state.smart_filter = Some(SmartFilter::MostPlayed); ui_state.browse_landing = false; }
+                    }
+                }
+                ui.add_space(10.0);
+                ui.label(egui::RichText::new("FEATURED VINYL ALBUMS").size(11.0).strong().color(Color32::from_gray(145)));
+                ui.add_space(6.0);
+                let featured: Vec<AlbumGroup> = library.album_groups().into_iter().take(2).collect();
+                let gap = 12.0;
+                let card_w = ((ui.available_width() - gap) / 2.0).max(240.0);
+                ui.horizontal(|ui| {
+                    for (fi, g) in featured.iter().enumerate() {
+                        if fi > 0 { ui.add_space(gap); }
+                        let (card, resp) = ui.allocate_exact_size(Vec2::new(card_w, 118.0), Sense::click());
+                        let p = ui.painter();
+                        p.rect_filled(card, CornerRadius::same(10), if resp.hovered() { OBSIDIAN_CARD_ALT } else { OBSIDIAN_CARD });
+                        p.rect_stroke(card, CornerRadius::same(10), Stroke::new(1.0, OBSIDIAN_BORDER), egui::StrokeKind::Inside);
+                        let sleeve = Rect::from_min_size(card.min + Vec2::new(14.0, 14.0), Vec2::splat(90.0));
+                        let cover = covers.get(&g.cover_key()).map(|tex| tex.id());
+                        paint_sleeve(p, sleeve, cover, &g.name.chars().next().unwrap_or('R').to_string(), RECHORD_ORANGE.gamma_multiply(0.8), Color32::from_rgb(70, 40, 130), palette);
+                        let tx = sleeve.right() + 16.0;
+                        p.text(Pos2::new(tx, card.top() + 26.0), egui::Align2::LEFT_CENTER, truncate_lib(&g.name, 22), egui::FontId::proportional(14.5), Color32::WHITE);
+                        p.text(Pos2::new(tx, card.top() + 46.0), egui::Align2::LEFT_CENTER, truncate_lib(&g.artist, 24), egui::FontId::proportional(10.5), Color32::from_gray(150));
+                        let meta = g.tracks.first().map(|tr| format!("{} · {} tracks", tr.quality_short(), g.tracks.len())).unwrap_or_default();
+                        p.text(Pos2::new(tx, card.top() + 66.0), egui::Align2::LEFT_CENTER, meta, egui::FontId::proportional(10.0), Color32::from_gray(140));
+                        if resp.clicked() { ui_state.open_album_page(g.cover_key()); }
+                    }
+                });
             });
         }
         draw_edit_and_properties_windows(ui.ctx(), library, ui_state, &mut actions, palette);
@@ -680,12 +716,22 @@ fn show_album_grid(ui: &mut Ui, albums: &[AlbumGroup], ui_state: &mut LibraryUiS
             }
             ui.horizontal(|ui| {
                 for g in chunk {
-                    let (rect, resp) = ui.allocate_exact_size(Vec2::new(card_w, card_w + 44.0), Sense::click());
-                    let cover = Rect::from_min_size(rect.min, Vec2::splat(card_w - 4.0));
-                    paint_cover(ui, cover, g, covers, palette, actions);
-                    if resp.hovered() { ui.painter().rect_stroke(rect.shrink(1.0), CornerRadius::same(11), Stroke::new(1.5_f32, palette.accent.gamma_multiply(0.8)), egui::StrokeKind::Inside); }
-                    ui.painter().text(Pos2::new(cover.left(), cover.bottom() + 6.0), egui::Align2::LEFT_TOP, truncate_lib(&g.name, 22), egui::FontId::proportional(12.5), Color32::WHITE);
-                    ui.painter().text(Pos2::new(cover.left(), cover.bottom() + 23.0), egui::Align2::LEFT_TOP, truncate_lib(&g.artist, 24), egui::FontId::proportional(10.5), Color32::from_gray(155));
+                    let (rect, resp) = ui.allocate_exact_size(Vec2::new(card_w, card_w + 48.0), Sense::click());
+                    let p = ui.painter();
+                    p.rect_filled(rect, CornerRadius::same(10), if resp.hovered() { OBSIDIAN_CARD_ALT } else { OBSIDIAN_CARD });
+                    p.rect_stroke(rect, CornerRadius::same(10), Stroke::new(1.0, OBSIDIAN_BORDER), egui::StrokeKind::Inside);
+                    let sleeve = Rect::from_min_size(rect.min + Vec2::new(12.0, 12.0), Vec2::splat(card_w - 24.0));
+                    let cover = covers.get(&g.cover_key()).map(|t| t.id());
+                    if cover.is_none() {
+                        if let Some(tr) = g.cover_track() {
+                            if actions.cover_requests.len() < 12 && !actions.cover_requests.iter().any(|(k, _)| k == &g.cover_key()) {
+                                actions.cover_requests.push((g.cover_key(), tr.clone()));
+                            }
+                        }
+                    }
+                    paint_sleeve(p, sleeve, cover, &g.name.chars().next().unwrap_or('R').to_string(), RECHORD_ORANGE.gamma_multiply(0.8), Color32::from_rgb(70, 40, 130), palette);
+                    p.text(Pos2::new(rect.left() + 12.0, sleeve.bottom() + 8.0), egui::Align2::LEFT_TOP, truncate_lib(&g.name, 22), egui::FontId::proportional(12.5), Color32::WHITE);
+                    p.text(Pos2::new(rect.left() + 12.0, sleeve.bottom() + 25.0), egui::Align2::LEFT_TOP, truncate_lib(&g.artist, 24), egui::FontId::proportional(10.5), Color32::from_gray(150));
                     if resp.clicked() { ui_state.open_album_page(g.cover_key()); }
                 }
             });

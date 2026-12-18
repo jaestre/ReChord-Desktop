@@ -125,7 +125,19 @@ The 1.9 tree (`ReChord 1.9/`, documented in its `REDESIGN_V1_9.md`) resolves sev
 ### 5.7 Verification workflow (from `docs/PROTOTYPING_WORKFLOW.md`)
 - Every build is the complete production binary (`cargo build --release`), gated by `cargo test --all-targets`, then compared 1:1 against the reference assets before being called done - the same discipline this file has been asking for.
 
-### 5.8 Merge notes
+### 5.8 The Screenshots folder is the real target
+- `Screenshots/sandbox_classic_*.png` and `sandbox_mobile_*.png` are the definitive v1.9 renders. They were not produced by any code in the repo (a search for their labels found nothing), so they are design targets, not build output.
+- What they specify, now implemented:
+  - Classic rail: ReChord wordmark, nav order Home / Now Playing / Library / Equalizer / Explore / Settings, an **orange left bar** on the active item, PLAYLISTS with coloured dots, and the Listening Room card pinned to the bottom.
+  - One page header per screen: title left, centred search pill with `Ctrl K`, profile avatar right.
+  - Home: four "YOUR LISTENING EXPERIENCE" cards (radial colour wash + wave mark + MEMBER SINCE footer), a RECOMMENDED FOR YOU hero with sleeve art, match chip, orange Play Now and Add to Queue, then RECENTLY PLAYED cards.
+  - Library: 12 category tiles (Songs, Hi-Res, Albums, Artists, Album Artists, Genres, Years, Folders, Playlists, Recently Added, Recently Played, Most Played) and FEATURED VINYL ALBUMS.
+  - Now Playing: the album art **is** the record, with the tonearm resting on it while playing and **parked to the side when paused**.
+  - Media bar: flat full-width bar, white round play button, format line, WASAPI chip, quality sticker, orange progress and volume.
+  - Mobile: `ReChord · Page` header, orange-filled active tab, shared media bar above the tab bar.
+- Palette: canvas `#0b1020`, cards `#121a30` / `#17213b`, border `#243254`, accent orange `#e65c28`.
+
+### 5.9 Merge notes
 - Synced `ReChord 1.9/` into the project root with robocopy `/E` (no `/MIR`): every 1.9 file overwrote its counterpart, and files that exist only here (`reference_assets/`, `src/Loading.gif`, the exe) were kept. Nothing was deleted.
 - `BUILD_TITLE` was set back to `ReChord PC v1.08b` in `src/main.rs` as requested; `ReChord 1.9/REDESIGN_V1_9.md` documents the source redesign.
 - Cold reset on 2026-12-19: only the ReChord PC profile folders were renamed (`%APPDATA%\ReChordPC` and `%LOCALAPPDATA%\ReChordPC` -> `*.coldreset-20261218-210302`); no other app or add-on data was touched.

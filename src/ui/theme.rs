@@ -182,43 +182,64 @@ pub fn install_multiscript_fonts(ctx: &egui::Context) {
     if any { ctx.set_fonts(fonts); }
 }
 
-/// Applies ReChord's clean glass visual defaults and the v1.08b type scale.
+/// Applies the v1.9 Deep Obsidian Midnight-Navy interface style.
 pub fn apply_rechord_theme(ctx: &egui::Context) {
     let mut style = Style::default();
     let mut visuals = Visuals::dark();
 
-    // Cool translucent glass over a deep navy canvas.
-    // Transparent base: panels paint their own rounded glass, so no square
-    // matte rectangle is left showing behind the rounded corners.
-    visuals.panel_fill = Color32::TRANSPARENT;
-    visuals.window_fill = Color32::from_rgba_unmultiplied(20, 28, 44, 240);
-    visuals.window_corner_radius = CornerRadius::same(20);
-    visuals.window_stroke = Stroke::new(1.0, Color32::from_white_alpha(16));
-    visuals.widgets.noninteractive.bg_fill = Color32::from_rgb(17, 24, 38);
-    visuals.widgets.inactive.bg_fill = Color32::from_rgb(26, 35, 52);
-    visuals.widgets.inactive.corner_radius = CornerRadius::same(12);
-    visuals.widgets.hovered.bg_fill = Color32::from_rgb(38, 50, 72);
-    visuals.widgets.hovered.corner_radius = CornerRadius::same(12);
-    visuals.widgets.active.bg_fill = Color32::from_rgb(52, 66, 92);
-    visuals.widgets.active.corner_radius = CornerRadius::same(12);
-    visuals.selection.bg_fill = Color32::from_rgba_unmultiplied(94, 231, 255, 68);
-    visuals.selection.stroke = Stroke::new(1.0, Color32::from_rgb(94, 231, 255));
+    // Solid obsidian surfaces - the redesign is flat layered navy, not glass.
+    visuals.panel_fill = OBSIDIAN_CANVAS;
+    visuals.window_fill = OBSIDIAN_CARD;
+    visuals.window_corner_radius = CornerRadius::same(16);
+    visuals.window_stroke = Stroke::new(1.0, OBSIDIAN_BORDER);
+    visuals.extreme_bg_color = Color32::from_rgb(8, 12, 24);
+    visuals.faint_bg_color = OBSIDIAN_CARD_ALT;
+    visuals.widgets.noninteractive.bg_fill = OBSIDIAN_CARD;
+    visuals.widgets.noninteractive.fg_stroke = Stroke::new(1.0, Color32::from_rgb(210, 218, 234));
+    visuals.widgets.inactive.bg_fill = OBSIDIAN_CARD_ALT;
+    visuals.widgets.inactive.corner_radius = CornerRadius::same(10);
+    visuals.widgets.inactive.fg_stroke = Stroke::new(1.0, Color32::from_rgb(190, 200, 220));
+    visuals.widgets.hovered.bg_fill = Color32::from_rgb(30, 43, 74);
+    visuals.widgets.hovered.corner_radius = CornerRadius::same(10);
+    visuals.widgets.active.bg_fill = RECHORD_ORANGE;
+    visuals.widgets.active.corner_radius = CornerRadius::same(10);
+    visuals.selection.bg_fill = Color32::from_rgba_unmultiplied(230, 92, 40, 80);
+    visuals.selection.stroke = Stroke::new(1.0, RECHORD_ORANGE);
 
-    // v1.08b: larger, airier type scale (the old body size was 12.5).
     use egui::{FontFamily, FontId, TextStyle};
     style.text_styles = [
         (TextStyle::Heading, FontId::new(24.0, FontFamily::Proportional)),
-        (TextStyle::Body, FontId::new(15.0, FontFamily::Proportional)),
+        (TextStyle::Body, FontId::new(14.5, FontFamily::Proportional)),
         (TextStyle::Monospace, FontId::new(14.0, FontFamily::Monospace)),
-        (TextStyle::Button, FontId::new(15.0, FontFamily::Proportional)),
-        (TextStyle::Small, FontId::new(12.5, FontFamily::Proportional)),
+        (TextStyle::Button, FontId::new(14.5, FontFamily::Proportional)),
+        (TextStyle::Small, FontId::new(12.0, FontFamily::Proportional)),
     ]
     .into();
 
     style.visuals = visuals;
-    style.spacing.item_spacing = egui::vec2(9.0, 9.0);
-    style.spacing.button_padding = egui::vec2(13.0, 8.0);
+    style.spacing.item_spacing = egui::vec2(8.0, 8.0);
+    style.spacing.button_padding = egui::vec2(12.0, 7.0);
     ctx.set_style(style);
+}
+
+/// The v1.9 canvas: deep obsidian navy with one faint cool glow top-left.
+pub fn paint_app_backdrop(painter: &egui::Painter, rect: egui::Rect) {
+    painter.rect_filled(rect, egui::CornerRadius::ZERO, OBSIDIAN_CANVAS);
+    let mut mesh = egui::Mesh::default();
+    let center = egui::Pos2::new(rect.left() + rect.width() * 0.12, rect.top() + rect.height() * 0.05);
+    mesh.colored_vertex(center, Color32::from_rgba_unmultiplied(36, 60, 110, 40));
+    let n = 40usize;
+    for i in 0..=n {
+        let a = i as f32 / n as f32 * std::f32::consts::TAU;
+        mesh.colored_vertex(
+            center + egui::vec2(a.cos() * rect.width() * 0.55, a.sin() * rect.height() * 0.45),
+            Color32::TRANSPARENT,
+        );
+    }
+    for i in 0..n {
+        mesh.add_triangle(0, 1 + i as u32, 2 + i as u32);
+    }
+    painter.add(egui::Shape::mesh(mesh));
 }
 
 /// v1.08b: the vibrant wallpaper the translucent glass panels sit on.
