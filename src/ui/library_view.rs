@@ -367,7 +367,7 @@ pub fn show_library_view(ui: &mut Ui, library: &mut MediaLibrary, ui_state: &mut
             ];
             let sb_edge = Rect::from_min_max(
                 Pos2::new(ui.max_rect().right() - 10.0, ui.max_rect().top()),
-                Pos2::new(ui.max_rect().right() + 16.0, ui.max_rect().bottom()),
+                Pos2::new(ui.max_rect().right(), ui.max_rect().bottom()),
             );
             egui::ScrollArea::vertical().id_salt("browse_categories").scroll_bar_rect(sb_edge).show(ui, |ui| {
                 for (icon, label, sub, idx) in rows {

@@ -116,21 +116,19 @@ pub fn paint_source_quality(
     let bd = bit_depth.unwrap_or(0);
     let hi_res = lossless && (bd >= 24 || sample_rate > 48_000);
 
-    // One circular, backdrop-coloured shape for every source quality. The
-    // artwork is always fitted into a square inside it, never stretched.
-    let side = rect.height().max(20.0).min(rect.width()).min(rect.height().max(20.0));
+    // One fixed square badge for every source quality. The attached PNG is
+    // square in assets/, so it is drawn at that exact aspect - no stretching.
+    let side = rect.height().min(rect.width()).max(20.0);
     let center = rect.center();
-    let radius = side * 0.5;
+    let badge = Rect::from_center_size(center, egui::Vec2::splat(side));
     let p = ui.painter();
-    p.circle_filled(center, radius, BADGE_BACKDROP);
-    p.circle_stroke(center, radius, Stroke::new(1.0, Color32::from_white_alpha(52)));
-    p.circle_stroke(center, radius * 0.86, Stroke::new(1.0, Color32::from_white_alpha(18)));
+    p.rect_filled(badge, CornerRadius::same(5), BADGE_BACKDROP);
+    p.rect_stroke(badge, CornerRadius::same(5), Stroke::new(1.0, Color32::from_white_alpha(52)), egui::StrokeKind::Inside);
 
     let hover = if hi_res {
-        let art = Rect::from_center_size(center, Vec2::splat(side * 0.74));
         p.image(
             badges.audio_tex.id(),
-            art,
+            badge,
             Rect::from_min_max(egui::Pos2::ZERO, egui::Pos2::new(1.0, 1.0)),
             Color32::WHITE,
         );
@@ -151,13 +149,8 @@ pub fn paint_source_quality(
             "AAC" => Color32::from_rgb(230, 190, 255),
             _ => Color32::from_gray(220),
         };
-        p.text(
-            center,
-            Align2::CENTER_CENTER,
-            label,
-            FontId::proportional(if label.len() > 3 { 7.2 } else { 8.5 }),
-            text_col,
-        );
+        p.text(center, Align2::CENTER_CENTER, label,
+            FontId::proportional(if label.len() > 3 { 7.2 } else { 8.5 }), text_col);
         format!("Source file: {label}")
     };
     ui.interact(rect, ui.id().with("src_quality"), Sense::hover()).on_hover_text(hover)
