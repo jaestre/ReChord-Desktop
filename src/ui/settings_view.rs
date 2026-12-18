@@ -48,7 +48,10 @@ pub fn show_settings_view(
     palette: &AdaptivePalette, nav: &mut NavHeader, addons: &mut AddonRegistry,
 ) -> SettingsActions {
     let mut actions = SettingsActions::default();
-    egui::ScrollArea::vertical().show(ui, |ui| {
+    // v1.08b: the scroll bar runs at the outer edge of the full-width tiles.
+    egui::ScrollArea::vertical().auto_shrink([false, false])
+        .scroll_bar_visibility(egui::containers::scroll_area::ScrollBarVisibility::AlwaysVisible)
+        .show(ui, |ui| {
         ui.add_space(6.0);
         ui.horizontal(|ui| {
             nav.show(ui);
@@ -308,9 +311,9 @@ pub fn show_settings_view(
 
 fn settings_card(ui: &mut Ui, title: &str, add_contents: impl FnOnce(&mut Ui)) {
     egui::Frame::new().fill(Color32::from_rgb(24, 27, 34)).corner_radius(CornerRadius::same(14)).stroke(Stroke::new(1.0_f32, Color32::from_white_alpha(18))).inner_margin(Margin::same(14)).show(ui, |ui| {
-        // v1.08: every settings bubble shares one width so none of them sprawls.
-        ui.set_min_width(640.0);
-        ui.set_max_width(640.0);
+        // v1.08b: tiles fill the shell so the scroll bar sits at the edge.
+        ui.set_min_width(ui.available_width());
+
         ui.label(egui::RichText::new(title).size(15.0).strong().color(Color32::WHITE)); ui.add_space(6.0); add_contents(ui);
     });
 }

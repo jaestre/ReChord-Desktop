@@ -15,7 +15,7 @@ use rechord_pc::audio::dac_detector::{
 };
 use rechord_pc::audio::peq::SharedPeqConfig;
 use rechord_pc::audio::player_controller::{PlaybackEvent, PlayerController, RepeatMode};
-use rechord_pc::audio::telemetry::{OutputBackend, PeqDspMode, PipelineSnapshot};
+use rechord_pc::audio::telemetry::{OutputBackend, PeqDspMode};
 use rechord_pc::integrations::discord_rpc::DiscordRpcManager;
 use rechord_pc::integrations::listen_together::{ListenRole, ListenTogetherManager};
 use rechord_pc::integrations::spotify::import_spotify_playlist;
@@ -33,7 +33,7 @@ use rechord_pc::storage::secure_vault::{load_vault, save_vault, SecureSecrets};
 use rechord_pc::ui::addons_view::{show_addons_view, AddonsUiState};
 use rechord_pc::ui::audio_output_sheet::show_audio_output_sheet;
 use rechord_pc::ui::audio_pipeline_modal::show_audio_pipeline_modal;
-use rechord_pc::ui::badges::{paint_source_quality, HiResBadges};
+use rechord_pc::ui::badges::HiResBadges;
 use rechord_pc::ui::bottom_bar::show_persistent_bottom_bar;
 use rechord_pc::ui::glass_shell::{paint_glass_card, paint_gradient_cover, paint_vinyl};
 use rechord_pc::ui::explore_view::{show_explore_view, ExploreUiState};
@@ -252,7 +252,6 @@ struct ReChordApp {
  show_lyrics_drawer: bool,
  show_queue_drawer: bool,
  /// v1.08b redesign: the permanent Classic Now Playing column.
- show_np_sidebar: bool,
  narrow_drawer_prefer_queue: bool,
  prev_dual_drawers: bool,
  applied_min_inner_w: f32,
@@ -458,7 +457,6 @@ impl ReChordApp {
  layout,
  show_lyrics_drawer: false,
  show_queue_drawer: false,
- show_np_sidebar: true,
  narrow_drawer_prefer_queue: false,
  prev_dual_drawers: false,
  applied_min_inner_w: 0.0,
@@ -733,6 +731,8 @@ impl ReChordApp {
  .exact_width(252.0)
  .frame(egui::Frame::new()
  .fill(egui::Color32::from_rgba_unmultiplied(10, 16, 30, 190))
+ .corner_radius(egui::CornerRadius::same(22))
+ .outer_margin(egui::Margin::symmetric(8, 8))
  .inner_margin(egui::Margin::symmetric(16, 18)))
  .show(ctx, |ui| {
  // Wordmark: the real ReChord mark next to the name.
@@ -831,117 +831,6 @@ impl ReChordApp {
  }
  }
 
- /// v1.08b redesign: the permanent Classic Now Playing column from the render.
- fn show_np_sidebar(&mut self, ctx: &egui::Context, snap: &PipelineSnapshot) {
- if !self.show_np_sidebar { return; }
- let pal = self.palette;
- let cur = self.player.current_track().cloned();
- let title = cur.as_ref().map(|t| t.title.clone()).unwrap_or_else(|| "Nothing playing".into());
- let artist = cur.as_ref().map(|t| t.artist.clone()).unwrap_or_else(|| "Add music from your library".into());
- let is_playing = self.player.is_playing;
- let shuffle = self.player.shuffle;
- let next: Vec<(String, String, String)> = self.player.queue.iter()
- .skip(self.player.current_index.unwrap_or(0).saturating_add(1))
- .take(2)
- .map(|t| (t.title.clone(), t.artist.clone(), format!("{}:{:02}", (t.duration_secs / 60.0) as u64, (t.duration_secs as u64) % 60)))
- .collect();
- let lyric_line = self.lyrics.lines.iter().find(|l| !l.text.trim().is_empty()).map(|l| l.text.clone());
- let (mut close, mut shuffle_click, mut prev, mut play, mut next_click, mut eq, mut queue, mut lyrics_click) =
- (false, false, false, false, false, false, false, false);
-
- egui::SidePanel::right("rechord_nowplaying_sidebar")
- .resizable(false)
- .exact_width(328.0)
- .frame(egui::Frame::new()
- .fill(egui::Color32::from_rgba_unmultiplied(9, 14, 26, 185))
- .inner_margin(egui::Margin::symmetric(20, 18)))
- .show(ctx, |ui| {
- ui.horizontal(|ui| {
- ui.label(egui::RichText::new("NOW PLAYING").size(12.0).strong().color(egui::Color32::from_gray(150)));
- ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
- if ui.add(egui::Button::new(egui::RichText::new("✕").size(12.0).color(egui::Color32::from_gray(150))).fill(egui::Color32::TRANSPARENT)).clicked() { close = true; }
- });
- });
- ui.add_space(8.0);
-
- // The vinyl record is the identity piece of this panel.
- let size = ui.available_width().min(258.0);
- let (vinyl_rect, _) = ui.allocate_exact_size(egui::Vec2::new(size, size), egui::Sense::hover());
- paint_vinyl(ui.painter(), vinyl_rect.center(), size * 0.48, &title, &pal, None, false);
- ui.add_space(12.0);
-
- ui.label(egui::RichText::new(truncate_dock(&title, 30)).size(20.0).strong().color(egui::Color32::WHITE));
- ui.label(egui::RichText::new(truncate_dock(&artist, 32)).size(14.5).color(egui::Color32::from_gray(175)));
- ui.add_space(8.0);
- ui.horizontal(|ui| {
- let badge = ui.allocate_exact_size(egui::Vec2::new(42.0, 18.0), egui::Sense::hover()).0;
- paint_source_quality(ui, badge, &snap.container_format, snap.source_bit_depth, snap.source_sample_rate, &self.badges);
- ui.add_space(4.0);
- let bd = snap.source_bit_depth.unwrap_or(0);
- let rate = if snap.source_sample_rate > 0 { format!("{:.1} kHz", snap.source_sample_rate as f32 / 1000.0) } else { String::new() };
- ui.label(egui::RichText::new(if bd > 0 { format!("{bd}-bit · {rate}") } else { snap.container_format.to_uppercase() }).size(12.0).color(egui::Color32::from_gray(170)));
- });
- ui.add_space(12.0);
-
- // Transport: shuffle · previous · play · next · parametric EQ.
- let (bar, _) = ui.allocate_exact_size(egui::Vec2::new(ui.available_width(), 60.0), egui::Sense::hover());
- let y = bar.center().y;
- let xs: Vec<f32> = [0.12_f32, 0.31, 0.50, 0.69, 0.88].iter().map(|f| bar.left() + bar.width() * f).collect();
- let small = |ui: &mut egui::Ui, salt: u8, x: f32, kind: IconKind, active: bool, tip: &str| -> bool {
- let r = egui::Rect::from_center_size(egui::Pos2::new(x, y), egui::Vec2::splat(36.0));
- let resp = ui.interact(r, ui.id().with(("np_ctrl", salt)), egui::Sense::click()).on_hover_text(tip);
- if resp.hovered() { ui.painter().circle_filled(r.center(), 17.0, egui::Color32::from_white_alpha(12)); }
- draw_icon(ui.painter(), kind, r.center(), 9.0, if active { pal.accent } else { egui::Color32::from_gray(205) });
- resp.clicked()
- };
- if small(ui, 0, xs[0], IconKind::Shuffle, shuffle, "Shuffle") { shuffle_click = true; }
- if small(ui, 1, xs[1], IconKind::PrevTrack, false, "Previous track") { prev = true; }
- let play_r = egui::Rect::from_center_size(egui::Pos2::new(xs[2], y), egui::Vec2::splat(54.0));
- let play_resp = ui.interact(play_r, ui.id().with("np_play"), egui::Sense::click()).on_hover_text("Play / Pause");
- ui.painter().circle_filled(play_r.center(), 27.0, pal.accent);
- ui.painter().circle_filled(play_r.center() + egui::Vec2::new(0.0, -6.0), 25.0, pal.accent.gamma_multiply(1.20));
- draw_icon(ui.painter(), if is_playing { IconKind::Pause } else { IconKind::Play }, play_r.center(), 11.0, egui::Color32::WHITE);
- if play_resp.clicked() { play = true; }
- if small(ui, 3, xs[3], IconKind::NextTrack, false, "Next track") { next_click = true; }
- if small(ui, 4, xs[4], IconKind::SlidersEq, false, "Parametric EQ") { eq = true; }
-
- ui.add_space(14.0);
-
- ui.label(egui::RichText::new("UP NEXT").size(11.5).strong().color(egui::Color32::from_gray(150)));
- ui.add_space(4.0);
- for (t, a, dur) in &next {
- let (row, resp) = ui.allocate_exact_size(egui::Vec2::new(ui.available_width(), 38.0), egui::Sense::click());
- if resp.hovered() { ui.painter().rect_filled(row, egui::CornerRadius::same(10), egui::Color32::from_white_alpha(10)); }
- let art = egui::Rect::from_center_size(egui::Pos2::new(row.left() + 18.0, row.center().y), egui::Vec2::splat(30.0));
- paint_gradient_cover(ui.painter(), art, "", pal.accent.gamma_multiply(0.65), mix_color(pal.button_fill, pal.accent, 0.55));
- ui.painter().text(egui::Pos2::new(row.left() + 40.0, row.center().y - 7.0), egui::Align2::LEFT_CENTER, truncate_dock(t, 28), egui::FontId::proportional(13.0), egui::Color32::WHITE);
- ui.painter().text(egui::Pos2::new(row.left() + 40.0, row.center().y + 9.0), egui::Align2::LEFT_CENTER, truncate_dock(a, 28), egui::FontId::proportional(11.0), egui::Color32::from_gray(160));
- ui.painter().text(egui::Pos2::new(row.right() - 8.0, row.center().y), egui::Align2::RIGHT_CENTER, dur, egui::FontId::proportional(11.0), egui::Color32::from_gray(150));
- }
- ui.add_space(12.0);
- ui.label(egui::RichText::new("LYRICS").size(11.5).strong().color(egui::Color32::from_gray(150)));
- ui.add_space(4.0);
- if let Some(line) = lyric_line {
- ui.label(egui::RichText::new(truncate_dock(&line, 90)).size(12.5).color(egui::Color32::from_gray(180)));
- if ui.add(egui::Button::new(egui::RichText::new("Open full lyrics").size(11.5)).fill(egui::Color32::TRANSPARENT)).clicked() { lyrics_click = true; }
- } else {
- ui.label(egui::RichText::new("No lyrics for this track yet.").size(12.0).color(egui::Color32::from_gray(140)));
- }
- if ui.add(egui::Button::new(egui::RichText::new("Play queue").size(11.5)).fill(egui::Color32::TRANSPARENT)).clicked() { queue = true; }
- });
-
- if close { self.show_np_sidebar = false; }
- if shuffle_click {
- if self.player.shuffle { self.player.disable_smart_shuffle_restore_order(); } else { self.player.enable_smart_shuffle_sync(); }
- }
- if prev { self.player.prev_track(); }
- if play { self.player.toggle_play_pause(); self.sync_discord_presence(); }
- if next_click { self.player.next_track(); }
- if eq { self.navigate_to(AppTab::ParametricEq); }
- if queue { self.show_queue_drawer = !self.show_queue_drawer; self.narrow_drawer_prefer_queue = true; }
- if lyrics_click { self.show_lyrics_drawer = !self.show_lyrics_drawer; self.narrow_drawer_prefer_queue = false; }
- }
-
  /// v1.05.03 A/B: Android-style chrome - floating bottom tab bar plus a
  /// media dock, replacing the desktop bottom bar while the mode is on.
  fn show_android_chrome(&mut self, ctx: &egui::Context) {
@@ -978,7 +867,7 @@ impl ReChordApp {
  });
  egui::TopBottomPanel::bottom("android_tab_bar")
  .exact_height(64.0)
- .frame(egui::Frame::new().fill(egui::Color32::from_rgba_unmultiplied(9, 14, 26, 200)).inner_margin(egui::Margin::symmetric(6, 6)))
+ .frame(egui::Frame::new().fill(egui::Color32::from_rgba_unmultiplied(9, 14, 26, 200)).corner_radius(egui::CornerRadius::same(22)).outer_margin(egui::Margin::symmetric(8, 6)).inner_margin(egui::Margin::symmetric(6, 6)))
  .show(ctx, |ui| {
  // Search lives in the top-right bar; the middle tab is the PEQ.
  let tabs = [
@@ -1009,7 +898,7 @@ impl ReChordApp {
  let repeat_mode = self.player.repeat;
  egui::TopBottomPanel::bottom("android_mini_player")
  .exact_height(74.0)
- .frame(egui::Frame::new().fill(egui::Color32::from_rgba_unmultiplied(9, 14, 26, 210)).inner_margin(egui::Margin::symmetric(10, 8)))
+ .frame(egui::Frame::new().fill(egui::Color32::from_rgba_unmultiplied(9, 14, 26, 210)).corner_radius(egui::CornerRadius::same(22)).outer_margin(egui::Margin::symmetric(8, 6)).inner_margin(egui::Margin::symmetric(10, 8)))
  .show(ctx, |ui| {
  let full = ui.max_rect();
  let bar_bg = ui.interact(full, ui.id().with("android_mini_bar_bg"), egui::Sense::click());
@@ -1125,7 +1014,7 @@ impl ReChordApp {
  // v1.08b: keep the scroll bar on the outer edge of the UI, not inset.
  let sb_edge = egui::Rect::from_min_max(
  egui::Pos2::new(ui.max_rect().right() - 10.0, ui.max_rect().top()),
- egui::Pos2::new(ui.max_rect().right() + 16.0, ui.max_rect().bottom()),
+ egui::Pos2::new(ui.max_rect().right(), ui.max_rect().bottom()),
  );
  egui::ScrollArea::vertical().id_salt("android_home_scroll").auto_shrink([false, false]).scroll_bar_rect(sb_edge).show(ui, |ui| {
  let covers = &self.library_cover_tex;
@@ -3466,6 +3355,8 @@ impl eframe::App for ReChordApp {
  .frame(
  egui::Frame::new()
  .fill(egui::Color32::from_rgba_unmultiplied(9, 14, 26, 205))
+ .corner_radius(egui::CornerRadius::same(22))
+ .outer_margin(egui::Margin::symmetric(8, 8))
  .inner_margin(egui::Margin::same(0)),
  )
  .show(ctx, |ui| {
@@ -3491,7 +3382,6 @@ impl eframe::App for ReChordApp {
  );
 
  if bar_act.jump_to_now_playing {
- self.show_np_sidebar = true;
  self.navigate_to(AppTab::NowPlaying);
  }
  if bar_act.toggle_play {
@@ -3686,20 +3576,14 @@ impl eframe::App for ReChordApp {
  }
 
  // =====================================================================
- // ZONE 3b: PERMANENT CLASSIC NOW PLAYING COLUMN (v1.08b redesign)
- // =====================================================================
- if !video_fullscreen && !self.config.android_ui && self.active_tab != AppTab::NowPlaying
- && !self.show_lyrics_drawer && !self.show_queue_drawer {
- self.show_np_sidebar(ctx, &snap_clone);
- }
-
- // =====================================================================
  // ZONE 4: MAIN CENTRAL STAGE
  // =====================================================================
  egui::CentralPanel::default()
  .frame(
  egui::Frame::new()
  .fill(egui::Color32::TRANSPARENT)
+ .corner_radius(egui::CornerRadius::same(22))
+ .outer_margin(egui::Margin::symmetric(8, 8))
  .inner_margin(if self.config.android_ui || matches!(self.active_tab, AppTab::NowPlaying | AppTab::Settings) {
  egui::Margin::same(0)
  } else {
