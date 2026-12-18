@@ -11,12 +11,12 @@ pub fn paint_glass_card(ui: &Ui, rect: Rect, hovered: bool, radius: u8) {
     p.rect_filled(
         rect,
         CornerRadius::same(radius),
-        Color32::from_rgba_unmultiplied(255, 255, 255, if hovered { 13 } else { 7 }),
+        Color32::from_rgba_unmultiplied(255, 255, 255, if hovered { 6 } else { 0 }),
     );
     p.rect_stroke(
         rect,
         CornerRadius::same(radius),
-        Stroke::new(1.0, Color32::from_white_alpha(if hovered { 18 } else { 11 })),
+        Stroke::new(1.0, Color32::from_white_alpha(if hovered { 10 } else { 0 })),
         egui::StrokeKind::Inside,
     );
 }
@@ -42,12 +42,19 @@ pub fn paint_vinyl(
         );
     }
     p.circle_stroke(center, radius, Stroke::new(1.0, Color32::from_white_alpha(16)));
-    // Soft light sheen, kept subtle.
-    p.circle_filled(
-        center + Vec2::new(-radius * 0.30, -radius * 0.30),
-        radius * 0.36,
-        Color32::from_white_alpha(6),
-    );
+    // Natural reflected light: faint arcs along the upper-left rim instead
+    // of the flat circular blob that used to sit on the record.
+    for i in 0..10 {
+        let a0 = -2.55 + i as f32 * 0.11;
+        let rr = radius * 0.82;
+        let arc: Vec<Pos2> = (0..=6)
+            .map(|k| {
+                let a = a0 + k as f32 * 0.013;
+                center + Vec2::new(a.cos() * rr, a.sin() * rr)
+            })
+            .collect();
+        p.add(egui::Shape::line(arc, Stroke::new(2.0, Color32::from_white_alpha(12u8.saturating_sub(i as u8)))));
+    }
 
     // Centre label: real album artwork stuck to the record, or a brand tint.
     let lr = radius * 0.37;

@@ -730,7 +730,7 @@ impl ReChordApp {
  .resizable(false)
  .exact_width(252.0)
  .frame(egui::Frame::new()
- .fill(egui::Color32::from_rgba_unmultiplied(10, 16, 30, 190))
+ .fill(egui::Color32::from_rgba_unmultiplied(10, 16, 30, 130))
  .corner_radius(egui::CornerRadius::same(22))
  .outer_margin(egui::Margin::symmetric(8, 8))
  .inner_margin(egui::Margin::symmetric(16, 18)))
@@ -758,7 +758,7 @@ impl ReChordApp {
  let sel = self.active_tab == tab;
  let (rect, resp) = ui.allocate_exact_size(egui::Vec2::new(ui.available_width(), 44.0), egui::Sense::click());
  if sel {
- ui.painter().rect_filled(rect, egui::CornerRadius::same(14), pal.accent.gamma_multiply(0.17));
+ ui.painter().rect_filled(rect, egui::CornerRadius::same(14), pal.accent.gamma_multiply(0.10));
  ui.painter().rect_stroke(rect, egui::CornerRadius::same(14), egui::Stroke::new(1.0, egui::Color32::from_white_alpha(18)), egui::StrokeKind::Inside);
  } else if resp.hovered() {
  ui.painter().rect_filled(rect, egui::CornerRadius::same(14), egui::Color32::from_white_alpha(9));
@@ -989,13 +989,8 @@ impl ReChordApp {
  });
  if !self.config.android_ui {
  ui.label(egui::RichText::new(format!("{track_count} tracks · {album_count} albums · {artist_count} artists")).size(13.0).color(egui::Color32::from_gray(160)));
- ui.add_space(4.0);
- ui.horizontal(|ui| {
- if ui.add(egui::Button::new(egui::RichText::new(if lt_live { format!("● Listen Room: {room_code}") } else { "Listen Together".into() }).size(12.0).color(if lt_live { egui::Color32::from_rgb(92, 224, 148) } else { egui::Color32::from_gray(205) })).fill(egui::Color32::from_rgb(24, 28, 36)).corner_radius(egui::CornerRadius::same(10))).clicked() {
- self.show_listen_together = true;
- }
- });
  ui.add_space(8.0);
+ // Listen Together lives in the left rail only - no duplicate room chip here.
  ui.horizontal(|ui| {
  if ui.add(egui::Button::new(egui::RichText::new("▶ Shuffle library").strong().color(egui::Color32::from_rgb(14, 16, 20))).fill(pal.accent).corner_radius(egui::CornerRadius::same(12))).clicked() {
  play_list = Some((albums.iter().flat_map(|g| g.tracks.clone()).collect::<Vec<TrackEntry>>(), true));
@@ -3345,6 +3340,14 @@ impl eframe::App for ReChordApp {
  &self.palette,
  );
 
+ // v1.08b: a transparent strip so the dock floats clear of the window edge.
+ if !video_fullscreen && self.active_tab != AppTab::NowPlaying && !self.config.android_ui {
+ egui::TopBottomPanel::bottom("dock_bottom_gap")
+ .exact_height(8.0)
+ .frame(egui::Frame::new().fill(egui::Color32::TRANSPARENT))
+ .show(ctx, |_| {});
+ }
+
  // =====================================================================
  // ZONE 1: PERSISTENT BOTTOM BAR (ONLY OUTSIDE Now Playing!)
  // =====================================================================
@@ -3354,7 +3357,7 @@ impl eframe::App for ReChordApp {
  .exact_height(84.0)
  .frame(
  egui::Frame::new()
- .fill(egui::Color32::from_rgba_unmultiplied(9, 14, 26, 205))
+ .fill(egui::Color32::from_rgba_unmultiplied(9, 14, 26, 120))
  .corner_radius(egui::CornerRadius::same(22))
  .outer_margin(egui::Margin::symmetric(8, 8))
  .inner_margin(egui::Margin::same(0)),
