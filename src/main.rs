@@ -1111,7 +1111,7 @@ impl ReChordApp {
  if sleeve_cover.is_none() {
  if let Some(tr) = g.cover_track() { if cover_req.len() < 12 && !cover_req.iter().any(|(k, _)| k == &g.cover_key()) { cover_req.push((g.cover_key(), tr.clone())); } }
  }
- let tx = hero.left() + 140.0;
+ let tx = hero.left() + 186.0;
  let title_galley = p.layout_no_wrap(g.name.clone(), egui::FontId::proportional(22.0), egui::Color32::WHITE);
  let title_w = title_galley.size().x;
  p.galley(egui::Pos2::new(tx, hero.top() + 14.0), title_galley, egui::Color32::WHITE);
@@ -2745,6 +2745,16 @@ impl ReChordApp {
  "YouTube Music linked from browser sign-in.".into();
  self.setup_gate_active = false;
  self.setup_ui.status = "YouTube Music linked.".into();
+ // Pick up the account picture right away (only when none is linked yet -
+ // a linked photo is never re-synced).
+ if !data_root_dir().join("cache").join("account_avatar.png").exists() {
+ let tx = self.bg_tx.clone();
+ let cookie = self.vault.ytm_cookie_header.clone();
+ thread::spawn(move || {
+ let bytes = fetch_ytm_avatar_url(&cookie).and_then(|url| fetch_image_bytes(&url));
+ let _ = tx.send(BgTaskResult::YtmAvatar(bytes));
+ });
+ }
  self.navigate_to(AppTab::Settings);
  }
  Err(e) => {
@@ -4310,7 +4320,7 @@ impl eframe::App for ReChordApp {
  listen_together_active: self.listen_together.role != ListenRole::Idle,
  };
  let actions = match self.layout {
- PlayerLayout::Vinyl => show_vinyl_now_playing(ui, &self.vinyl, &self.palette, &meta, &snap_clone, self.album_gl_tex, self.album_egui_tex.as_ref().map(|t| t.id()), &self.badges),
+ PlayerLayout::Vinyl => show_vinyl_now_playing(ui, &self.vinyl, &self.palette, &meta, &snap_clone, self.album_gl_tex, &self.badges),
  PlayerLayout::Poster => show_poster_now_playing(ui, &self.palette, &meta, &snap_clone, self.album_egui_tex.as_ref().map(|t| t.id()), self.elapsed_anim_secs, &self.badges),
  };
 

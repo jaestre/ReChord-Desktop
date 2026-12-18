@@ -60,7 +60,6 @@ pub fn show_vinyl_now_playing(
     meta: &TrackDisplayMeta<'_>,
     snap: &PipelineSnapshot,
     album_gl_tex: Option<glow::Texture>,
-    cover_tex: Option<egui::TextureId>,
     badges: &HiResBadges,
 ) -> NowPlayingActions {
     let mut actions = NowPlayingActions::default();
@@ -111,13 +110,15 @@ pub fn show_vinyl_now_playing(
         palette.vinyl_secondary,
         palette.vinyl_highlight,
     ];
-    let _ = (album_cols, album_gl_tex);
-    // v1.9: the photographic vinyl record with the album art on its label.
-    crate::ui::glass_shell::paint_photo_record(
-        vinyl_child.painter(),
-        disc_center,
-        disc_r,
-        cover_tex,
+    // The GPU shader owns the disc so every finish (picture disc included)
+    // keeps its look and spins with the platter angle.
+    vinyl.paint_disc_in_rect(
+        &mut vinyl_child,
+        disc_rect,
+        None,
+        None,
+        album_cols,
+        album_gl_tex,
     );
     vinyl.paint_rigid_tonearm(vinyl_child.painter(), disc_center, disc_r);
 

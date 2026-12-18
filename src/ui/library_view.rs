@@ -419,7 +419,7 @@ pub fn show_library_view(ui: &mut Ui, library: &mut MediaLibrary, ui_state: &mut
                         let sleeve = Rect::from_min_size(card.min + Vec2::new(14.0, 14.0), Vec2::splat(90.0));
                         let cover = covers.get(&g.cover_key()).map(|tex| tex.id());
                         paint_sleeve(p, sleeve, cover, &g.name.chars().next().unwrap_or('R').to_string(), RECHORD_ORANGE.gamma_multiply(0.8), Color32::from_rgb(70, 40, 130), palette);
-                        let tx = sleeve.right() + 16.0;
+                        let tx = sleeve.right() + sleeve.height() * 0.5 + 16.0;
                         p.text(Pos2::new(tx, card.top() + 26.0), egui::Align2::LEFT_CENTER, truncate_lib(&g.name, 22), egui::FontId::proportional(14.5), Color32::WHITE);
                         p.text(Pos2::new(tx, card.top() + 46.0), egui::Align2::LEFT_CENTER, truncate_lib(&g.artist, 24), egui::FontId::proportional(10.5), Color32::from_gray(150));
                         let meta = g.tracks.first().map(|tr| format!("{} · {} tracks", tr.quality_short(), g.tracks.len())).unwrap_or_default();
@@ -728,7 +728,10 @@ fn show_album_grid(ui: &mut Ui, albums: &[AlbumGroup], ui_state: &mut LibraryUiS
                     let p = ui.painter();
                     p.rect_filled(rect, CornerRadius::same(10), if resp.hovered() { OBSIDIAN_CARD_ALT } else { OBSIDIAN_CARD });
                     p.rect_stroke(rect, CornerRadius::same(10), Stroke::new(1.0, OBSIDIAN_BORDER), egui::StrokeKind::Inside);
-                    let sleeve = Rect::from_min_size(rect.min + Vec2::new(12.0, 12.0), Vec2::splat(card_w - 24.0));
+                    // Square cover with half a record out right must fit the tile:
+                    // 12 + side + side/2 <= card_w.
+                    let sleeve_side = ((card_w - 24.0) * 2.0 / 3.0).max(60.0);
+                    let sleeve = Rect::from_min_size(rect.min + Vec2::new(12.0, 12.0), Vec2::splat(sleeve_side));
                     let cover = covers.get(&g.cover_key()).map(|t| t.id());
                     if cover.is_none() {
                         if let Some(tr) = g.cover_track() {
