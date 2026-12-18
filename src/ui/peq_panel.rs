@@ -262,10 +262,22 @@ pub fn show_peq_full_view(
                     changed = true;
                 }
             } else {
-                ui.label(
-                    egui::RichText::new(format!("Headroom: {:+.1} dB", eff_preamp))
-                        .strong()
-                        .color(palette.accent),
+                // v1.9: headroom is a read-only bar, not a text label.
+                let (bar, _) = ui.allocate_exact_size(egui::Vec2::new(180.0, 20.0), egui::Sense::hover());
+                let track = egui::Rect::from_center_size(bar.center(), egui::Vec2::new(bar.width(), 5.0));
+                ui.painter().rect_filled(track, egui::CornerRadius::same(3), egui::Color32::from_rgb(40, 52, 80));
+                let frac = (((eff_preamp as f32) + 24.0) / 36.0).clamp(0.0, 1.0);
+                ui.painter().rect_filled(
+                    egui::Rect::from_min_size(track.min, egui::Vec2::new(track.width() * frac, track.height())),
+                    egui::CornerRadius::same(3),
+                    palette.accent,
+                );
+                ui.painter().text(
+                    egui::Pos2::new(track.left(), bar.top() - 2.0),
+                    egui::Align2::LEFT_BOTTOM,
+                    format!("Headroom: {:+.1} dB", eff_preamp),
+                    egui::FontId::proportional(10.0),
+                    palette.accent,
                 );
             }
         });
