@@ -196,6 +196,8 @@ pub fn show_persistent_bottom_bar(
         crate::audio::telemetry::OutputBackend::SharedOsMixer => "WASAPI Shared",
     };
     let chip_w = 104.0_f32.max(backend.len() as f32 * 6.6 + 20.0);
+    // The output chip and quality sticker are invisible while nothing plays.
+    if has_track {
     let chip = Rect::from_min_max(
         Pos2::new(vol.left() - 116.0 - 16.0 - chip_w, row_y - 12.0),
         Pos2::new(vol.left() - 116.0 - 16.0, row_y + 12.0),
@@ -210,6 +212,7 @@ pub fn show_persistent_bottom_bar(
     let badge = Rect::from_center_size(Pos2::new(chip.left() - 26.0, row_y), Vec2::splat(28.0));
     paint_source_quality(ui, badge, &snap.container_format, snap.source_bit_depth, snap.source_sample_rate, badges)
         .on_hover_text("Source quality");
+    }
 
     actions
 }

@@ -1241,7 +1241,18 @@ impl ReChordApp {
  /// v1.05 rebuild: Back/Forward first walk the Media Library sub-menu
  /// history; only when it is empty do they fall back to tab history.
  fn go_back(&mut self) {
- if self.active_tab == AppTab::Library && self.library_ui.sub_back() { return; }
+ // Sub-menus always unwind first (album/artist page -> category -> Browse),
+ // and only then does Back walk the main tabs.
+ if self.active_tab == AppTab::Library {
+ if self.library_ui.sub_back() { return; }
+ if !self.library_ui.browse_landing {
+ self.library_ui.browse_landing = true;
+ self.library_ui.browse_genres = false;
+ self.library_ui.browse_years = false;
+ self.library_ui.browse_folders = false;
+ return;
+ }
+ }
  self.navigate_back();
  }
  fn go_forward(&mut self) {
