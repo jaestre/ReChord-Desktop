@@ -260,6 +260,14 @@ pub fn show_library_view(ui: &mut Ui, library: &mut MediaLibrary, ui_state: &mut
         }
         ui.add_space(10.0);
         ui.label(egui::RichText::new(format!("{} tracks · {} albums", library.tracks.len(), library.album_groups().len())).size(12.5).color(Color32::from_gray(150)));
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            let (pill, resp) = ui.allocate_exact_size(Vec2::new(420.0_f32.min(ui.available_width() - 8.0), 32.0), Sense::click());
+            ui.painter().rect_filled(pill, CornerRadius::same(16), OBSIDIAN_CARD);
+            ui.painter().rect_stroke(pill, CornerRadius::same(16), Stroke::new(1.0, OBSIDIAN_BORDER), egui::StrokeKind::Inside);
+            draw_icon(ui.painter(), IconKind::SearchGlass, Pos2::new(pill.left() + 16.0, pill.center().y), 7.0, Color32::from_gray(150));
+            ui.painter().text(Pos2::new(pill.left() + 30.0, pill.center().y), egui::Align2::LEFT_CENTER, "Search songs, albums, artists…", egui::FontId::proportional(12.0), Color32::from_gray(140));
+            if resp.clicked() { actions.open_search = true; }
+        });
     });
     if !ui_state.status_message.is_empty() { ui.label(egui::RichText::new(&ui_state.status_message).size(12.0).color(Color32::from_rgb(92, 224, 148))); }
     ui.add_space(8.0);
@@ -623,9 +631,13 @@ fn show_track_list(ui: &mut Ui, filtered: &[TrackEntry], active_track_id: Option
             let is_selected = ui_state.selected_track_id.as_deref() == Some(track.id.as_str());
             let (row_rect, row_resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), row_h), Sense::click());
             let row_hovered = ui.ctx().input(|i| i.pointer.hover_pos().map(|p| row_rect.contains(p)).unwrap_or(false));
-            if is_playing_this { ui.painter().rect_filled(row_rect, CornerRadius::same(6), Color32::from_white_alpha(30)); }
-            else if is_selected { ui.painter().rect_filled(row_rect, CornerRadius::same(6), palette.accent.gamma_multiply(0.18)); }
-            else if row_hovered { ui.painter().rect_filled(row_rect, CornerRadius::same(6), Color32::from_white_alpha(14)); }
+            // v1.9: zebra stripes like the reference, orange rail on the playing row.
+            if idx % 2 == 1 { ui.painter().rect_filled(row_rect, CornerRadius::ZERO, Color32::from_white_alpha(4)); }
+            if is_playing_this {
+                ui.painter().rect_filled(row_rect, CornerRadius::ZERO, RECHORD_ORANGE.gamma_multiply(0.10));
+                ui.painter().rect_filled(Rect::from_min_size(row_rect.left_top(), Vec2::new(3.0, row_rect.height())), CornerRadius::ZERO, RECHORD_ORANGE);
+            } else if is_selected { ui.painter().rect_filled(row_rect, CornerRadius::same(6), palette.accent.gamma_multiply(0.14)); }
+            else if row_hovered { ui.painter().rect_filled(row_rect, CornerRadius::same(6), Color32::from_white_alpha(8)); }
 
             let mut row_ui = ui.new_child(egui::UiBuilder::new().max_rect(row_rect.shrink(4.0)).layout(egui::Layout::left_to_right(egui::Align::Center)));
             let play_clicked = {
