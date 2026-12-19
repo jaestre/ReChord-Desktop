@@ -9,7 +9,7 @@
 </p>
 
 <p align="center">
-  <b>Windows</b> · <b>GPL-3.0</b> · <b>v1.08</b>
+  <b>Windows</b> · <b>GPL-3.0</b> · <b>v1.09</b>
 </p>
 
 > ReChord Desktop is an independent, unofficial client. It is not affiliated with, endorsed by, or
@@ -18,10 +18,8 @@
 
 ## Releases
 
-**v1.08 is the only available release.** Download it from the
-[Releases page](https://github.com/jaestre/ReChord-Desktop/releases/tag/v1.08), or run
-`ReChord-PC-v1.08.exe` straight from this repository. There are no older releases to download -
-v1.06, v1.07a and the other pre-1.08 builds were retired.
+**v1.09 is the only available release.** Run `ReChord-PC-v1.09.exe` straight from this
+repository. There are no older releases to download - v1.06, v1.07a, v1.08 and v1.08b were retired.
 
 ## What it is
 
@@ -56,7 +54,7 @@ two UI shells (Classic desktop and Mobile) you can switch between in Settings.
 
 ## Install
 
-Download `ReChord-PC-v1.08.exe` and run it on Windows 10/11. No installer is required.
+Download `ReChord-PC-v1.09.exe` and run it on Windows 10/11. No installer is required.
 
 ## Build from source
 

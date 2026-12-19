@@ -2108,3 +2108,6 @@ Source: C:\Users\JAESTER\Downloads\Compressed\Tidal Project 3.13\HOW_IT_WORKS.md
 
 
 - **v1.08b UI round 20 (2026-12-20, no cold reset):** the cassette hero is sized from the stage width only (stage width is identical in Classic and Mobile) at 10% larger than before (`* 0.96 * 0.8 * 1.10`), so both shells render it at exactly the same size; the clear-right cap still keeps it off the media rail and a height clamp only guards tiny windows. Search-started songs now always begin their recommendation chain: playing a local song from the Search results forces the chain (`maybe_start_recommendations_ex(force)` - the fetch resolves local seeds by artist + title), and the video-disabled audio path (`YtmAudioOnlyReady`) plus video-audio extraction start it like a normal song play.
+
+
+- **v1.09 release cut (2026-12-20, no cold reset):** the build title is `ReChord PC v1.09`; the artifact is `ReChord-PC-v1.09.exe`. `ReChord-PC-v1.08.exe` and `ReChord-PC-v1.08b.exe` were deleted along with the merged `ReChord 1.9/` reference tree, the `Screenshots/` renders and the old `assets/icon` images; the merged v1.9 reference assets (`tonearm_flat.png`, `cassette.png`, `flanges.png`, `OpenGL.rs`) are now tracked so a fresh clone builds. README advertises v1.09 as the only release. `cargo test --all-targets` PASS (5 unit + 1 gif + 3 cassette + 12 spec).
