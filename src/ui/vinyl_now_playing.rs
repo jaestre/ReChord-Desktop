@@ -61,6 +61,7 @@ pub fn show_vinyl_now_playing(
     snap: &PipelineSnapshot,
     album_gl_tex: Option<glow::Texture>,
     badges: &HiResBadges,
+    cassette: bool,
 ) -> NowPlayingActions {
     let mut actions = NowPlayingActions::default();
     let full_rect = ui.max_rect();
@@ -113,15 +114,27 @@ pub fn show_vinyl_now_playing(
     ];
     // The GPU shader owns the disc so every finish (picture disc included)
     // keeps its look and spins with the platter angle.
-    vinyl.paint_disc_in_rect(
-        &mut vinyl_child,
-        disc_rect,
-        None,
-        None,
-        album_cols,
-        album_gl_tex,
-    );
-    vinyl.paint_rigid_tonearm(vinyl_child.painter(), disc_center, disc_r);
+    if cassette {
+        paint_cassette(
+            &mut vinyl_child,
+            vinyl,
+            disc_center,
+            disc_r,
+            meta.progress_01,
+            album_cols,
+            album_gl_tex,
+        );
+    } else {
+        vinyl.paint_disc_in_rect(
+            &mut vinyl_child,
+            disc_rect,
+            None,
+            None,
+            album_cols,
+            album_gl_tex,
+        );
+        vinyl.paint_rigid_tonearm(vinyl_child.painter(), disc_center, disc_r);
+    }
 
     let disc_click_rect = disc_rect.intersect(stage_rect);
     let disc_resp = vinyl_child.interact(disc_click_rect, ui.id().with("vinyl_disc_tap"), Sense::click_and_drag()).on_hover_text("Drag vinyl grooves to seek · Click to customize appearance (16 styles)");
@@ -141,7 +154,7 @@ pub fn show_vinyl_now_playing(
         .min(stage_rect.bottom() - lower_stack_h - total_rail_h - 8.0);
 
     let rail_buttons = [
-        (IconKind::LayoutSwitch, "Switch Layout (Vinyl / Poster)"),
+        (IconKind::LayoutSwitch, "Switch Layout (Vinyl / Poster / Cassette)"),
         (IconKind::MoreDots, "More Options"),
         (
             if meta.is_liked {
@@ -462,4 +475,71 @@ pub fn show_vinyl_now_playing(
     );
 
     actions
+}
+
+/// The cassette deck hero: two tape reels joined by a tape path. The reel
+/// film surfaces are painted by the vinyl GPU shader, so all 16 finishes,
+/// the album art and the platter spin are shared with the vinyl view; the
+/// wound tape, sector separators and hub screws are painted on top.
+fn paint_cassette(
+    ui: &mut Ui,
+    vinyl: &VinylEngine,
+    center: Pos2,
+    r: f32,
+    progress: f32,
+    album_cols: [[f32; 3]; 3],
+    album_gl_tex: Option<glow::Texture>,
+) {
+    let painter = ui.painter().clone();
+    let reel_r = r * 0.60;
+    let take_up = Pos2::new(center.x + r * 0.38, center.y - r * 0.30);
+    let supply = Pos2::new(center.x - r * 0.42, center.y + r * 0.34);
+
+    // Tape path from the supply reel up the left edge, through the head, to
+    // the take-up reel (matches the reference simulation).
+    let path = [
+        Pos2::new(supply.x - reel_r * 0.92, supply.y - reel_r * 0.30),
+        Pos2::new(supply.x - reel_r * 1.12, supply.y - reel_r * 0.90),
+        Pos2::new(supply.x - reel_r * 1.02, take_up.y + reel_r * 0.55),
+        Pos2::new(take_up.x - reel_r * 0.78, take_up.y + reel_r * 0.38),
+    ];
+    painter.add(egui::Shape::line(path.to_vec(), Stroke::new(1.6, Color32::from_gray(150))));
+    for pt in [path[0], path[1], path[2]] {
+        painter.circle_filled(pt, reel_r * 0.075, Color32::from_rgb(24, 28, 36));
+        painter.circle_stroke(pt, reel_r * 0.075, Stroke::new(1.0, Color32::from_gray(170)));
+    }
+    // Head block beside the tape.
+    let head = Rect::from_center_size(
+        path[2] + Vec2::new(reel_r * 0.15, 0.0),
+        Vec2::new(reel_r * 0.17, reel_r * 0.30),
+    );
+    painter.rect_filled(head, CornerRadius::same(2), Color32::from_rgb(120, 96, 60));
+    painter.rect_stroke(head, CornerRadius::same(2), Stroke::new(1.0, Color32::from_gray(180)), egui::StrokeKind::Inside);
+    // Record LED.
+    painter.circle_filled(path[1] + Vec2::new(reel_r * 0.20, -reel_r * 0.12), 2.5, Color32::from_rgb(60, 220, 90));
+
+    for (c, phase, wound) in [(take_up, 0.4_f32, progress), (supply, 0.0, 1.0 - progress)] {
+        let rect = Rect::from_center_size(c, Vec2::splat(reel_r * 2.0));
+        vinyl.paint_disc_in_rect(ui, rect, None, Some(vinyl.angle_rad + phase), album_cols, album_gl_tex);
+        // Wound tape ring - thicker on the fuller reel.
+        let tape_w = reel_r * (0.14 + 0.22 * wound.clamp(0.0, 1.0));
+        painter.circle_stroke(c, reel_r - tape_w * 0.5, Stroke::new(tape_w, Color32::from_rgba_unmultiplied(10, 12, 16, 235)));
+        painter.circle_stroke(c, reel_r - tape_w, Stroke::new(1.0, Color32::from_white_alpha(18)));
+        // Film sector separators, spinning with the reel.
+        for k in 0..3 {
+            let a = vinyl.angle_rad + phase + k as f32 * std::f32::consts::TAU / 3.0;
+            let (s, co) = a.sin_cos();
+            painter.line_segment(
+                [
+                    c + Vec2::new(co, s) * reel_r * 0.18,
+                    c + Vec2::new(co, s) * (reel_r - tape_w),
+                ],
+                Stroke::new(reel_r * 0.05, Color32::from_rgba_unmultiplied(8, 10, 14, 200)),
+            );
+        }
+        // Hub screw.
+        painter.circle_filled(c, reel_r * 0.14, Color32::from_gray(55));
+        painter.circle_filled(c, reel_r * 0.09, Color32::from_gray(140));
+        painter.circle_filled(c, reel_r * 0.03, Color32::from_gray(30));
+    }
 }

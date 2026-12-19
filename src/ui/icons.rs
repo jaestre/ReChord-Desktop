@@ -449,15 +449,15 @@ pub fn draw_icon(painter: &Painter, kind: IconKind, c: Pos2, r: f32, color: Colo
             }
         }
         IconKind::SlidersEq => {
-            // Five vertical sliders with rounded switch knobs.
-            let xs = [-0.52_f32, -0.26, 0.0, 0.26, 0.52];
-            let knobs = [0.28_f32, -0.18, 0.38, -0.34, 0.08];
+            // Three vertical switches with rounded knobs - reads at glyph size.
+            let xs = [-0.55_f32, 0.0, 0.55];
+            let knobs = [0.30_f32, -0.32, 0.18];
             for (x, k) in xs.iter().zip(knobs.iter()) {
                 let x = c.x + x * r;
-                painter.line_segment([Pos2::new(x, c.y - r * 0.62), Pos2::new(x, c.y + r * 0.62)], stroke);
+                painter.line_segment([Pos2::new(x, c.y - r * 0.66), Pos2::new(x, c.y + r * 0.66)], stroke);
                 painter.rect_filled(
-                    Rect::from_center_size(Pos2::new(x, c.y + k * r), Vec2::new(r * 0.28, r * 0.15)),
-                    CornerRadius::same(2),
+                    Rect::from_center_size(Pos2::new(x, c.y + k * r), Vec2::new(r * 0.40, r * 0.22)),
+                    CornerRadius::same(3),
                     color,
                 );
             }
@@ -908,20 +908,20 @@ pub fn draw_icon(painter: &Painter, kind: IconKind, c: Pos2, r: f32, color: Colo
             );
         }
         IconKind::SettingsGear => {
-            // Circled gear: outer ring, radial teeth, hub.
-            painter.circle_stroke(c, r * 0.68, stroke);
-            painter.circle_stroke(c, r * 0.28, stroke);
+            // Solid-toothed gear with a hub - no enclosing circle.
             for i in 0..8 {
                 let a = i as f32 * std::f32::consts::TAU / 8.0;
+                let (s, co) = a.sin_cos();
                 painter.line_segment(
                     [
-                        Pos2::new(c.x + a.cos() * r * 0.34, c.y + a.sin() * r * 0.34),
-                        Pos2::new(c.x + a.cos() * r * 0.52, c.y + a.sin() * r * 0.52),
+                        Pos2::new(c.x + co * r * 0.46, c.y + s * r * 0.46),
+                        Pos2::new(c.x + co * r * 0.88, c.y + s * r * 0.88),
                     ],
-                    stroke,
+                    Stroke::new(stroke.width * 2.1, color),
                 );
             }
-            painter.circle_filled(c, r * 0.10, color);
+            painter.circle_stroke(c, r * 0.52, Stroke::new(stroke.width * 1.6, color));
+            painter.circle_filled(c, r * 0.16, color);
         }
         IconKind::SearchGlass => {
             let center = Pos2::new(c.x - r * 0.14, c.y - r * 0.14);

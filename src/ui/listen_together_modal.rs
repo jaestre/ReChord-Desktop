@@ -46,7 +46,7 @@ pub fn show_listen_together_modal(
         || relay_status.contains("denied");
 
     let win = egui::Window::new("Listen Together").title_bar(false).collapsible(false).resizable(false).anchor(Align2::CENTER_CENTER, Vec2::ZERO).fixed_size(Vec2::new(490.0, 510.0))
-        .frame(egui::Frame::window(&ctx.style()).fill(Color32::from_rgb(22, 24, 30)).corner_radius(CornerRadius::same(22)).stroke(Stroke::new(1.0, Color32::from_white_alpha(26))).inner_margin(Margin::same(20)))
+        .frame(egui::Frame::window(&ctx.style()).fill(Color32::from_rgba_unmultiplied(24, 26, 30, 205)).corner_radius(CornerRadius::same(22)).stroke(Stroke::new(1.0, Color32::from_white_alpha(26))).inner_margin(Margin::same(20)))
         .show(ctx, |ui| {
             ui.horizontal(|ui| {
                 ui.label(egui::RichText::new("Listen Together").size(20.0).strong().color(Color32::WHITE));
@@ -54,7 +54,7 @@ pub fn show_listen_together_modal(
             ui.label(egui::RichText::new("Share your 6-character party code so friends on ReChord PC or Android/BitChord can listen in sync.").size(12.0).color(Color32::from_gray(165)));
             ui.add_space(10.0);
 
-            egui::Frame::new().fill(Color32::from_rgb(30, 34, 42)).corner_radius(CornerRadius::same(14)).stroke(Stroke::new(1.0, palette.accent.gamma_multiply(0.5))).inner_margin(Margin::same(12)).show(ui, |ui| {
+            egui::Frame::new().fill(Color32::from_rgba_unmultiplied(46, 49, 55, 210)).corner_radius(CornerRadius::same(14)).stroke(Stroke::new(1.0, palette.accent.gamma_multiply(0.5))).inner_margin(Margin::same(12)).show(ui, |ui| {
                 let (is_hosting, is_joined) = (mgr.role == ListenRole::Hosting, matches!(mgr.role, ListenRole::Joined { .. }));
                 let live_code = mgr.shared_state.read().map(|s| s.room_code.clone()).unwrap_or_else(|_| mgr.room_code.clone());
                 let members = mgr.members();
@@ -95,7 +95,7 @@ pub fn show_listen_together_modal(
             });
 
             ui.add_space(10.0);
-            egui::Frame::new().fill(Color32::from_rgb(30, 34, 42)).corner_radius(CornerRadius::same(14)).stroke(Stroke::new(1.0, Color32::from_white_alpha(18))).inner_margin(Margin::same(12)).show(ui, |ui| {
+            egui::Frame::new().fill(Color32::from_rgba_unmultiplied(46, 49, 55, 210)).corner_radius(CornerRadius::same(14)).stroke(Stroke::new(1.0, Color32::from_white_alpha(18))).inner_margin(Margin::same(12)).show(ui, |ui| {
                 ui.label(egui::RichText::new("Join a Friend's Room").strong().color(Color32::WHITE));
                 ui.add_space(6.0);
                 ui.horizontal(|ui| {

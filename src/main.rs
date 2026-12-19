@@ -426,7 +426,9 @@ impl ReChordApp {
  vinyl.color_mode = VinylColorMode::from_index(config.vinyl_color_mode_index);
  vinyl.custom_color = config.vinyl_custom_color;
 
- let layout = if config.layout_is_poster {
+ let layout = if config.layout_is_cassette {
+ PlayerLayout::Cassette
+ } else if config.layout_is_poster {
  PlayerLayout::Poster
  } else {
  PlayerLayout::Vinyl
@@ -804,10 +806,10 @@ impl ReChordApp {
  };
  if let Some((tex, tint)) = custom_icon {
  let sz = tex.size_vec2();
- let fit = sz * (19.0 / sz.max_elem());
+ let fit = sz * (22.0 / sz.max_elem());
  ui.painter().image(tex.id(), egui::Rect::from_center_size(icon_pos, fit), egui::Rect::from_min_max(egui::Pos2::ZERO, egui::Pos2::new(1.0, 1.0)), tint);
  } else {
- draw_icon(ui.painter(), icon, icon_pos, 8.0, fg);
+ draw_icon(ui.painter(), icon, icon_pos, 10.0, fg);
  }
  ui.painter().text(egui::Pos2::new(rect.left() + 43.0, rect.center().y), egui::Align2::LEFT_CENTER, label,
  egui::FontId::proportional(15.5), fg);
@@ -912,10 +914,10 @@ impl ReChordApp {
  };
  if let Some((tex, tint)) = custom_icon {
  let sz = tex.size_vec2();
- let fit = sz * (19.0 / sz.max_elem());
+ let fit = sz * (22.0 / sz.max_elem());
  ui.painter().image(tex.id(), egui::Rect::from_center_size(icon_pos, fit), egui::Rect::from_min_max(egui::Pos2::ZERO, egui::Pos2::new(1.0, 1.0)), tint);
  } else {
- draw_icon(ui.painter(), icon, icon_pos, 9.5, fg);
+ draw_icon(ui.painter(), icon, icon_pos, 11.0, fg);
  }
  ui.painter().text(egui::Pos2::new(rect.center().x, rect.center().y + 9.0), egui::Align2::CENTER_CENTER, label, egui::FontId::proportional(10.5), fg);
  if resp.clicked() { clicked = Some(tab); }
@@ -1545,6 +1547,7 @@ impl ReChordApp {
  self.config.vinyl_color_mode_index = self.vinyl.color_mode as usize;
  self.config.vinyl_custom_color = self.vinyl.custom_color;
  self.config.layout_is_poster = self.layout == PlayerLayout::Poster;
+ self.config.layout_is_cassette = self.layout == PlayerLayout::Cassette;
  self.config.library_sort_mode = self.library_ui.sort_mode;
  let _ = save_config(&self.config);
  }
@@ -4321,7 +4324,8 @@ impl eframe::App for ReChordApp {
  listen_together_active: self.listen_together.role != ListenRole::Idle,
  };
  let actions = match self.layout {
- PlayerLayout::Vinyl => show_vinyl_now_playing(ui, &self.vinyl, &self.palette, &meta, &snap_clone, self.album_gl_tex, &self.badges),
+ PlayerLayout::Vinyl => show_vinyl_now_playing(ui, &self.vinyl, &self.palette, &meta, &snap_clone, self.album_gl_tex, &self.badges, false),
+ PlayerLayout::Cassette => show_vinyl_now_playing(ui, &self.vinyl, &self.palette, &meta, &snap_clone, self.album_gl_tex, &self.badges, true),
  PlayerLayout::Poster => show_poster_now_playing(ui, &self.palette, &meta, &snap_clone, self.album_egui_tex.as_ref().map(|t| t.id()), self.elapsed_anim_secs, &self.badges),
  };
 
