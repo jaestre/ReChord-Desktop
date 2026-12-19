@@ -45,16 +45,17 @@ pub fn show_listen_together_modal(
         || relay_status.starts_with("Could not") || relay_status.starts_with("Relay rejected")
         || relay_status.contains("denied");
 
-    let win = egui::Window::new("Listen Together").title_bar(false).collapsible(false).resizable(false).anchor(Align2::CENTER_CENTER, Vec2::ZERO).fixed_size(Vec2::new(490.0, 510.0))
-        .frame(egui::Frame::window(&ctx.style()).fill(Color32::from_rgba_unmultiplied(24, 26, 30, 205)).corner_radius(CornerRadius::same(22)).stroke(Stroke::new(1.0, Color32::from_white_alpha(26))).inner_margin(Margin::same(20)))
+    let win = egui::Window::new("Listen Together").order(egui::Order::Foreground).title_bar(false).collapsible(false).resizable(false).anchor(Align2::CENTER_CENTER, Vec2::ZERO).fixed_size(Vec2::new(490.0, 510.0))
+        .frame(egui::Frame::window(&ctx.style()).fill(Color32::TRANSPARENT).stroke(Stroke::NONE).corner_radius(CornerRadius::same(22)).inner_margin(Margin::ZERO))
         .show(ctx, |ui| {
+            crate::ui::glass_shell::show_modal_glass_body(ui, 22, Margin::same(20), |ui| {
             ui.horizontal(|ui| {
                 ui.label(egui::RichText::new("Listen Together").size(20.0).strong().color(Color32::WHITE));
             });
             ui.label(egui::RichText::new("Share your 6-character party code so friends on ReChord PC or Android/BitChord can listen in sync.").size(12.0).color(Color32::from_gray(165)));
             ui.add_space(10.0);
 
-            egui::Frame::new().fill(Color32::from_rgba_unmultiplied(46, 49, 55, 210)).corner_radius(CornerRadius::same(14)).stroke(Stroke::new(1.0, palette.accent.gamma_multiply(0.5))).inner_margin(Margin::same(12)).show(ui, |ui| {
+            crate::ui::glass_shell::show_glass_frame(ui, 14, crate::ui::glass_renderer::GlassTier::ModalCard, Margin::same(12), Some(Stroke::new(1.0, palette.accent.gamma_multiply(0.5))), |ui| {
                 let (is_hosting, is_joined) = (mgr.role == ListenRole::Hosting, matches!(mgr.role, ListenRole::Joined { .. }));
                 let live_code = mgr.shared_state.read().map(|s| s.room_code.clone()).unwrap_or_else(|_| mgr.room_code.clone());
                 let members = mgr.members();
@@ -95,7 +96,7 @@ pub fn show_listen_together_modal(
             });
 
             ui.add_space(10.0);
-            egui::Frame::new().fill(Color32::from_rgba_unmultiplied(46, 49, 55, 210)).corner_radius(CornerRadius::same(14)).stroke(Stroke::new(1.0, Color32::from_white_alpha(18))).inner_margin(Margin::same(12)).show(ui, |ui| {
+            crate::ui::glass_shell::show_glass_frame(ui, 14, crate::ui::glass_renderer::GlassTier::ModalCard, Margin::same(12), None, |ui| {
                 ui.label(egui::RichText::new("Join a Friend's Room").strong().color(Color32::WHITE));
                 ui.add_space(6.0);
                 ui.horizontal(|ui| {
@@ -109,7 +110,7 @@ pub fn show_listen_together_modal(
 
             ui.add_space(10.0);
             // BitChord Relay Server URL selector & health check (eliminates silent server mismatch 404s!)
-            egui::Frame::new().fill(Color32::from_rgb(26, 29, 36)).corner_radius(CornerRadius::same(12)).stroke(Stroke::new(1.0, Color32::from_white_alpha(14))).inner_margin(Margin::same(10)).show(ui, |ui| {
+            crate::ui::glass_shell::show_glass_frame(ui, 12, crate::ui::glass_renderer::GlassTier::ModalCard, Margin::same(10), None, |ui| {
                 ui.label(egui::RichText::new("BitChord Relay Server (must match host phone's server)").size(11.5).strong().color(Color32::from_gray(205)));
                 ui.add_space(4.0);
                 ui.horizontal(|ui| {
@@ -131,6 +132,7 @@ pub fn show_listen_together_modal(
             ui.add_space(10.0);
             let (msg, col) = if is_error { (relay_status.as_str(), Color32::from_rgb(245, 108, 108)) } else if !ui_state.feedback.is_empty() { (ui_state.feedback.as_str(), palette.accent_soft) } else { (relay_status.as_str(), palette.accent_soft) };
             ui.label(egui::RichText::new(msg).size(12.0).color(col));
+            });
         });
     // Click outside closes it, like every other popup (no Done button).
     let now = ctx.input(|i| i.time);

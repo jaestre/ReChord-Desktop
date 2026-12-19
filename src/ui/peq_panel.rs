@@ -396,11 +396,13 @@ pub fn show_peq_full_view(
 
         if ui_state.show_paste_box {
             ui.add_space(6.0);
-            egui::Frame::new()
-                .fill(Color32::from_rgb(26, 28, 34))
-                .corner_radius(CornerRadius::same(12))
-                .inner_margin(Margin::same(10))
-                .show(ui, |ui| {
+            crate::ui::glass_shell::show_glass_frame(
+                ui,
+                12,
+                crate::ui::glass_renderer::GlassTier::Card,
+                Margin::same(10),
+                None,
+                |ui| {
                     ui.add(
                         egui::TextEdit::multiline(&mut ui_state.import_buffer)
                             .desired_rows(5)
@@ -447,12 +449,13 @@ pub fn show_peq_full_view(
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = gap;
                 for (idx, band) in cfg.bands.iter_mut().enumerate() {
-                    egui::Frame::new()
-                        .fill(Color32::from_rgb(26, 29, 35))
-                        .corner_radius(CornerRadius::same(12))
-                        .stroke(Stroke::new(1.0, Color32::from_white_alpha(16)))
-                        .inner_margin(Margin::symmetric(5, 8))
-                        .show(ui, |ui| {
+                    crate::ui::glass_shell::show_glass_frame(
+                        ui,
+                        12,
+                        crate::ui::glass_renderer::GlassTier::Card,
+                        Margin::symmetric(5, 8),
+                        None,
+                        |ui| {
                             ui.set_width((computed_w - 12.0).max(52.0));
                             let dv_w = (computed_w - 16.0).max(40.0);
                             ui.vertical_centered(|ui| {
@@ -585,12 +588,12 @@ fn draw_frequency_response_graph(
     let (rect, _) = ui.allocate_exact_size(Vec2::new(w, h), Sense::hover());
     let painter = ui.painter();
 
-    painter.rect_filled(rect, CornerRadius::same(14), Color32::from_rgb(15, 17, 21));
-    painter.rect_stroke(
+    crate::ui::glass_shell::paint_glass_painter(
+        painter,
         rect,
-        CornerRadius::same(14),
-        Stroke::new(1.0, Color32::from_white_alpha(18)),
-        egui::StrokeKind::Inside,
+        14.0,
+        crate::ui::glass_renderer::GlassTier::Card,
+        false,
     );
 
     let min_log = 20.0_f64.ln();

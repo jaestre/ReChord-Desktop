@@ -72,6 +72,10 @@ pub struct AppConfig {
     pub blur_unfocused_lyrics: bool,
     #[serde(default)]
     pub disable_blend_effects: bool,
+    #[serde(default = "default_true")]
+    pub glass_ui_enabled: bool,
+    #[serde(default = "default_glass_blur")]
+    pub glass_blur_intensity: f32,
     /// v1.05.03 A/B UI: Android-style shell (bottom tabs, home shelves, pill tabs).
     #[serde(default)]
     pub android_ui: bool,
@@ -88,6 +92,7 @@ pub struct AppConfig {
 
 fn default_relay_url() -> String { crate::integrations::listen_together::DEFAULT_RELAY_URL.to_string() }
 fn default_true() -> bool { true }
+fn default_glass_blur() -> f32 { 2.15 }
 fn default_listen_port() -> u16 { 48731 }
 fn default_display_name() -> String { "ReChord Listener".into() }
 
@@ -108,7 +113,7 @@ impl Default for AppConfig {
             tidal_manifest_url: crate::integrations::tidal::DEFAULT_TIDAL_MANIFEST_URL.into(),
             tidal_addon_json: crate::integrations::tidal::DEFAULT_TIDAL_MANIFEST_JSON.into(),
             active_peq: PeqConfig::peace_10_band_flat(), smart_shuffle_history: Vec::new(),
-            blur_unfocused_lyrics: false, disable_blend_effects: false, android_ui: false, android_ui_intro: false,
+            blur_unfocused_lyrics: false, disable_blend_effects: false, glass_ui_enabled: true, glass_blur_intensity: 2.15, android_ui: false, android_ui_intro: false,
             ytm_cookie_header: String::new(), spotify_access_token: String::new(), discord_client_id: String::new(),
         }
     }

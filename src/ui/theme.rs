@@ -238,14 +238,16 @@ pub fn apply_control_style(ui: &mut egui::Ui) {
     for state in [&mut w.inactive, &mut w.hovered, &mut w.active, &mut w.open] {
         state.corner_radius = egui::CornerRadius::same(8);
     }
-    w.inactive.bg_fill = Color32::from_rgb(30, 38, 56);
-    w.inactive.weak_bg_fill = Color32::from_rgb(30, 38, 56);
-    w.inactive.fg_stroke = egui::Stroke::new(1.0, Color32::from_gray(205));
-    w.hovered.bg_fill = Color32::from_rgb(38, 48, 70);
-    w.hovered.weak_bg_fill = Color32::from_rgb(38, 48, 70);
+    w.inactive.bg_fill = Color32::from_rgba_unmultiplied(32, 46, 78, 128);
+    w.inactive.weak_bg_fill = Color32::from_rgba_unmultiplied(32, 46, 78, 128);
+    w.inactive.bg_stroke = egui::Stroke::new(1.0, Color32::from_white_alpha(26));
+    w.inactive.fg_stroke = egui::Stroke::new(1.0, Color32::from_gray(215));
+    w.hovered.bg_fill = Color32::from_rgba_unmultiplied(48, 68, 112, 168);
+    w.hovered.weak_bg_fill = Color32::from_rgba_unmultiplied(48, 68, 112, 168);
+    w.hovered.bg_stroke = egui::Stroke::new(1.0, Color32::from_white_alpha(58));
     w.hovered.fg_stroke = egui::Stroke::new(1.0, Color32::WHITE);
-    w.active.bg_fill = RECHORD_ORANGE.gamma_multiply(0.8);
-    w.active.weak_bg_fill = RECHORD_ORANGE.gamma_multiply(0.8);
+    w.active.bg_fill = RECHORD_ORANGE.gamma_multiply(0.85);
+    w.active.weak_bg_fill = RECHORD_ORANGE.gamma_multiply(0.85);
 }
 
 /// v1.08b: the vibrant wallpaper the translucent glass panels sit on.

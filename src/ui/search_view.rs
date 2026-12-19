@@ -41,12 +41,13 @@ pub fn show_search_view(ui: &mut Ui, state: &mut SearchUiState, library: &MediaL
     ui.horizontal(|ui| {
         let mut enter = false;
         // v1.05.03: a grey rounded field so the search bar reads as a text box.
-        egui::Frame::new()
-            .fill(Color32::from_rgb(30, 33, 40))
-            .corner_radius(CornerRadius::same(10))
-            .stroke(Stroke::new(1.0_f32, Color32::from_white_alpha(16)))
-            .inner_margin(Margin::symmetric(10, 4))
-            .show(ui, |ui| {
+        crate::ui::glass_shell::show_glass_frame(
+            ui,
+            10,
+            crate::ui::glass_renderer::GlassTier::FloatingChrome,
+            Margin::symmetric(10, 4),
+            None,
+            |ui| {
                 let input_resp = ui.add_sized(Vec2::new((ui.available_width() - 230.0).clamp(220.0, 560.0), 28.0), egui::TextEdit::singleline(&mut state.query).hint_text("Search songs, artists, albums, videos, or Hi-Res add-ons...").frame(false).margin(Margin::symmetric(2, 4)));
                 enter = input_resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
             });
@@ -86,7 +87,7 @@ pub fn show_search_view(ui: &mut Ui, state: &mut SearchUiState, library: &MediaL
             if !local_hits.is_empty() {
                 ui.label(egui::RichText::new(format!("Local Library ({})", local_hits.len())).size(15.0).strong().color(Color32::WHITE)); ui.add_space(6.0);
                 for track in local_hits.iter().take(60) {
-                    egui::Frame::new().fill(Color32::from_rgb(22, 25, 31)).corner_radius(CornerRadius::same(10)).stroke(Stroke::new(1.0, Color32::from_white_alpha(14))).inner_margin(Margin::symmetric(12, 8)).show(ui, |ui| {
+                    crate::ui::glass_shell::show_glass_frame(ui, 10, crate::ui::glass_renderer::GlassTier::Card, Margin::symmetric(12, 8), None, |ui| {
                         ui.horizontal(|ui| {
                             if ui.button("▶").clicked() { actions.play_local_track = Some(track.clone()); }
                             ui.vertical(|ui| { ui.label(egui::RichText::new(&track.title).size(13.5).strong().color(Color32::WHITE)); ui.horizontal(|ui| { ui.label(egui::RichText::new(format!("{} · {}", track.artist, track.album)).size(11.5).color(Color32::from_gray(160))); if let Some(tag) = track.source_tag() { source_tag_badge(ui, tag); } else { ui.label(egui::RichText::new(track.quality_short()).size(11.5).color(Color32::from_gray(160))); } }); });
@@ -100,7 +101,7 @@ pub fn show_search_view(ui: &mut Ui, state: &mut SearchUiState, library: &MediaL
             ui.label(egui::RichText::new(format!("YouTube Music ({})", state.remote_results.len())).size(15.0).strong().color(Color32::WHITE)); ui.add_space(6.0);
             for item in state.remote_results.iter().filter(|it| state.source_filter != SearchSourceFilter::VideosOnly || it.is_video) {
                 let is_buf = state.caching_video_id.as_deref() == Some(item.video_id.as_str());
-                egui::Frame::new().fill(Color32::from_rgb(22, 25, 31)).corner_radius(CornerRadius::same(10)).stroke(Stroke::new(1.0, Color32::from_white_alpha(14))).inner_margin(Margin::symmetric(12, 8)).show(ui, |ui| {
+                crate::ui::glass_shell::show_glass_frame(ui, 10, crate::ui::glass_renderer::GlassTier::Card, Margin::symmetric(12, 8), None, |ui| {
                     ui.horizontal(|ui| {
                         ui.vertical(|ui| { ui.label(egui::RichText::new(&item.title).size(13.5).strong().color(Color32::WHITE)); ui.horizontal(|ui| { if item.is_video { ui.label(egui::RichText::new("VIDEO").size(10.0).strong().color(Color32::from_rgb(255, 120, 120))); } ui.label(egui::RichText::new(format!("{} · {} · {}", item.artist, item.album, item.duration_str)).size(11.5).color(Color32::from_gray(160))); ui.add(StreamBadge); }); });
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -129,7 +130,7 @@ pub fn show_search_view(ui: &mut Ui, state: &mut SearchUiState, library: &MediaL
             ui.label(egui::RichText::new(format!("Add-ons ({})", state.tidal_results.len())).size(15.0).strong().color(Color32::WHITE)); ui.add_space(6.0);
             for item in &state.tidal_results {
                 let is_busy = state.tidal_busy_item.as_deref() == Some(item.opaque_id.as_str());
-                egui::Frame::new().fill(Color32::from_rgb(22, 25, 31)).corner_radius(CornerRadius::same(10)).stroke(Stroke::new(1.0, Color32::from_white_alpha(14))).inner_margin(Margin::symmetric(12, 8)).show(ui, |ui| {
+                crate::ui::glass_shell::show_glass_frame(ui, 10, crate::ui::glass_renderer::GlassTier::Card, Margin::symmetric(12, 8), None, |ui| {
                     ui.horizontal(|ui| {
                         ui.vertical(|ui| { ui.label(egui::RichText::new(&item.title).size(13.5).strong().color(Color32::WHITE)); ui.label(egui::RichText::new(format!("{} · {} {}", item.artist, item.format, item.audio_quality)).size(11.5).color(Color32::from_gray(160))); });
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {

@@ -35,7 +35,8 @@ use rechord_pc::ui::audio_output_sheet::show_audio_output_sheet;
 use rechord_pc::ui::audio_pipeline_modal::show_audio_pipeline_modal;
 use rechord_pc::ui::badges::{paint_source_quality, HiResBadges};
 use rechord_pc::ui::bottom_bar::show_persistent_bottom_bar;
-use rechord_pc::ui::glass_shell::{paint_circular_texture, paint_glass_card, paint_gradient_cover, paint_radial_wash, paint_sleeve, paint_vinyl, paint_wave_mark, truncate_to_width};
+use rechord_pc::ui::glass_renderer::{GlassRenderer, GlassTier};
+use rechord_pc::ui::glass_shell::{install_glass_renderer, paint_circular_texture, paint_glass_card, paint_glass_circle, paint_glass_painter, paint_gradient_cover, paint_radial_wash, paint_sleeve, paint_vinyl, paint_wave_mark, truncate_to_width};
 use rechord_pc::ui::explore_view::{show_explore_view, ExploreUiState};
 use rechord_pc::ui::icons::{draw_icon, IconKind};
 use rechord_pc::ui::library_view::{show_library_view, LibrarySection, LibraryUiState};
@@ -88,9 +89,9 @@ fn load_window_icon() -> std::sync::Arc<egui::IconData> {
 }
 
 #[cfg(feature = "tts")]
-const BUILD_TITLE: &str = "ReChord PC v1.09";
+const BUILD_TITLE: &str = "ReChord PC v1.10";
 #[cfg(not(feature = "tts"))]
-const BUILD_TITLE: &str = "ReChord PC v1.09";
+const BUILD_TITLE: &str = "ReChord PC v1.10";
 
 fn main() -> eframe::Result<()> {
  let options = eframe::NativeOptions {
@@ -279,6 +280,9 @@ struct ReChordApp {
  settings_ui: SettingsUiState,
  setup_ui: SetupUiState,
  setup_gate_active: bool,
+ /// True while the background sign-in watcher polls the browser cookie
+ /// store (the setup page links the account automatically).
+ ytm_autodetect: std::sync::Arc<std::sync::atomic::AtomicBool>,
  library_scanning: bool,
  scan_elapsed: f32,
  peq_ui: PeqUiState,
@@ -297,6 +301,8 @@ struct ReChordApp {
  last_listen_poll: Instant,
 
  vinyl: VinylEngine,
+ glass: GlassRenderer,
+ ambient_fallback_gl_tex: Option<glow::Texture>,
  palette: AdaptivePalette,
  base_palette: AdaptivePalette,
  album_gl_tex: Option<glow::Texture>,
@@ -431,6 +437,7 @@ impl ReChordApp {
  }
 
  let mut vinyl = VinylEngine::new(gl);
+ let glass = GlassRenderer::new(gl);
  vinyl.finish = VinylFinish::from_index(config.vinyl_finish_index);
  vinyl.color_mode = VinylColorMode::from_index(config.vinyl_color_mode_index);
  vinyl.custom_color = config.vinyl_custom_color;
@@ -489,6 +496,7 @@ impl ReChordApp {
  settings_ui: SettingsUiState::default(),
  setup_ui: SetupUiState::default(),
  setup_gate_active: false,
+ ytm_autodetect: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
  library_scanning: false,
  scan_elapsed: 0.0,
  peq_ui: PeqUiState::default(),
@@ -503,6 +511,8 @@ impl ReChordApp {
  listen_ui: ListenTogetherUiState::default(),
  last_listen_poll: Instant::now(),
  vinyl,
+ glass,
+ ambient_fallback_gl_tex: None,
  palette: AdaptivePalette::cyan_ocean(),
  base_palette: AdaptivePalette::cyan_ocean(),
  album_gl_tex: None,
@@ -765,8 +775,8 @@ impl ReChordApp {
  egui::Pos2::new(12.0, 9.0),
  egui::Pos2::new(ui.max_rect().right(), ui.max_rect().bottom() - 11.0),
  );
- ui.painter().rect_filled(card, egui::CornerRadius::same(12), OBSIDIAN_RAIL);
- ui.painter().rect_stroke(card, egui::CornerRadius::same(12), egui::Stroke::new(1.0, OBSIDIAN_BORDER), egui::StrokeKind::Inside);
+ let unclipped_rail = ui.painter().with_clip_rect(ctx.screen_rect());
+ paint_glass_painter(&unclipped_rail, card, 12.0, GlassTier::ShellPanel, false);
  let mut inner_ui = ui.new_child(
  egui::UiBuilder::new()
  .max_rect(egui::Rect::from_min_max(card.min + egui::vec2(10.0, 10.0), card.max - egui::vec2(10.0, 10.0)))
@@ -800,8 +810,7 @@ impl ReChordApp {
  let (rect, resp) = ui.allocate_exact_size(egui::Vec2::new(ui.available_width(), 44.0), egui::Sense::click());
  let pill = rect.shrink2(egui::vec2(0.0, 3.0));
  if sel {
- ui.painter().rect_filled(pill, egui::CornerRadius::same(10), egui::Color32::from_rgb(32, 46, 84));
- ui.painter().rect_stroke(pill, egui::CornerRadius::same(10), egui::Stroke::new(1.0, egui::Color32::from_rgb(66, 92, 156)), egui::StrokeKind::Inside);
+ paint_glass_painter(ui.painter(), pill, 10.0, GlassTier::AccentPill, true);
  let bar = egui::Rect::from_min_size(pill.left_top() + egui::vec2(0.0, 8.0), egui::Vec2::new(4.0, pill.height() - 16.0));
  ui.painter().rect_filled(bar, egui::CornerRadius::same(2), RECHORD_ORANGE);
  } else if resp.hovered() {
@@ -856,8 +865,7 @@ impl ReChordApp {
  ui.with_layout(egui::Layout::bottom_up(egui::Align::LEFT), |ui| {
  ui.add_space(2.0);
  let (card, _) = ui.allocate_exact_size(egui::Vec2::new(ui.available_width(), 107.0), egui::Sense::hover());
- ui.painter().rect_filled(card, egui::CornerRadius::same(10), egui::Color32::from_rgb(18, 27, 50));
- ui.painter().rect_stroke(card, egui::CornerRadius::same(10), egui::Stroke::new(1.0, OBSIDIAN_BORDER), egui::StrokeKind::Inside);
+ paint_glass_painter(ui.painter(), card, 10.0, GlassTier::Card, false);
  ui.painter().circle_filled(card.left_top() + egui::Vec2::new(14.0, 19.0), 4.5, egui::Color32::from_rgb(46, 204, 113));
  ui.painter().text(card.left_top() + egui::Vec2::new(25.0, 19.0), egui::Align2::LEFT_CENTER, "Listening Room", egui::FontId::proportional(13.0), egui::Color32::from_rgb(244, 247, 255));
  let status = if lt_live { format!("LIVE · Room {} · {} peers", self.listen_together.room_code, self.listen_together.members().len().max(1)) } else { "Start a synced room".to_string() };
@@ -892,9 +900,10 @@ impl ReChordApp {
  egui::TopBottomPanel::bottom("android_tab_bar")
  .exact_height(56.0)
  .show_separator_line(false)
- .frame(egui::Frame::new().fill(egui::Color32::from_rgb(12, 17, 33)).inner_margin(egui::Margin::ZERO))
+ .frame(egui::Frame::new().fill(egui::Color32::TRANSPARENT).inner_margin(egui::Margin::ZERO))
  .show(ctx, |ui| {
  let full = ui.max_rect();
+ paint_glass_painter(&ui.painter().with_clip_rect(ctx.screen_rect()), full, 0.0, GlassTier::FloatingChrome, false);
  ui.painter().line_segment([full.left_top(), full.right_top()], egui::Stroke::new(1.0, OBSIDIAN_BORDER));
  let tabs = [
  (AppTab::Home, IconKind::Home, "Home"),
@@ -947,9 +956,10 @@ impl ReChordApp {
  egui::TopBottomPanel::top("rechord_mobile_header")
  .exact_height(56.0)
  .show_separator_line(false)
- .frame(egui::Frame::new().fill(egui::Color32::from_rgb(13, 19, 38)).inner_margin(egui::Margin::ZERO))
+ .frame(egui::Frame::new().fill(egui::Color32::TRANSPARENT).inner_margin(egui::Margin::ZERO))
  .show(ctx, |ui| {
  let full = ui.max_rect();
+ paint_glass_painter(&ui.painter().with_clip_rect(ctx.screen_rect()), full, 0.0, GlassTier::FloatingChrome, false);
  let p = ui.painter().clone();
  p.line_segment(
  [egui::Pos2::new(full.left(), full.bottom() - 1.0), egui::Pos2::new(full.right(), full.bottom() - 1.0)],
@@ -976,11 +986,10 @@ impl ReChordApp {
  egui::Pos2::new(pill_left, full.center().y - 17.5),
  egui::Vec2::new(pill_w, 35.0),
  );
- p.rect_filled(pill, egui::CornerRadius::same(17), egui::Color32::from_rgb(14, 21, 40));
- p.rect_stroke(pill, egui::CornerRadius::same(17), egui::Stroke::new(1.0, OBSIDIAN_BORDER), egui::StrokeKind::Inside);
- draw_icon(&p, IconKind::SearchGlass, egui::Pos2::new(pill.left() + 18.0, pill.center().y), 7.5, egui::Color32::from_gray(150));
- p.text(egui::Pos2::new(pill.left() + 32.0, pill.center().y), egui::Align2::LEFT_CENTER, "Search songs, artists, albums…", egui::FontId::proportional(12.5), egui::Color32::from_gray(140));
  let resp = ui.interact(pill, ui.id().with("mobile_hdr_search"), egui::Sense::click());
+ paint_glass_painter(&p, pill, 17.5, GlassTier::FloatingChrome, resp.hovered());
+ draw_icon(&p, IconKind::SearchGlass, egui::Pos2::new(pill.left() + 18.0, pill.center().y), 7.5, egui::Color32::from_gray(180));
+ p.text(egui::Pos2::new(pill.left() + 32.0, pill.center().y), egui::Align2::LEFT_CENTER, "Search songs, artists, albums…", egui::FontId::proportional(12.5), egui::Color32::from_gray(165));
  if resp.clicked() { go_search = true; }
  }
  let av_c = egui::Pos2::new(full.right() - 41.0, full.center().y);
@@ -1027,12 +1036,11 @@ impl ReChordApp {
  egui::Pos2::new(pill_left, row.center().y - 17.5),
  egui::Vec2::new(pill_w, 35.0),
  );
- p.rect_filled(pill, egui::CornerRadius::same(17), egui::Color32::from_rgb(14, 21, 40));
- p.rect_stroke(pill, egui::CornerRadius::same(17), egui::Stroke::new(1.0, OBSIDIAN_BORDER), egui::StrokeKind::Inside);
- draw_icon(&p, IconKind::SearchGlass, egui::Pos2::new(pill.left() + 18.0, pill.center().y), 7.5, egui::Color32::from_gray(150));
- p.text(egui::Pos2::new(pill.left() + 32.0, pill.center().y), egui::Align2::LEFT_CENTER, "Search songs, albums, artists…", egui::FontId::proportional(12.5), egui::Color32::from_gray(140));
- p.text(egui::Pos2::new(pill.right() - 12.0, pill.center().y), egui::Align2::RIGHT_CENTER, "Ctrl K", egui::FontId::proportional(10.5), egui::Color32::from_gray(110));
  let resp = ui.interact(pill, ui.id().with("page_header_search"), egui::Sense::click());
+ paint_glass_painter(&p, pill, 17.5, GlassTier::FloatingChrome, resp.hovered());
+ draw_icon(&p, IconKind::SearchGlass, egui::Pos2::new(pill.left() + 18.0, pill.center().y), 7.5, egui::Color32::from_gray(180));
+ p.text(egui::Pos2::new(pill.left() + 32.0, pill.center().y), egui::Align2::LEFT_CENTER, "Search songs, albums, artists…", egui::FontId::proportional(12.5), egui::Color32::from_gray(165));
+ p.text(egui::Pos2::new(pill.right() - 12.0, pill.center().y), egui::Align2::RIGHT_CENTER, "Ctrl K", egui::FontId::proportional(10.5), egui::Color32::from_gray(135));
  if resp.clicked() { go_search = true; }
  }
  let av_c = egui::Pos2::new(row.right() - 17.0, row.center().y);
@@ -1142,8 +1150,7 @@ impl ReChordApp {
 
  let (row, _) = ui.allocate_exact_size(egui::Vec2::new(avail_w, 140.0), egui::Sense::hover());
  let hero = egui::Rect::from_min_size(row.min, egui::Vec2::new(hero_w, row.height()));
- p.rect_filled(hero, egui::CornerRadius::same(10), OBSIDIAN_CARD);
- p.rect_stroke(hero, egui::CornerRadius::same(10), egui::Stroke::new(1.0, OBSIDIAN_BORDER), egui::StrokeKind::Inside);
+ paint_glass_painter(&p, hero, 10.0, GlassTier::Card, false);
  let sleeve = egui::Rect::from_center_size(egui::Pos2::new(hero.left() + 70.0, hero.center().y), egui::Vec2::splat(100.0));
  let sleeve_cover = covers.get(&g.cover_key()).map(|t| t.id());
  paint_sleeve(&p, sleeve, sleeve_cover, &g.name.chars().next().unwrap_or('R').to_string(), RECHORD_ORANGE, egui::Color32::from_rgb(90, 40, 120), &self.palette);
@@ -1167,8 +1174,7 @@ impl ReChordApp {
  p.text(play_r.center(), egui::Align2::CENTER_CENTER, "❚❚  Play Now", egui::FontId::proportional(12.0), egui::Color32::WHITE);
  let q_r = egui::Rect::from_min_size(egui::Pos2::new(play_r.right() + 10.0, hero.top() + 94.0), egui::Vec2::new(122.0, 30.0));
  let q_resp = ui.interact(q_r, ui.id().with("home_add_queue"), egui::Sense::click());
- p.rect_filled(q_r, egui::CornerRadius::same(6), if q_resp.hovered() { egui::Color32::from_rgb(32, 44, 74) } else { OBSIDIAN_CARD_ALT });
- p.rect_stroke(q_r, egui::CornerRadius::same(6), egui::Stroke::new(1.0, OBSIDIAN_BORDER), egui::StrokeKind::Inside);
+ paint_glass_painter(&p, q_r, 6.0, GlassTier::AccentPill, q_resp.hovered());
  p.text(q_r.center(), egui::Align2::CENTER_CENTER, "+  Add to Queue", egui::FontId::proportional(11.5), egui::Color32::from_gray(210));
  if play_resp.clicked() { play_list = Some((g.tracks.clone(), false)); }
  if q_resp.clicked() { queue_tracks = Some(g.tracks.clone()); }
@@ -1185,8 +1191,7 @@ impl ReChordApp {
  let Some(eg) = albums.get(idx + 1) else { break };
  let r = egui::Rect::from_min_size(egui::Pos2::new(row.left() + extras_left + i as f32 * (card_w + 12.0), row.top()), egui::Vec2::new(card_w, row.height()));
  let resp = ui.interact(r, ui.id().with(("home_rec_extra", idx)), egui::Sense::click());
- p.rect_filled(r, egui::CornerRadius::same(10), if resp.hovered() { OBSIDIAN_CARD_ALT } else { OBSIDIAN_CARD });
- p.rect_stroke(r, egui::CornerRadius::same(10), egui::Stroke::new(1.0, OBSIDIAN_BORDER), egui::StrokeKind::Inside);
+ paint_glass_painter(&p, r, 10.0, GlassTier::Card, resp.hovered());
  let sl = egui::Rect::from_center_size(egui::Pos2::new(r.left() + 62.0, r.center().y), egui::Vec2::splat(100.0));
  let cov = covers.get(&eg.cover_key()).map(|t| t.id());
  if cov.is_none() {
@@ -1233,8 +1238,7 @@ impl ReChordApp {
  let sleeve_side = ((card_w - 24.0) * 3.0 / 4.0).max(60.0);
  let (card, resp) = ui.allocate_exact_size(egui::Vec2::new(card_w, sleeve_side + 60.0), egui::Sense::click());
  let p = ui.painter();
- p.rect_filled(card, egui::CornerRadius::same(10), if resp.hovered() { OBSIDIAN_CARD_ALT } else { OBSIDIAN_CARD });
- p.rect_stroke(card, egui::CornerRadius::same(10), egui::Stroke::new(1.0, OBSIDIAN_BORDER), egui::StrokeKind::Inside);
+ paint_glass_painter(p, card, 10.0, GlassTier::Card, resp.hovered());
  let sleeve = egui::Rect::from_min_size(card.min + egui::Vec2::new(12.0, 12.0), egui::Vec2::splat(sleeve_side));
  let key = format!("{}|{}|{}", tr.album.trim().to_lowercase(), primary_artist_name(&tr.artist).trim().to_lowercase(), tr.year.clone().unwrap_or_default());
  let cover_id = covers.get(&key).map(|t| t.id());
@@ -1562,6 +1566,36 @@ impl ReChordApp {
  Ok((rgba.width(), rgba.height(), rgba.into_raw()))
  })();
  let _ = tx.send(BgTaskResult::CoverDownloaded { key, result });
+ });
+ }
+
+ /// Watches the browser cookie store after the user opens the YouTube sign-in
+ /// page: the account is linked the moment the login lands (there is no
+ /// "Finish linking" button any more). `CookieExtractDone` then closes the
+ /// setup gate and opens Settings to set up the Media Library. Gives up after
+ /// ten minutes; only one watcher runs at a time.
+ fn spawn_youtube_link_autodetect(&mut self) {
+ use std::sync::atomic::Ordering;
+ if self.ytm_autodetect.swap(true, Ordering::SeqCst) {
+ return;
+ }
+ let tx = self.bg_tx.clone();
+ let flag = self.ytm_autodetect.clone();
+ thread::spawn(move || {
+ let deadline = Instant::now() + Duration::from_secs(600);
+ let result = loop {
+ if let Ok(header) = rechord_pc::integrations::cookie_extract::extract_youtube_cookie_header() {
+ if !header.trim().is_empty() {
+ break Ok(header);
+ }
+ }
+ if Instant::now() >= deadline {
+ break Err("Timed out waiting for the YouTube Music sign-in. Click Sign in with Google again.".to_string());
+ }
+ thread::sleep(Duration::from_secs(3));
+ };
+ flag.store(false, Ordering::SeqCst);
+ let _ = tx.send(BgTaskResult::CookieExtractDone(result));
  });
  }
 
@@ -2651,6 +2685,11 @@ impl ReChordApp {
  self.cover_pending.remove(&key);
  match result {
  Ok((w, h, rgba)) if w > 0 && h > 0 && rgba.len() == (w as usize) * (h as usize) * 4 => {
+ if self.ambient_fallback_gl_tex.is_none() {
+ if let Some(gl) = frame.gl() {
+ self.ambient_fallback_gl_tex = Some(upload_rgba_to_gl_texture(gl, None, w, h, &rgba));
+ }
+ }
  let tex = ctx.load_texture(
  &key,
  egui::ColorImage::from_rgba_unmultiplied(
@@ -2867,7 +2906,7 @@ impl ReChordApp {
  }
  Err(e) => {
  let msg = format!(
- "Automatic sign-in failed ({e}). Stay signed in in the browser, then click Finish linking again."
+ "Automatic sign-in failed ({e}). Stay signed in in the browser, then click Sign in with Google again."
  );
  self.explore_ui.status_text = msg.clone();
  self.settings_ui.status_notice = msg.clone();
@@ -3458,6 +3497,18 @@ impl ReChordApp {
 }
 
 impl eframe::App for ReChordApp {
+ fn on_exit(&mut self, gl: Option<&glow::Context>) {
+ if let Some(gl) = gl {
+ self.glass.destroy(gl);
+ if let Some(tex) = self.ambient_fallback_gl_tex.take() {
+ unsafe {
+ use eframe::glow::HasContext;
+ gl.delete_texture(tex);
+ }
+ }
+ }
+ }
+
  fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
  let dt = ctx.input(|i| i.unstable_dt).clamp(0.0, 0.05);
  self.elapsed_anim_secs += dt;
@@ -3677,7 +3728,41 @@ impl eframe::App for ReChordApp {
  // =====================================================================
  // v1.9 canvas: deep obsidian navy with one faint cool glow.
  // =====================================================================
- paint_app_backdrop(&ctx.layer_painter(egui::LayerId::background()), ctx.screen_rect());
+ self.glass.begin_frame();
+ install_glass_renderer(
+ ctx,
+ &self.glass,
+ self.config.glass_ui_enabled,
+ self.config.glass_blur_intensity,
+ );
+ let bg_painter = ctx.layer_painter(egui::LayerId::background());
+ if self.config.glass_ui_enabled {
+ let backdrop_tex = self.album_gl_tex.or(self.ambient_fallback_gl_tex);
+ let cols = [
+ self.palette.vinyl_primary,
+ self.palette.vinyl_secondary,
+ self.palette.vinyl_highlight,
+ ];
+ self.glass.paint_ambient_backdrop(
+ &bg_painter,
+ ctx.screen_rect(),
+ self.elapsed_anim_secs,
+ backdrop_tex,
+ cols,
+ self.config.disable_blend_effects,
+ );
+ self.glass.capture_and_blur(
+ &bg_painter,
+ ctx.screen_rect(),
+ 0,
+ self.config.glass_blur_intensity,
+ );
+ if !self.player.is_playing {
+ ctx.request_repaint_after(std::time::Duration::from_millis(33));
+ }
+ } else {
+ paint_app_backdrop(&bg_painter, ctx.screen_rect());
+ }
 
  // =====================================================================
  // ZONE 2b: ANDROID TAB BAR (drawn first so the media bar sits above it)
@@ -3694,8 +3779,9 @@ impl eframe::App for ReChordApp {
  .resizable(false)
  .exact_height(72.0)
  .show_separator_line(false)
- .frame(egui::Frame::new().fill(OBSIDIAN_MEDIABAR).inner_margin(egui::Margin::same(0)))
+ .frame(egui::Frame::new().fill(egui::Color32::TRANSPARENT).inner_margin(egui::Margin::same(0)))
  .show(ctx, |ui| {
+ paint_glass_painter(&ui.painter().with_clip_rect(ctx.screen_rect()), ui.max_rect(), 0.0, GlassTier::FloatingChrome, false);
  let bar_act = show_persistent_bottom_bar(
  ui,
  cur_title,
@@ -3808,10 +3894,11 @@ impl eframe::App for ReChordApp {
  .max_width(360.0)
  .frame(
  egui::Frame::new()
- .fill(egui::Color32::from_rgb(10, 16, 28))
+ .fill(egui::Color32::TRANSPARENT)
  .inner_margin(egui::Margin::symmetric(12, 10)),
  )
  .show(ctx, |ui| {
+ paint_glass_painter(&ui.painter().with_clip_rect(ctx.screen_rect()), ui.max_rect().expand2(egui::vec2(12.0, 10.0)), 0.0, GlassTier::ShellPanel, false);
  let act = show_queue_panel(
  ui,
  &self.player.queue,
@@ -3832,10 +3919,11 @@ impl eframe::App for ReChordApp {
  .max_width(400.0)
  .frame(
  egui::Frame::new()
- .fill(egui::Color32::from_rgb(12, 18, 30))
+ .fill(egui::Color32::TRANSPARENT)
  .inner_margin(egui::Margin::symmetric(12, 10)),
  )
  .show(ctx, |ui| {
+ paint_glass_painter(&ui.painter().with_clip_rect(ctx.screen_rect()), ui.max_rect().expand2(egui::vec2(12.0, 10.0)), 0.0, GlassTier::ShellPanel, false);
  let act = show_lyrics_panel(
  ui,
  &self.lyrics,
@@ -3857,10 +3945,11 @@ impl eframe::App for ReChordApp {
  .max_width(460.0)
  .frame(
  egui::Frame::new()
- .fill(egui::Color32::from_rgba_unmultiplied(9, 14, 26, 214))
+ .fill(egui::Color32::TRANSPARENT)
  .inner_margin(egui::Margin::symmetric(12, 10)),
  )
  .show(ctx, |ui| {
+ paint_glass_painter(&ui.painter().with_clip_rect(ctx.screen_rect()), ui.max_rect().expand2(egui::vec2(12.0, 10.0)), 0.0, GlassTier::ShellPanel, false);
  if self.show_lyrics_drawer && self.show_queue_drawer {
  ui.horizontal(|ui| {
  if ui
@@ -3917,19 +4006,27 @@ impl eframe::App for ReChordApp {
  .frame(
  if self.config.android_ui {
  egui::Frame::new()
- .fill(OBSIDIAN_CANVAS)
+ .fill(if self.config.glass_ui_enabled { egui::Color32::TRANSPARENT } else { OBSIDIAN_CANVAS })
  .corner_radius(egui::CornerRadius::ZERO)
  .inner_margin(egui::Margin { left: 36, right: 36, top: 14, bottom: 14 })
  } else {
  egui::Frame::new()
- .fill(OBSIDIAN_RAIL)
- .stroke(egui::Stroke::new(1.0, OBSIDIAN_BORDER))
+ .fill(egui::Color32::TRANSPARENT)
+ .stroke(if self.config.glass_ui_enabled { egui::Stroke::NONE } else { egui::Stroke::new(1.0, OBSIDIAN_BORDER) })
  .corner_radius(egui::CornerRadius::same(12))
  .outer_margin(egui::Margin { left: 12, right: 12, top: 9, bottom: 11 })
  .inner_margin(egui::Margin { left: 23, right: 23, top: 13, bottom: 13 })
  },
  )
  .show(ctx, |ui| {
+ if !self.config.android_ui {
+ let stage_card = egui::Rect::from_min_max(
+ ui.max_rect().min - egui::vec2(23.0, 13.0),
+ ui.max_rect().max + egui::vec2(23.0, 13.0),
+ );
+ let unclipped_stage = ui.painter().with_clip_rect(ctx.screen_rect());
+ paint_glass_painter(&unclipped_stage, stage_card, 12.0, GlassTier::StageContainer, false);
+ }
  // Lay the content out in a child ui so an over-wide child can never grow
  // the frame itself: egui sizes Frame backgrounds from the content's
  // min_rect, which used to push the stage's right border off-screen.
@@ -5245,6 +5342,9 @@ impl eframe::App for ReChordApp {
  let _ = std::process::Command::new("explorer.exe").arg("https://music.youtube.com/").spawn();
  }
  self.settings_ui.pending_ytm_link = true;
+ // No Finish linking button: watch the browser sign-in and link it
+ // automatically, then jump to Settings for the Media Library setup.
+ self.spawn_youtube_link_autodetect();
  }
  if act.finish_google_login {
  let tx = self.bg_tx.clone();
@@ -5499,8 +5599,7 @@ fn rec_nav_btn(ui: &mut egui::Ui, glyph: &str) -> bool {
  let (r, resp) = ui.allocate_exact_size(egui::Vec2::splat(22.0), egui::Sense::click());
  let p = ui.painter();
  let hot = resp.hovered();
- p.circle_filled(r.center(), 10.0, egui::Color32::from_white_alpha(if hot { 30 } else { 12 }));
- p.circle_stroke(r.center(), 10.0, egui::Stroke::new(1.0, egui::Color32::from_white_alpha(if hot { 70 } else { 36 })));
+ paint_glass_circle(p, r.center(), 10.0, false, hot, egui::Color32::WHITE);
  p.text(r.center(), egui::Align2::CENTER_CENTER, glyph, egui::FontId::proportional(13.0), egui::Color32::from_gray(210));
  resp.clicked()
 }

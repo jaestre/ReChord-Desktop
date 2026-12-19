@@ -225,10 +225,9 @@ fn track_context_menu(resp: &egui::Response, track: &TrackEntry, ui_state: &mut 
 fn browse_row(ui: &mut Ui, icon: IconKind, label: &str, sub: &str, palette: &AdaptivePalette) -> egui::Response {
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 52.0), Sense::click());
     let p = ui.painter();
-    p.rect_filled(rect, CornerRadius::same(10), if resp.hovered() { OBSIDIAN_CARD_ALT } else { OBSIDIAN_CARD });
-    p.rect_stroke(rect, CornerRadius::same(10), Stroke::new(1.0, OBSIDIAN_BORDER), egui::StrokeKind::Inside);
+    crate::ui::glass_shell::paint_glass_painter(p, rect, 10.0, crate::ui::glass_renderer::GlassTier::Card, resp.hovered());
     let boxr = Rect::from_center_size(Pos2::new(rect.left() + 28.0, rect.center().y), Vec2::splat(32.0));
-    p.rect_filled(boxr, CornerRadius::same(8), Color32::from_rgb(31, 43, 71));
+    p.rect_filled(boxr, CornerRadius::same(8), Color32::from_rgba_unmultiplied(44, 64, 112, 118));
     draw_icon(p, icon, boxr.center(), 8.0, Color32::from_gray(220));
     p.text(Pos2::new(rect.left() + 54.0, rect.center().y - 7.0), egui::Align2::LEFT_CENTER, label, egui::FontId::proportional(14.5), Color32::WHITE);
     p.text(Pos2::new(rect.left() + 54.0, rect.center().y + 10.0), egui::Align2::LEFT_CENTER, sub, egui::FontId::proportional(10.5), Color32::from_gray(145));
@@ -240,10 +239,9 @@ fn browse_row(ui: &mut Ui, icon: IconKind, label: &str, sub: &str, palette: &Ada
 fn category_tile(ui: &mut Ui, icon: IconKind, label: &str, sub: &str) -> egui::Response {
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 64.0), Sense::click());
     let p = ui.painter();
-    p.rect_filled(rect, CornerRadius::same(10), if resp.hovered() { OBSIDIAN_CARD_ALT } else { OBSIDIAN_CARD });
-    p.rect_stroke(rect, CornerRadius::same(10), Stroke::new(1.0, OBSIDIAN_BORDER), egui::StrokeKind::Inside);
+    crate::ui::glass_shell::paint_glass_painter(p, rect, 10.0, crate::ui::glass_renderer::GlassTier::Card, resp.hovered());
     let chip = Rect::from_center_size(Pos2::new(rect.left() + 30.0, rect.center().y), Vec2::splat(34.0));
-    p.rect_filled(chip, CornerRadius::same(9), Color32::from_rgb(31, 43, 71));
+    p.rect_filled(chip, CornerRadius::same(9), Color32::from_rgba_unmultiplied(44, 64, 112, 118));
     draw_icon(p, icon, chip.center(), 8.0, Color32::from_gray(225));
     p.text(Pos2::new(rect.left() + 56.0, rect.center().y - 8.0), egui::Align2::LEFT_CENTER, label, egui::FontId::proportional(14.5), Color32::WHITE);
     p.text(Pos2::new(rect.left() + 56.0, rect.center().y + 10.0), egui::Align2::LEFT_CENTER, sub, egui::FontId::proportional(10.5), Color32::from_gray(145));
@@ -414,8 +412,7 @@ pub fn show_library_view(ui: &mut Ui, library: &mut MediaLibrary, ui_state: &mut
                         if fi > 0 { ui.add_space(gap); }
                         let (card, resp) = ui.allocate_exact_size(Vec2::new(card_w, 118.0), Sense::click());
                         let p = ui.painter();
-                        p.rect_filled(card, CornerRadius::same(10), if resp.hovered() { OBSIDIAN_CARD_ALT } else { OBSIDIAN_CARD });
-                        p.rect_stroke(card, CornerRadius::same(10), Stroke::new(1.0, OBSIDIAN_BORDER), egui::StrokeKind::Inside);
+                        crate::ui::glass_shell::paint_glass_painter(p, card, 10.0, crate::ui::glass_renderer::GlassTier::Card, resp.hovered());
                         let sleeve = Rect::from_min_size(card.min + Vec2::new(14.0, 14.0), Vec2::splat(90.0));
                         let cover = covers.get(&g.cover_key()).map(|tex| tex.id());
                         paint_sleeve(p, sleeve, cover, &g.name.chars().next().unwrap_or('R').to_string(), RECHORD_ORANGE.gamma_multiply(0.8), Color32::from_rgb(70, 40, 130), palette);
@@ -729,8 +726,7 @@ fn show_album_grid(ui: &mut Ui, albums: &[AlbumGroup], ui_state: &mut LibraryUiS
                     let sleeve_side = ((card_w - 24.0) * 3.0 / 4.0).max(60.0);
                     let (rect, resp) = ui.allocate_exact_size(Vec2::new(card_w, sleeve_side + 60.0), Sense::click());
                     let p = ui.painter();
-                    p.rect_filled(rect, CornerRadius::same(10), if resp.hovered() { OBSIDIAN_CARD_ALT } else { OBSIDIAN_CARD });
-                    p.rect_stroke(rect, CornerRadius::same(10), Stroke::new(1.0, OBSIDIAN_BORDER), egui::StrokeKind::Inside);
+                    crate::ui::glass_shell::paint_glass_painter(p, rect, 10.0, crate::ui::glass_renderer::GlassTier::Card, resp.hovered());
                     let sleeve = Rect::from_min_size(rect.min + Vec2::new(12.0, 12.0), Vec2::splat(sleeve_side));
                     let cover = covers.get(&g.cover_key()).map(|t| t.id());
                     if cover.is_none() {

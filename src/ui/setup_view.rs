@@ -124,19 +124,8 @@ pub fn show_setup_page(
                             .clicked()
                         {
                             state.pending_google = true;
-                            state.status = "Sign in to YouTube Music in your browser, then click Finish linking.".into();
+                            state.status = "Sign in to YouTube Music in your browser - ReChord detects it automatically.".into();
                             actions.open_google_login = true;
-                        }
-                        if state.pending_google
-                            && ui
-                                .add(
-                                    egui::Button::new("Finish linking")
-                                        .corner_radius(CornerRadius::same(9)),
-                                )
-                                .clicked()
-                        {
-                            state.status = "Importing the YouTube cookie from your browser...".into();
-                            actions.finish_google_login = true;
                         }
                     });
                 });

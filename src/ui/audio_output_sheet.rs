@@ -36,6 +36,7 @@ pub fn show_audio_output_sheet(
     let usb_exclusive_active = snap.is_external_usb_dac && snap.backend.is_exclusive();
 
     egui::Window::new("Audio output")
+        .order(egui::Order::Foreground)
         .title_bar(false)
         .collapsible(false)
         .resizable(false)
@@ -43,13 +44,13 @@ pub fn show_audio_output_sheet(
         .fixed_size(Vec2::new(440.0, 600.0))
         .frame(
             egui::Frame::window(&ctx.style())
-                // v1.04: translucent sheet like the ReChord Android audio output menu.
-                .fill(Color32::from_rgba_unmultiplied(24, 26, 30, 205))
+                .fill(Color32::TRANSPARENT)
+                .stroke(Stroke::NONE)
                 .corner_radius(CornerRadius::same(24))
-                .stroke(Stroke::new(1.0_f32, Color32::from_white_alpha(30)))
-                .inner_margin(Margin::same(20)),
+                .inner_margin(Margin::ZERO),
         )
         .show(ctx, |ui| {
+            crate::ui::glass_shell::show_modal_glass_body(ui, 24, Margin::same(20), |ui| {
             ui.vertical_centered(|ui| {
                 let (grab_rect, _) = ui.allocate_exact_size(Vec2::new(42.0, 4.0), Sense::hover());
                 ui.painter()
@@ -188,11 +189,13 @@ pub fn show_audio_output_sheet(
                     }
                     ui.add_space(8.0);
 
-                    egui::Frame::new()
-                        .fill(Color32::from_rgba_unmultiplied(46, 49, 55, 210))
-                        .corner_radius(CornerRadius::same(16))
-                        .inner_margin(Margin::symmetric(16, 14))
-                        .show(ui, |ui| {
+                    crate::ui::glass_shell::show_glass_frame(
+                        ui,
+                        16,
+                        crate::ui::glass_renderer::GlassTier::ModalCard,
+                        Margin::symmetric(16, 14),
+                        None,
+                        |ui| {
                             let (row_rect, _) = ui.allocate_exact_size(
                                 Vec2::new(ui.available_width(), 24.0),
                                 Sense::hover(),
@@ -246,6 +249,7 @@ pub fn show_audio_output_sheet(
                         actions.open_pipeline = true;
                     }
                 });
+            });
         });
 
     actions
@@ -274,15 +278,13 @@ fn draw_output_card(
     };
 
     let painter = ui.painter();
-    painter.rect_filled(rect, CornerRadius::same(16), fill);
-    painter.rect_stroke(
+    let _ = fill;
+    crate::ui::glass_shell::paint_glass_painter(
+        painter,
         rect,
-        CornerRadius::same(16),
-        Stroke::new(
-            1.0,
-            Color32::from_white_alpha(if highlighted { 34 } else { 14 }),
-        ),
-        egui::StrokeKind::Inside,
+        16.0,
+        crate::ui::glass_renderer::GlassTier::ModalCard,
+        highlighted || resp.hovered(),
     );
 
     let text_alpha = if disabled { 0.42 } else { 1.0 };

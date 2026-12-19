@@ -133,6 +133,18 @@ pub fn show_settings_view(
             ui.add_space(4.0);
             if ui.checkbox(&mut config.disable_blend_effects, "Disable blend effects").changed() { actions.config_changed = true; }
             ui.label(egui::RichText::new("Shows player icons, text and dark menus in plain white instead of tinting them with the artwork.").size(11.0).color(Color32::from_gray(150)));
+            ui.add_space(6.0);
+            if ui.checkbox(&mut config.glass_ui_enabled, "Enable OpenGL Liquid Glass UI (real-time Dual-Kawase backdrop blur)").changed() {
+                actions.config_changed = true;
+            }
+            if config.glass_ui_enabled {
+                ui.horizontal(|ui| {
+                    ui.label(egui::RichText::new("Glass frost intensity").size(12.0).color(Color32::from_gray(185)));
+                    if ui.add(egui::Slider::new(&mut config.glass_blur_intensity, 0.6..=3.4).show_value(true)).changed() {
+                        actions.config_changed = true;
+                    }
+                });
+            }
         });
 
         ui.add_space(10.0);
@@ -313,7 +325,7 @@ pub fn show_settings_view(
 }
 
 fn settings_card(ui: &mut Ui, title: &str, add_contents: impl FnOnce(&mut Ui)) {
-    egui::Frame::new().fill(Color32::from_rgb(18, 26, 48)).corner_radius(CornerRadius::same(12)).stroke(Stroke::new(1.0_f32, Color32::from_rgb(36, 50, 84))).inner_margin(Margin::same(14)).show(ui, |ui| {
+    crate::ui::glass_shell::show_glass_frame(ui, 12, crate::ui::glass_renderer::GlassTier::Card, Margin::same(14), None, |ui| {
         // v1.08b: tiles fill the shell so the scroll bar sits at the edge.
         ui.set_min_width(ui.available_width());
 
