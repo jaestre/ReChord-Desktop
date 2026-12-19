@@ -263,3 +263,20 @@ This section records the complete process that took the UI from the old 1.08b gl
 #### Known rough edges
 - The tape path is still a simple polyline; the reference wraps the tape around the reel edges.
 - At very small window heights the lower reel can approach the metadata block.
+
+
+### 5.17 Cassette spool size, flange mechanism from the photo asset (2026-12-19, no cold reset)
+
+#### Analysis
+- `assets/quality/flanges.png` (2720x1530) is a reel-to-reel deck photo: two transparent flanges over wound tape, metal hubs, a threaded tape path with rollers, a pinch roller, a head block and a green LED. The transparent flange area is large, so the song face can sit under it exactly like the album art sits on the vinyl record face.
+- The cassette spools were too big: reel radius was 40% of the hero height, the supply spool reached into the metadata block and the take-up spool touched the control rail.
+
+#### Fixes
+- Spool radius is now 28% of the hero height (a 30% reduction) and the two spools are placed symmetrically around the stage centre (13% -> 10% horizontal spread), clear of both the metadata and the side rail.
+- The mechanism is now photographic, used the same way as `Tonearm.png`: a downscaled copy of the flanges photo is embedded (`assets/quality/flanges_mechanism.png`, 1024x576 - the 8.5 MB original stays untouched) and drawn as a circular textured fan clipped to each spool. Hub UV centres were measured from the photo: left (674,576), right (1981,650) in the 2720x1530 source.
+- Under the flange, each spool paints the vinyl GPU shader disc (all 16 faces, album art, platter spin), so the song graphics show through the transparent flange exactly like the vinyl face. The photo is drawn at ~51% alpha so the graphics remain visible, and a hub screw is painted on top.
+- The painted tape path (rollers, head, LED) is kept between the spools.
+
+#### Known rough edges
+- The photo's grey bench backdrop is faintly visible inside the spool circles.
+- Tape transfer between the spools is not yet animated by progress.
