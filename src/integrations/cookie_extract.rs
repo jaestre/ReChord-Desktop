@@ -44,25 +44,49 @@ fn try_firefox_cookies() -> Result<String, String> {
 }
 #[cfg(windows)]
 fn try_chromium_cookies(user_data: &Path) -> Result<String, String> {
-    let val: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(user_data.join("Local State")).map_err(|_| "Local State missing".to_string())?).map_err(|e| format!("Local State JSON: {e}"))?;
-    let enc_raw = decode_b64(val.pointer("/os_crypt/encrypted_key").and_then(|v| v.as_str()).ok_or("no key")?).ok_or("bad b64")?;
-    let master_key = crate::storage::secure_vault::unprotect_bytes(enc_raw.strip_prefix(b"DPAPI").ok_or("no DPAPI prefix")?)?;
-    let mut profiles = vec![user_data.join("Default")];
-    if let Ok(rd) = std::fs::read_dir(user_data) { for e in rd.flatten() { if e.file_name().to_string_lossy().starts_with("Profile ") { profiles.push(e.path()); } } }
-    for prof in profiles {
-        let db = prof.join("Network").join("Cookies"); let db = if db.exists() { db } else { prof.join("Cookies") }; if !db.exists() { continue; }
-        let tmp = std::env::temp_dir().join(format!("rechord_cr_{}.sqlite", std::process::id())); if std::fs::copy(&db, &tmp).is_err() { continue; }
-        let mut rows = Vec::new();
-        if let Ok(conn) = rusqlite::Connection::open(&tmp) {
-            if let Ok(mut stmt) = conn.prepare("SELECT host_key, name, value, encrypted_value FROM cookies WHERE host_key LIKE '%youtube.com' OR host_key LIKE '%google.com'") {
-                if let Ok(iter) = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?, r.get::<_, Vec<u8>>(3)?))) {
-                    for (host, name, plain, enc) in iter.flatten() { let v = if !plain.is_empty() { plain } else { decrypt_chromium_cookie(&enc, &master_key).unwrap_or_default() }; if !v.is_empty() { rows.push((host, name, v)); } }
-                }
-            }
-        }
-        let _ = std::fs::remove_file(&tmp); let h = build_cookie_header(&rows); if has_auth_cookies(&h) { return Ok(h); }
+    let master_key = chromium_master_key(user_data)?;
+    for prof in chromium_profiles(user_data) {
+        let h = profile_cookie_header(&prof, &master_key);
+        if has_auth_cookies(&h) { return Ok(h); }
     }
     Err("no signed-in profile found".into())
+}
+
+#[cfg(windows)]
+fn chromium_master_key(user_data: &Path) -> Result<Vec<u8>, String> {
+    let val: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(user_data.join("Local State")).map_err(|_| "Local State missing".to_string())?).map_err(|e| format!("Local State JSON: {e}"))?;
+    let enc_raw = decode_b64(val.pointer("/os_crypt/encrypted_key").and_then(|v| v.as_str()).ok_or("no key")?).ok_or("bad b64")?;
+    crate::storage::secure_vault::unprotect_bytes(enc_raw.strip_prefix(b"DPAPI").ok_or("no DPAPI prefix")?)
+}
+
+#[cfg(windows)]
+fn chromium_profiles(user_data: &Path) -> Vec<PathBuf> {
+    let last_used = std::fs::read_to_string(user_data.join("Local State"))
+        .ok()
+        .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
+        .and_then(|v| v.pointer("/profile/last_used").and_then(|l| l.as_str()).map(str::to_string));
+    let mut profiles = Vec::new();
+    if let Some(p) = last_used { profiles.push(user_data.join(p)); }
+    profiles.push(user_data.join("Default"));
+    if let Ok(rd) = std::fs::read_dir(user_data) { for e in rd.flatten() { if e.file_name().to_string_lossy().starts_with("Profile ") { profiles.push(e.path()); } } }
+    profiles.dedup();
+    profiles
+}
+
+#[cfg(windows)]
+fn profile_cookie_header(prof: &Path, master_key: &[u8]) -> String {
+    let db = prof.join("Network").join("Cookies"); let db = if db.exists() { db } else { prof.join("Cookies") }; if !db.exists() { return String::new(); }
+    let tmp = std::env::temp_dir().join(format!("rechord_cr_{}.sqlite", std::process::id())); if std::fs::copy(&db, &tmp).is_err() { return String::new(); }
+    let mut rows = Vec::new();
+    if let Ok(conn) = rusqlite::Connection::open(&tmp) {
+        if let Ok(mut stmt) = conn.prepare("SELECT host_key, name, value, encrypted_value FROM cookies WHERE host_key LIKE '%youtube.com' OR host_key LIKE '%google.com'") {
+            if let Ok(iter) = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?, r.get::<_, Vec<u8>>(3)?))) {
+                for (host, name, plain, enc) in iter.flatten() { let v = if !plain.is_empty() { plain } else { decrypt_chromium_cookie(&enc, master_key).unwrap_or_default() }; if !v.is_empty() { rows.push((host, name, v)); } }
+            }
+        }
+    }
+    let _ = std::fs::remove_file(&tmp);
+    build_cookie_header(&rows)
 }
 #[cfg(windows)]
 fn decrypt_chromium_cookie(enc: &[u8], master_key: &[u8]) -> Option<String> {
@@ -70,6 +94,44 @@ fn decrypt_chromium_cookie(enc: &[u8], master_key: &[u8]) -> Option<String> {
     if enc.len() > 15 && (&enc[..3] == b"v10" || &enc[..3] == b"v11") { return String::from_utf8(Aes256Gcm::new_from_slice(master_key).ok()?.decrypt(Nonce::from_slice(&enc[3..15]), &enc[15..]).ok()?).ok(); }
     String::from_utf8(crate::storage::secure_vault::unprotect_bytes(enc).ok()?).ok()
 }
+
+/// v1.08b: the signed-in browser account's profile picture as raw image
+/// bytes. Used when YouTube itself cannot be queried (expired session) - the
+/// picture is already on disk next to the browser profile. Placeholder
+/// avatars are tiny, so anything under 20 KB is ignored; the last-used
+/// profile wins, otherwise the largest picture. Never consulted when a
+/// picture is already linked.
+#[cfg(windows)]
+pub fn browser_profile_picture() -> Option<Vec<u8>> {
+    let local_app = dirs::data_local_dir().unwrap_or_else(|| PathBuf::from("."));
+    for user_data in [
+        local_app.join("Google").join("Chrome").join("User Data"),
+        local_app.join("Microsoft").join("Edge").join("User Data"),
+        local_app.join("BraveSoftware").join("Brave-Browser").join("User Data"),
+    ] {
+        if !user_data.exists() { continue; }
+        let last_used = std::fs::read_to_string(user_data.join("Local State"))
+            .ok()
+            .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
+            .and_then(|v| v.pointer("/profile/last_used").and_then(|l| l.as_str()).map(str::to_string));
+        let mut best: Option<Vec<u8>> = None;
+        let mut profiles = Vec::new();
+        if let Some(p) = &last_used { profiles.push(user_data.join(p)); }
+        profiles.push(user_data.join("Default"));
+        if let Ok(rd) = std::fs::read_dir(&user_data) { for e in rd.flatten() { if e.file_name().to_string_lossy().starts_with("Profile ") { profiles.push(e.path()); } } }
+        for prof in profiles {
+            for name in ["Google Profile Picture.png", "Google Profile Picture.jpg"] {
+                if let Ok(bytes) = std::fs::read(prof.join(name)) {
+                    if bytes.len() > 20_000 && best.as_ref().map_or(true, |b| bytes.len() > b.len()) { best = Some(bytes); }
+                }
+            }
+        }
+        if best.is_some() { return best; }
+    }
+    None
+}
+#[cfg(not(windows))]
+pub fn browser_profile_picture() -> Option<Vec<u8>> { None }
 #[cfg(windows)]
 fn decode_b64(input: &str) -> Option<Vec<u8>> {
     let (mut out, mut buf, mut bits) = (Vec::with_capacity((input.len() * 3) / 4), 0u32, 0u8);

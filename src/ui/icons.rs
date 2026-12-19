@@ -2,6 +2,76 @@ use egui::{Align2, Color32, CornerRadius, FontId, Painter, Pos2, Rect, Stroke, V
 
 use crate::audio::player_controller::RepeatMode;
 
+/// Loads an image file as an icon texture, keying out `key`-coloured pixels
+/// connected to the image border (so white/black backdrops become
+/// transparent without punching holes in enclosed artwork). Cached per egui
+/// context. The bitmap is downscaled first, which keeps the flood fill cheap.
+pub fn icon_image_texture(
+    ctx: &egui::Context,
+    id: &str,
+    bytes: &[u8],
+    key: [u8; 3],
+) -> Option<egui::TextureHandle> {
+    let cache_key = egui::Id::new(("icon_img", id));
+    if let Some(tex) = ctx.data(|d| d.get_temp::<egui::TextureHandle>(cache_key)) {
+        return Some(tex);
+    }
+    let src = image::load_from_memory(bytes).ok()?.to_rgba8();
+    let (w, h) = (src.width(), src.height());
+    let scale = 128.0 / w.max(h) as f32;
+    let (nw, nh) = (((w as f32 * scale) as u32).max(1), ((h as f32 * scale) as u32).max(1));
+    let mut img = image::imageops::resize(&src, nw, nh, image::imageops::FilterType::Triangle);
+    // Flood fill the key colour from the border.
+    let tol2 = 42i32 * 42i32 * 3;
+    let dist2 = |p: &image::Rgba<u8>| -> i32 {
+        let d = |a: u8, b: u8| (a as i32 - b as i32) * (a as i32 - b as i32);
+        d(p[0], key[0]) + d(p[1], key[1]) + d(p[2], key[2])
+    };
+    let mut stack: Vec<(u32, u32)> = Vec::new();
+    for x in 0..nw {
+        stack.push((x, 0));
+        stack.push((x, nh - 1));
+    }
+    for y in 0..nh {
+        stack.push((0, y));
+        stack.push((nw - 1, y));
+    }
+    while let Some((x, y)) = stack.pop() {
+        let px = img.get_pixel_mut(x, y);
+        if px[3] == 0 || dist2(px) > tol2 {
+            continue;
+        }
+        px[3] = 0;
+        if x > 0 { stack.push((x - 1, y)); }
+        if y > 0 { stack.push((x, y - 1)); }
+        if x + 1 < nw { stack.push((x + 1, y)); }
+        if y + 1 < nh { stack.push((x, y + 1)); }
+    }
+    // Crop to the visible artwork so the glyph fills the slot it is drawn in.
+    let (mut x0, mut y0, mut x1, mut y1) = (nw, nh, 0u32, 0u32);
+    for y in 0..nh {
+        for x in 0..nw {
+            if img.get_pixel(x, y)[3] > 8 {
+                x0 = x0.min(x);
+                y0 = y0.min(y);
+                x1 = x1.max(x);
+                y1 = y1.max(y);
+            }
+        }
+    }
+    if x1 <= x0 || y1 <= y0 {
+        return None;
+    }
+    let img = image::imageops::crop(&mut img, x0, y0, x1 - x0 + 1, y1 - y0 + 1).to_image();
+    let color = egui::ColorImage::from_rgba_unmultiplied(
+        [img.width() as usize, img.height() as usize],
+        img.as_raw(),
+    );
+    let tex = ctx.load_texture(id, color, egui::TextureOptions::LINEAR);
+    ctx.data_mut(|d| d.insert_temp(cache_key, tex.clone()));
+    Some(tex)
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum IconKind {
     LayoutSwitch,

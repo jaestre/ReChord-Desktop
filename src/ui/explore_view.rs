@@ -7,6 +7,7 @@ use egui::{Align2, Color32, CornerRadius, FontId, Margin, Pos2, Rect, Sense, Str
 use crate::integrations::youtube_music::YtmSearchItem;
 use crate::library::{MediaLibrary, TrackEntry};
 use crate::ui::badges::HiResBadges;
+use crate::ui::round_glass_button;
 use crate::ui::theme::AdaptivePalette;
 use crate::ui::NavHeader;
 
@@ -92,7 +93,7 @@ pub fn show_explore_view(
                 actions.auto_sign_in = true;
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui.small_button(if state.featured_loading { "Loading..." } else { "Refresh" }).clicked() && !state.featured_loading {
+                if round_glass_button(ui, "refresh_featured", !state.featured_loading, "↻", if state.featured_loading { "Loading..." } else { "Refresh" }) {
                     actions.refresh_featured = true;
                 }
             });
@@ -233,8 +234,9 @@ pub fn show_explore_view(
             ui.label(egui::RichText::new(heading).size(18.0).strong().color(Color32::WHITE));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let total_pages = (state.results.len().max(1) + 11) / 12;
-                if ui.add(egui::Button::new("›").corner_radius(CornerRadius::same(12))).clicked() && total_pages > 1 { state.mixes_page = (state.mixes_page + 1) % total_pages; }
-                if ui.add(egui::Button::new("‹").corner_radius(CornerRadius::same(12))).clicked() && total_pages > 1 { state.mixes_page = (state.mixes_page + total_pages - 1) % total_pages; }
+                if round_glass_button(ui, "mixes_next", total_pages > 1, "›", "Next page") { state.mixes_page = (state.mixes_page + 1) % total_pages; }
+                ui.add_space(3.0);
+                if round_glass_button(ui, "mixes_prev", total_pages > 1, "‹", "Previous page") { state.mixes_page = (state.mixes_page + total_pages - 1) % total_pages; }
                 if !state.results.is_empty() && ui.add(egui::Button::new(egui::RichText::new("Play all").size(12.0).strong().color(Color32::WHITE)).corner_radius(CornerRadius::same(14))).clicked() { actions.play_all_ytm_results = true; }
             });
         });
@@ -289,8 +291,9 @@ fn section_header_with_arrows(ui: &mut Ui, title: &str, offset: &mut usize, max_
         ui.label(egui::RichText::new(title).size(17.5).strong().color(Color32::WHITE));
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             if let Some(expanded) = view_all { if ui.add(egui::Button::new(egui::RichText::new(if *expanded { "Collapse" } else { "View all" }).size(11.5).color(Color32::from_gray(185))).frame(false)).clicked() { *expanded = !*expanded; } }
-            if ui.add(egui::Button::new("›").corner_radius(CornerRadius::same(12))).clicked() { if *offset < max_offset { *offset += 1; } else { *offset = 0; } }
-            if ui.add(egui::Button::new("‹").corner_radius(CornerRadius::same(12))).clicked() { if *offset > 0 { *offset -= 1; } else { *offset = max_offset; } }
+            if round_glass_button(ui, "sect_next", max_offset > 0, "›", "More") { if *offset < max_offset { *offset += 1; } else { *offset = 0; } }
+            ui.add_space(3.0);
+            if round_glass_button(ui, "sect_prev", max_offset > 0, "‹", "Previous") { if *offset > 0 { *offset -= 1; } else { *offset = max_offset; } }
         });
     });
 }

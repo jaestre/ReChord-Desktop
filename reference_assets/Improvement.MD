@@ -171,3 +171,50 @@ The 1.9 tree (`ReChord 1.9/`, documented in its `REDESIGN_V1_9.md`) resolves sev
 - The Now Playing disc is back on the GPU shader: the photographic replacement had frozen the spin and ignored the finish, so picture-disc art and every other finish stopped showing. The shader keeps the platter angle, all 16 finishes and the album art; the photographic assets stay in the library sleeves and the tonearm.
 - Sleeves (Home hero, Library featured, album grid) now draw a square cover sized from the rect height, with the disc radius at half the cover and its centre on the cover's right edge - exactly half the record is visible, and the square fully covers the circle. Call sites grew to make room (hero text at +186, featured text after the disc).
 - Avatar: the stored YouTube cookie is 264 KB of browser export, and the raw header made the innertube connection abort (os error 10053). post_innertube now prunes session-token/analytics cookies before sending. The account_menu call then succeeded but YouTube reports logged_in: 0 for this cookie - the session is expired/invalid, so the app cannot obtain a profile picture until the user re-links from Settings (Sign in with Google -> Finish linking). A successful re-link now fetches the avatar immediately (still only once - a linked photo is never re-synced).
+
+
+### 5.13 Full migration and troubleshooting log (2026-12-19, no cold reset)
+
+This section records the complete process that took the UI from the old 1.08b glass shell to the v1.9 Screenshots look, including every dead end, so the next agent can reproduce the reasoning instead of repeating the failures.
+
+#### How the renders were used as the spec
+- `Screenshots/sandbox_classic_*.png` and `sandbox_mobile_*.png` are 1600x900 and include the 29 px OS title strip. Live captures of the app were taken of the client area only (1600x871), so every render coordinate was compared with a +29 px y offset.
+- Measurement was done with pixel-run scans (row/column colour transitions) rather than eyeballing: canvas `(11,16,32)`, rail border x=12/240, stage x=252..1588, stage border `(36,50,84)`, rail/stage fill `(13,19,37)`, search pill x=611..1139 y=52..86, avatar ring 36 px at x=1531..1566, bottom bar border y=828, mobile header 56 px, mobile tab bar 56 px.
+
+#### The shell fixes
+- **Root cause of the old "no cornered squares" look:** commit `da34b77` had undone the 1.9 theme semantics - `visuals.panel_fill` was set to an opaque colour (a square matte behind rounded panels), `OBSIDIAN_BORDER` had been softened to `(30,41,68)`, and the stage frame was unfilled/unstroked. 1.9 uses `panel_fill = TRANSPARENT`, border `#243254`, window radius 20, widget radius 12. Restoring those made rounded panels read as rounded panels.
+- The glow mesh in `paint_app_backdrop` tinted the gutters, so it was removed; the backdrop is now flat canvas.
+- Every egui container that leaves the default separator line on (SidePanel, TopBottomPanel, right drawers) now calls `.show_separator_line(false)`; the grey 1 px lines at x=254 / y=839 were those separators.
+- The rail is a hand-painted card: `SidePanel::exact_width(240)` with an empty frame, then a 240 px card painted at 12,9..240,787 with a 12 px radius and 1 px border, and a child ui inset 10 px. This was needed because egui sizes SidePanel content as width - inner_margin and ignores outer margin + stroke, which made the panel grow/shrink unpredictably (debug probe: max_rect [22,19]-[244,778] while the clip rect was [0,0]-[240,799]).
+- The bottom media bar is a plain full-width TopBottomPanel, 72 px, flat fill, no floating frame and no gap; the top hairline is painted by `bottom_bar.rs`.
+- Mobile is edge-to-edge (no stage card), with a 56 px header and a 56 px tab bar whose orange active cell covers the full cell height.
+
+#### The right-border overflow (the long hunt)
+- Symptom: on Home the stage's right border was clipped at the window edge while the left gutter was correct.
+- Probe sequence: a debug write of the stage ui rects showed content max right = 1588 even though the ui started at 1564. A magenta frame fill showed the frame painted to the window edge with its right stroke off-screen. `ctx.screen_rect()` was 1600 and `ctx.available_rect()` was [240,0]-[1600,799], so the panel was being *expanded by its content*.
+- Cause chain: `egui::Frame` paints its background from the content's `min_rect`; the Home stat-card row computed four card widths from `available_width` but egui inserts `item_spacing.x` (8 px) between widgets, adding 24 px; the content therefore exceeded the stage by 24 px and the frame followed it 12 px past the window.
+- Fix: zero `item_spacing.x` in rows that do their own gap math (Home stat cards, Home recently played, Library category tiles now use the spacing as the gap, Library featured albums), and lay the stage content in a child ui so content can never move the frame again. Verified at 1600, 1487, 1280 and 1024 px.
+
+#### The YouTube profile picture
+- The stored cookie header is a 264 KB browser export. Sending it raw made the innertube connection abort (Windows error 10053). `post_innertube` now prunes session-token/analytics cookies before sending.
+- The account_menu call then returned a valid menu but with `logged_in: 0` and no avatar - the stored YouTube session is expired. Changing the SAPISIDHASH source to `__Secure-3PAPISID` did not change that.
+- Because the picture also lives on disk next to the browser profile, `browser_profile_picture()` reads a signed-in Chromium profile's `Google Profile Picture.png` (placeholder avatars under 20 KB are ignored). It is only used when no avatar is cached - a linked photo is never re-synced - and is cached at `%APPDATA%\ReChordPC\cache\account_avatar.png`.
+
+#### The vinyl record
+- The photographic record was first wired into Now Playing, but it is a static texture: the record stopped spinning and the finish (picture disc art) was ignored. The GPU shader owns the disc again in Now Playing (all 16 finishes, platter angle), while the photographic assets remain in the library/home sleeves and the tonearm.
+- Sleeves now draw a square cover sized from the tile height with the disc centre at `cover.right - R/3`, so about a third of the record shows and the centre label stays hidden behind the cover.
+- Album grid cards shrank from `card_w + 48` tall to `sleeve + 60` tall so a third row fits on screen.
+
+#### Mobile chrome
+- The tab bar has five entries again (Home, Library, Equalizer, Explore, Settings); Now Playing is reached by tapping the media bar, which now accepts a tap anywhere on the bar (transport, seek and volume controls still take precedence because they are registered later).
+- The header shows only the ReChord wordmark - no "· Page" suffix - and never the vinyl/poster toggle (the first Now Playing side button already switches layouts).
+
+#### Navigation artwork
+- `assets/icon/records_library.png` and `assets/icon/explorer.png` are drawn for the Library and Explore entries in the rail and the mobile tab bar. Both are RGB images with a solid backdrop, so `icons.rs::icon_image_texture` flood-fills the backdrop from the border (white and black respectively), crops to the visible artwork and caches the result; enclosed artwork keeps its colour.
+
+#### Equalizer and Explore controls
+- The Equalizer toolbar now shares one control language: buttons, combo boxes, drag values and the headroom bar all use the same height, radius, fill and font, and the built-in presets are pills instead of plain text.
+- Explore's Featured arrows, the Mixes arrows and the Refresh button use the shared circular glass button from `ui::mod` - the same one the Back/Forward header uses.
+
+#### Verification
+- Every change was captured live (classic and mobile) and compared with the renders; `cargo test --all-targets` passes (5 + 1 + 12 tests); the release build and the artifact were rebuilt without a cold reset.

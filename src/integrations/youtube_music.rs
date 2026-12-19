@@ -136,15 +136,18 @@ pub fn sha1_hex(input: &[u8]) -> String {
 }
 
 pub fn build_sapisidhash_header(cookie_header: &str, origin: &str) -> Option<String> {
-    let mut sapisid: Option<&str> = None;
+    // Prefer the __Secure-3P cookie for the SAPISIDHASH: it is the one scoped
+    // to cross-site auth on *.youtube.com, which music.youtube.com validates.
+    let (mut sapisid, mut secure_3p): (Option<&str>, Option<&str>) = (None, None);
     for part in cookie_header.split(';') {
         if let Some((k, v)) = part.trim().split_once('=') {
             let (key, val) = (k.trim(), v.trim());
             if val.is_empty() { continue; }
-            if key == "__Secure-3PAPISID" || key == "SAPISID" { sapisid = Some(val); if key == "SAPISID" { break; } }
+            if key == "__Secure-3PAPISID" { secure_3p = Some(val); }
+            if key == "SAPISID" { sapisid = Some(val); }
         }
     }
-    let sid = sapisid?; let ts = now_secs();
+    let sid = secure_3p.or(sapisid)?; let ts = now_secs();
     Some(format!("SAPISIDHASH {ts}_{}", sha1_hex(format!("{ts} {sid} {origin}").as_bytes())))
 }
 
