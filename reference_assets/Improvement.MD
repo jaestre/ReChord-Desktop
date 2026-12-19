@@ -387,3 +387,7 @@ This section records the complete process that took the UI from the old 1.08b gl
 - **Tonearm rest:** parked angle is now `83°`; the spec test was updated to assert the stylus still stays outside the disc (~1.148R) at the user-tuned angle.
 - **Explore header controls:** every right-aligned control (Refresh, View all, carousel ‹ ›, page arrows, Play all, the mix "+") is shifted 5 px left via an `add_space(5.0)` lead inside each right-to-left layout - shared by Mobile and Classic.
 - **Switch-layout dropdown:** the rail button now opens a popup (`layout_menu` in `ui/mod.rs`) with all three faces - Vinyl, Poster, Cassette - the active one highlighted with the media-button colour scheme (`button_fill` background, accent tint/stroke/dot). Picking one sets the layout through the new `NowPlayingActions.set_layout`; clicking elsewhere closes it, so switching is always reversible. Wired in both the vinyl rail and the poster rail.
+
+### 5.29 Media rail 3px right (2026-12-20, no cold reset)
+
+- `rail_x` moves 3 px right (offset 34 → 37 from the disc edge) so the media buttons are not crowding the tonearm; the cassette's clear-right region follows the rail automatically.

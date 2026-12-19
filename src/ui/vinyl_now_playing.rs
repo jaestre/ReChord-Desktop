@@ -106,7 +106,7 @@ pub fn show_vinyl_now_playing(
     let btn_diam = (disc_r * 0.21).clamp(42.0, 50.0);
     let btn_gap = 10.0;
     let total_rail_h = 7.0 * btn_diam + 6.0 * btn_gap;
-    let rail_x = (disc_center.x + disc_r * 1.18 + 34.0)
+    let rail_x = (disc_center.x + disc_r * 1.18 + 37.0)
         .min(stage_rect.right() - pad_x - btn_diam * 0.5);
     let rail_top = (disc_center.y - total_rail_h * 0.5)
         .max(stage_rect.top() + 24.0)
