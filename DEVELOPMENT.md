@@ -2123,3 +2123,6 @@ Source: C:\Users\JAESTER\Downloads\Compressed\Tidal Project 3.13\HOW_IT_WORKS.md
 
 
 - **Repo rule (2026-12-20):** the release exe is never synced into the repo again. `ReChord-PC-v1.10.exe` was removed from tracking and `*.exe` is now in `.gitignore`; the local artifact stays on disk for running.
+
+
+- **v1.10 responsive layout merge (2026-12-20, no cold reset, not released):** the updated `ReChord-Desktop-main` tree (the visual-bug fixes) was merged. It adds `src/ui/now_playing_layout.rs` - a unified responsive geometry engine for Vinyl, Cassette and Poster that guarantees a header-safe canvas strictly below the Search bar, a shared center axis with the Search pill, matched hero scale (~58-64% of canvas height) with the artificial pixel ceilings removed, and disjoint vertical bands so no hero collides with the header or the title/controls stack, from 1024x720 through 4K TVs. `tests/now_playing_layout_spec.rs` pins the behaviour, and the tonearm/flange assets were refreshed. `cargo test --all-targets` PASS (5 unit + 1 gif + 3 cassette + 1 layout + 12 spec).

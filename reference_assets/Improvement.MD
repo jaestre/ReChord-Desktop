@@ -422,3 +422,7 @@ This section records the complete process that took the UI from the old 1.08b gl
 - **Classic vinyl:** the disc radius drops 0.25 cm (9.45 px at 96 dpi, `QUARTER_CM`) so it no longer encroaches on the title card.
 - **Cassette + media rail:** both shift 1 cm (37.8 px) right. The rail adds the shift to its gap formula and stays clamped to the stage edge; the cassette adds half the shift on top of its region centre (the region already follows the rail) and is hard-capped at `clear_right - width - 4` so it can never cross the rail.
 - Not released: the artifact is rebuilt and committed, but no release was published.
+
+### 5.35 Responsive Now Playing layout engine (2026-12-20, no cold reset, not released)
+
+- The updated `ReChord-Desktop-main` tree was merged: `src/ui/now_playing_layout.rs` is a unified responsive geometry engine shared by Vinyl, Cassette and Poster. It guarantees a header-safe canvas strictly below the Search bar, a shared centre axis matching the centred Search pill (zero drift on standard/wide screens, overflow-only nudge with drawers), a matched hero scale (~58-64% of canvas height) with the artificial pixel ceilings (960/680/345/460) removed, and disjoint vertical bands so the hero never collides with the header or the title/controls stack - from 1024x720 to 4K TVs. `tests/now_playing_layout_spec.rs` pins it; tonearm and flange assets were refreshed.

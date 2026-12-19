@@ -147,7 +147,7 @@ impl VinylEngine {
     /// - Track end (`100%`): `116.31°` -> sweeps to inner run-out groove at `0.425 R` (outside `0.37 R` label).
     pub const TONEARM_INNER_DEG: f32 = 116.31;
     /// Whole-arm downward nudge so the gimbal base never infringes the page search bar.
-    pub const TONEARM_Y_NUDGE: f32 = 5.0;
+    pub const TONEARM_Y_NUDGE: f32 = 0.0;
 
     pub fn new(gl: &Arc<glow::Context>) -> Self {
         Self {
@@ -269,12 +269,12 @@ impl VinylEngine {
         let (wx, wy) = Self::stylus_disc_coords_normalized(self.tonearm_angle_deg);
         let stylus = Pos2::new(disc_center.x + wx * r, disc_center.y + wy * r) + nudge;
 
-        const IMG_W: f32 = 1360.0;
-        const IMG_H: f32 = 765.0;
-        // True circular gimbal base centre and the LEFT-side cartridge stylus
-        // tip (the right-side point is the finger-lift lever, not the needle).
-        let pivot_img = Pos2::new(674.5, 160.0);
-        let stylus_img = Pos2::new(601.5, 723.5);
+        const IMG_W: f32 = 2048.0;
+        const IMG_H: f32 = 1152.0;
+        // Scaled directly from 2720x1530 master (pivot=(1349, 320), left cartridge stylus=(1203, 1447))
+        // into the 2048x1152 4K-ready asset.
+        let pivot_img = Pos2::new(1349.0 * (IMG_W / 2720.0), 320.0 * (IMG_H / 1530.0));
+        let stylus_img = Pos2::new(1203.0 * (IMG_W / 2720.0), 1447.0 * (IMG_H / 1530.0));
 
         let img_v = stylus_img - pivot_img;
         let world_v = stylus - pivot;

@@ -980,7 +980,8 @@ impl ReChordApp {
  let avatar_left = full.right() - 41.0 - 17.0;
  let min_left = title_right + 16.0;
  let max_right = avatar_left - 12.0;
- let pill_w = 540.0_f32.min((max_right - min_left).max(120.0));
+ let target_pill_w = (full.width() * 0.36).clamp(380.0, 820.0);
+ let pill_w = target_pill_w.min((max_right - min_left).max(120.0));
  let pill_left = (full.center().x - pill_w * 0.5).clamp(min_left, (max_right - pill_w).max(min_left));
  let pill = egui::Rect::from_min_size(
  egui::Pos2::new(pill_left, full.center().y - 17.5),
@@ -1030,8 +1031,9 @@ impl ReChordApp {
  let avatar_left = row.right() - 34.0;
  let min_left = title_right + 24.0;
  let max_right = avatar_left - 16.0;
- let pill_w = 530.0_f32.min((max_right - min_left).max(120.0));
- let pill_left = (row.center().x - 45.0 - 265.0).clamp(min_left, (max_right - pill_w).max(min_left));
+ let target_pill_w = (row.width() * 0.36).clamp(380.0, 820.0);
+ let pill_w = target_pill_w.min((max_right - min_left).max(120.0));
+ let pill_left = (row.center().x - pill_w * 0.5).clamp(min_left, (max_right - pill_w).max(min_left));
  let pill = egui::Rect::from_min_size(
  egui::Pos2::new(pill_left, row.center().y - 17.5),
  egui::Vec2::new(pill_w, 35.0),
