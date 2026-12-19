@@ -400,3 +400,10 @@ This section records the complete process that took the UI from the old 1.08b gl
 
 - **Cassette size:** the hero scale now uses the stage WIDTH only (identical in Classic and Mobile) at `* 0.96 * 0.8 * 1.10` - 10% larger than before and exactly the same in both shells. The clear-right cap still keeps the cassette off the media rail; the height clamp only guards very short windows.
 - **Search auto-play:** a song started from the Search results always fills the queue with its recommendations. Local seeds now force the chain (`maybe_start_recommendations_ex` with `force`; the fetch resolves a local seed by artist + title), and the video-disabled audio path (`YtmAudioOnlyReady`) and video-audio extraction call `maybe_start_recommendations` like a normal song play.
+
+### 5.32 v1.09 release cut and repo cleanup (2026-12-20, no cold reset)
+
+- The build title is `ReChord PC v1.09`, artifact `ReChord-PC-v1.09.exe`.
+- Removed `ReChord-PC-v1.08.exe`, `ReChord-PC-v1.08b.exe`, the merged `ReChord 1.9/` reference tree, the `Screenshots/` renders, and the retired `assets/icon` images.
+- The merged v1.9 reference assets are now tracked: `assets/quality/tonearm_flat.png` (required by the build), `cassette.png`, `flanges.png` and `OpenGL.rs` (the spool spec).
+- README now advertises v1.09 as the only release.
