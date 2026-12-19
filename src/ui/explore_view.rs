@@ -196,32 +196,57 @@ pub fn show_explore_view(
         });
 
         ui.add_space(20.0);
-        // 6. FORGOTTEN FAVORITES / YOUR LIBRARY MIXES (renders real cover art when cached!)
+        // 6. FORGOTTEN FAVORITES / YOUR LIBRARY MIXES - album-art vinyl discs
+        // at the Albums-view square size, each with an always-visible centre
+        // play button (the whole disc is clickable).
         let lib_favorites: Vec<TrackEntry> = library.tracks.iter().filter(|t| t.favorite || t.star_rating >= 4 || t.play_count > 0).take(15).cloned().collect();
         if !lib_favorites.is_empty() {
-            section_header_with_arrows(ui, "Forgotten favorites & Your Library Mixes", &mut state.forgotten_offset, lib_favorites.len().saturating_sub(4), None);
+            const MIX_SIDE: f32 = 108.0;
+            let n_show = (((ui.available_width() + 12.0) / (MIX_SIDE + 12.0)).floor() as usize).clamp(1, 5).min(lib_favorites.len());
+            section_header_with_arrows(ui, "Forgotten favorites & Your Library Mixes", &mut state.forgotten_offset, lib_favorites.len().saturating_sub(n_show), None);
             ui.add_space(8.0);
-            let cols_n = 5.min(lib_favorites.len());
-            ui.columns(cols_n, |cols| {
-                for slot in 0..cols_n {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 12.0;
+                for slot in 0..n_show {
                     let idx = (state.forgotten_offset + slot) % lib_favorites.len();
                     let t = &lib_favorites[idx];
-                    let col_ui = &mut cols[slot];
-                    let w = col_ui.available_width();
-                    let (rect, resp) = col_ui.allocate_exact_size(Vec2::new(w, w + 46.0), Sense::click());
-                    let art = Rect::from_min_size(rect.min, Vec2::splat(w));
+                    let (rect, resp) = ui.allocate_exact_size(Vec2::new(MIX_SIDE, MIX_SIDE + 46.0), Sense::click());
+                    let c = rect.center_top() + Vec2::new(MIX_SIDE * 0.5, MIX_SIDE * 0.5);
+                    let r = MIX_SIDE * 0.5;
+                    let painter = ui.painter().clone();
+                    // Full album art across the whole vinyl disc face.
                     if let Some(tex) = state.card_textures.get(&t.id).or_else(|| state.card_textures.get(&t.title)) {
-                        col_ui.put(art, egui::Image::new((tex.id(), art.size())).corner_radius(CornerRadius::same(12)));
+                        crate::ui::glass_shell::paint_circular_texture(&painter, c, r, tex.id(), Color32::WHITE);
+                        for i in 1..=8 {
+                            painter.circle_stroke(c, r * (0.28 + i as f32 * 0.085), Stroke::new(1.0, Color32::from_white_alpha(if i % 2 == 0 { 10 } else { 5 })));
+                        }
                     } else {
-                        col_ui.painter().rect_filled(art, CornerRadius::same(12), Color32::from_rgb(28, 32, 42));
-                        col_ui.painter().circle_filled(art.center(), 14.0, Color32::from_white_alpha(28));
-                        col_ui.painter().text(art.center(), Align2::CENTER_CENTER, "▶", FontId::proportional(11.0), Color32::WHITE);
+                        painter.circle_filled(c, r, palette.button_fill.gamma_multiply(0.7));
+                        painter.circle_filled(c, r * 0.55, palette.accent.gamma_multiply(0.25));
                     }
-                    if t.is_hi_res_video() { badges.put_video_at(col_ui, Rect::from_min_size(Pos2::new(art.right() - 28.0, art.bottom() - 28.0), Vec2::splat(22.0))); }
-                    else if t.is_hi_res_audio() { badges.put_audio_at(col_ui, Rect::from_min_size(Pos2::new(art.right() - 28.0, art.bottom() - 28.0), Vec2::splat(22.0))); }
-                    col_ui.painter().text(Pos2::new(rect.left() + 2.0, art.bottom() + 6.0), Align2::LEFT_TOP, truncate_ex(&t.title, 22), FontId::proportional(13.0), Color32::WHITE);
-                    col_ui.painter().text(Pos2::new(rect.left() + 2.0, art.bottom() + 24.0), Align2::LEFT_TOP, truncate_ex(&format!("{} · {}", t.artist, t.quality_short()), 26), FontId::proportional(11.0), Color32::from_gray(155));
-                    if resp.hovered() { col_ui.painter().rect_stroke(art, CornerRadius::same(12), Stroke::new(1.5, palette.accent), egui::StrokeKind::Inside); }
+                    painter.circle_stroke(c, r, Stroke::new(1.0, Color32::from_white_alpha(24)));
+                    painter.circle_stroke(c, r - 1.5, Stroke::new(1.0, Color32::from_black_alpha(60)));
+                    // Centre play button: big enough that it cannot be missed.
+                    let hot = resp.hovered();
+                    let br = if hot { 20.0 } else { 18.0 };
+                    painter.circle_filled(c, br, Color32::from_black_alpha(if hot { 190 } else { 145 }));
+                    painter.circle_stroke(c, br, Stroke::new(1.4, Color32::from_white_alpha(if hot { 240 } else { 195 })));
+                    painter.add(egui::Shape::convex_polygon(
+                        vec![
+                            c + Vec2::new(-4.5, -8.0),
+                            c + Vec2::new(-4.5, 8.0),
+                            c + Vec2::new(9.0, 0.0),
+                        ],
+                        Color32::WHITE,
+                        Stroke::NONE,
+                    ));
+                    if t.is_hi_res_video() {
+                        badges.put_video_at(ui, Rect::from_min_size(Pos2::new(rect.left() + MIX_SIDE - 26.0, rect.top() + MIX_SIDE - 26.0), Vec2::splat(22.0)));
+                    } else if t.is_hi_res_audio() {
+                        badges.put_audio_at(ui, Rect::from_min_size(Pos2::new(rect.left() + MIX_SIDE - 26.0, rect.top() + MIX_SIDE - 26.0), Vec2::splat(22.0)));
+                    }
+                    ui.painter().text(Pos2::new(rect.left() + 2.0, rect.top() + MIX_SIDE + 6.0), Align2::LEFT_TOP, truncate_ex(&t.title, 14), FontId::proportional(13.0), Color32::WHITE);
+                    ui.painter().text(Pos2::new(rect.left() + 2.0, rect.top() + MIX_SIDE + 24.0), Align2::LEFT_TOP, truncate_ex(&format!("{} · {}", t.artist, t.quality_short()), 15), FontId::proportional(11.0), Color32::from_gray(155));
                     if resp.clicked() { actions.play_local_track = Some(t.clone()); }
                 }
             });
