@@ -237,7 +237,12 @@ pub fn show_explore_view(
                 if round_glass_button(ui, "mixes_next", total_pages > 1, "›", "Next page") { state.mixes_page = (state.mixes_page + 1) % total_pages; }
                 ui.add_space(3.0);
                 if round_glass_button(ui, "mixes_prev", total_pages > 1, "‹", "Previous page") { state.mixes_page = (state.mixes_page + total_pages - 1) % total_pages; }
-                if !state.results.is_empty() && ui.add(egui::Button::new(egui::RichText::new("Play all").size(12.0).strong().color(Color32::WHITE)).corner_radius(CornerRadius::same(14))).clicked() { actions.play_all_ytm_results = true; }
+                if !state.results.is_empty() && ui.add(
+                    egui::Button::new(egui::RichText::new("Play all").size(11.5).color(Color32::WHITE))
+                        .fill(Color32::from_rgb(24, 27, 34))
+                        .stroke(Stroke::new(1.0, Color32::from_white_alpha(16)))
+                        .corner_radius(CornerRadius::same(12)),
+                ).clicked() { actions.play_all_ytm_results = true; }
             });
         });
         if !state.status_text.is_empty() { ui.label(egui::RichText::new(&state.status_text).size(12.0).color(palette.accent_soft)); }

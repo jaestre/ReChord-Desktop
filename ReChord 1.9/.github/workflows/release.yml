@@ -1,0 +1,47 @@
+name: Release
+
+# Builds the Windows binary from a tagged source and attaches it to that
+# GitHub release. v1.08 is the only published release of ReChord Desktop.
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  windows:
+    name: Windows release
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      # The animated spinner asset is not tracked in this repository.
+      - name: Placeholder spinner asset
+        shell: bash
+        run: |
+          if [ ! -f src/Loading.gif ]; then
+            echo 'R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7' | base64 -d > src/Loading.gif
+          fi
+
+      - name: Build
+        run: cargo build --release
+
+      - name: Attach to release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          cp target/release/rechord.exe ReChord-PC.exe
+          tag="${GITHUB_REF_NAME}"
+          if ! gh release view "$tag" >/dev/null 2>&1; then
+            gh release create "$tag" --title "ReChord Desktop $tag" --notes "ReChord Desktop $tag"
+          fi
+          gh release upload "$tag" ReChord-PC.exe --clobber
