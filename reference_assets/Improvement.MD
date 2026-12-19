@@ -391,3 +391,7 @@ This section records the complete process that took the UI from the old 1.08b gl
 ### 5.29 Media rail 3px right (2026-12-20, no cold reset)
 
 - `rail_x` moves 3 px right (offset 34 → 37 from the disc edge) so the media buttons are not crowding the tonearm; the cassette's clear-right region follows the rail automatically.
+
+### 5.30 Media rail: 3/4 cm clearance from the tonearm (2026-12-20, no cold reset)
+
+- The rail offset is now derived from the desired gap: `rail_x = disc + 1.18R + (28 + btn_diam/2 - 0.024R)`, i.e. ≈28 px (3/4 cm at 96 dpi) between the button circles and the gimbal's outer edge, holding at any window size. The cassette's clear-right region follows the rail.
