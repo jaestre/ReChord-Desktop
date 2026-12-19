@@ -2096,3 +2096,6 @@ Source: C:\Users\JAESTER\Downloads\Compressed\Tidal Project 3.13\HOW_IT_WORKS.md
 
 
 - **v1.08b UI round 16 (2026-12-20, no cold reset):** tonearm park is 81 deg. The entire Now Playing record interface (record, tonearm, media rail) moves another 2 px down in Classic view (disc `cy` +2 = 53, rail clamp +24, windowed layout +4) so the gimbal never conflicts with the search bar. The four listening-experience stat cards at the top of Home (level with the ReChord logo) were removed - they served no purpose; the shelf now opens straight on the recommendation hero.
+
+
+- **v1.08b UI round 17 (2026-12-20, no cold reset):** tonearm park is 83 deg (the spec test now asserts the stylus stays outside the disc at the user-tuned angle). Every right-aligned header control in Explore (Refresh, View all, ‹ › carousel buttons, page arrows, Play all, the mixes "+") shifts 5 px left in both Mobile and Classic. The Switch-layout rail button now opens a dropdown listing all three Now Playing faces (Vinyl / Poster / Cassette) with the active one highlighted, styled like the active media buttons (`palette.button_fill` fill, accent highlight); choosing an entry sets that layout via the new `set_layout` action, so a user can always back out. `layout_menu` is shared by the vinyl and poster rails.

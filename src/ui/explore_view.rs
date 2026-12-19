@@ -95,6 +95,7 @@ pub fn show_explore_view(
                 actions.auto_sign_in = true;
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.add_space(5.0);
                 if round_glass_button(ui, "refresh_featured", !state.featured_loading, "↻", if state.featured_loading { "Loading..." } else { "Refresh" }) {
                     actions.refresh_featured = true;
                 }
@@ -238,6 +239,7 @@ pub fn show_explore_view(
             let heading = if state.active_curated_label.is_empty() { "Song mixes & Recommendations".to_string() } else { format!("Song mixes · {}", state.active_curated_label) };
             ui.label(egui::RichText::new(heading).size(18.0).strong().color(Color32::WHITE));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.add_space(5.0);
                 let total_pages = (state.results.len().max(1) + 11) / 12;
                 if round_glass_button(ui, "mixes_next", total_pages > 1, "›", "Next page") { state.mixes_page = (state.mixes_page + 1) % total_pages; }
                 ui.add_space(3.0);
@@ -276,6 +278,7 @@ pub fn show_explore_view(
                                 ui.label(egui::RichText::new(truncate_ex(&format!("{} · {}", item.artist, item.duration_str), 28)).size(10.5).color(Color32::from_gray(155)));
                             });
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                ui.add_space(5.0);
                                 if ui.small_button("+").on_hover_text("Save to Library").clicked() { actions.save_ytm_item = Some(item.clone()); }
                             });
                         });
@@ -297,6 +300,7 @@ fn section_header_with_arrows(ui: &mut Ui, title: &str, offset: &mut usize, max_
     ui.horizontal(|ui| {
         ui.label(egui::RichText::new(title).size(17.5).strong().color(Color32::WHITE));
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            ui.add_space(5.0);
             if let Some(expanded) = view_all { if ui.add(egui::Button::new(egui::RichText::new(if *expanded { "Collapse" } else { "View all" }).size(11.5).color(Color32::from_gray(185))).frame(false)).clicked() { *expanded = !*expanded; } }
             if round_glass_button(ui, "sect_next", max_offset > 0, "›", "More") { if *offset < max_offset { *offset += 1; } else { *offset = 0; } }
             ui.add_space(3.0);

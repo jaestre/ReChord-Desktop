@@ -4497,6 +4497,10 @@ impl eframe::App for ReChordApp {
  self.layout = self.layout.toggle();
  self.persist_config();
  }
+ if let Some(lay) = actions.set_layout {
+ self.layout = lay;
+ self.persist_config();
+ }
  if actions.toggle_shuffle {
  if self.player.shuffle { self.player.disable_smart_shuffle_restore_order(); } else { self.player.enable_smart_shuffle_sync(); }
  }

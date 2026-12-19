@@ -381,3 +381,9 @@ This section records the complete process that took the UI from the old 1.08b gl
 - **Tonearm rest:** the parked angle is now `81°`, keeping the arm well clear of the media buttons at rest.
 - **Now Playing interface:** the record, tonearm and media rail move another 2 px down in Classic view (disc `cy` 51→53, rail clamp 22→24, windowed layout +2→+4) so the gimbal never conflicts with the search bar.
 - **Home stat cards:** the four listening-experience cards (level with the ReChord logo) were removed; the Home shelf opens directly on the Recommended hero. `listening_stat_card` is kept as an unused helper.
+
+### 5.28 Tonearm rest 83°, Explore buttons 5px left, layout dropdown (2026-12-20, no cold reset)
+
+- **Tonearm rest:** parked angle is now `83°`; the spec test was updated to assert the stylus still stays outside the disc (~1.148R) at the user-tuned angle.
+- **Explore header controls:** every right-aligned control (Refresh, View all, carousel ‹ ›, page arrows, Play all, the mix "+") is shifted 5 px left via an `add_space(5.0)` lead inside each right-to-left layout - shared by Mobile and Classic.
+- **Switch-layout dropdown:** the rail button now opens a popup (`layout_menu` in `ui/mod.rs`) with all three faces - Vinyl, Poster, Cassette - the active one highlighted with the media-button colour scheme (`button_fill` background, accent tint/stroke/dot). Picking one sets the layout through the new `NowPlayingActions.set_layout`; clicking elsewhere closes it, so switching is always reversible. Wired in both the vinyl rail and the poster rail.

@@ -16,6 +16,7 @@ pub struct NowPlayingActions {
     pub next_track: bool,
     pub toggle_like: bool,
     pub set_star_rating: Option<u8>,
+    pub set_layout: Option<crate::ui::PlayerLayout>,
     pub toggle_layout: bool,
     pub toggle_shuffle: bool,
     pub cycle_repeat: bool,
@@ -221,7 +222,7 @@ pub fn show_vinyl_now_playing(
 
         if resp.clicked() {
             match idx {
-                0 => actions.toggle_layout = true,
+                0 => {}
                 1 => actions.open_overflow_menu = true,
                 2 => actions.toggle_like = true,
                 3 => actions.prev_track = true,
@@ -229,6 +230,27 @@ pub fn show_vinyl_now_playing(
                 5 => actions.next_track = true,
                 6 => actions.open_peq = true,
                 _ => {}
+            }
+        }
+
+        // Switch-layout button: a dropdown with all three faces (the active
+        // one included) so a user can always back out of a switch.
+        if idx == 0 {
+            let popup_id = ui.id().with("layout_menu_popup");
+            let current = if cassette {
+                crate::ui::PlayerLayout::Cassette
+            } else {
+                crate::ui::PlayerLayout::Vinyl
+            };
+            if let Some(lay) = crate::ui::layout_menu(
+                ui,
+                popup_id,
+                &resp,
+                current,
+                palette.button_fill,
+                palette.accent,
+            ) {
+                actions.set_layout = Some(lay);
             }
         }
     }
