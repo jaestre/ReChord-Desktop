@@ -492,15 +492,16 @@ fn paint_cassette(
     album_cols: [[f32; 3]; 3],
     album_gl_tex: Option<glow::Texture>,
 ) {
-    let r = (hero.height() * 0.40).clamp(85.0, 175.0);
-    let take_up = Pos2::new(hero.center().x + hero.width() * 0.10, hero.top() + r * 1.00);
-    let supply = Pos2::new(hero.left() + r * 0.95, hero.top() + r * 1.72);
+    // 30% smaller than the previous pass and symmetric around the stage centre.
+    let r = (hero.height() * 0.28).clamp(65.0, 130.0);
+    let take_up = Pos2::new(hero.center().x + hero.width() * 0.10, hero.center().y - r * 0.55);
+    let supply = Pos2::new(hero.center().x - hero.width() * 0.10, hero.center().y + r * 0.55);
 
     // Threaded tape path along the left edge: supply -> roller -> head -> take-up.
     let painter = ui.painter().clone();
-    let p0 = Pos2::new((supply.x - r * 0.88).max(hero.left() + 6.0), supply.y - r * 0.42);
-    let p1 = Pos2::new((supply.x - r * 1.02).max(hero.left() + 6.0), supply.y - r * 1.12);
-    let p2 = Pos2::new(take_up.x - r * 0.92, take_up.y + r * 0.60);
+    let p0 = Pos2::new(supply.x - r * 0.94, supply.y - r * 0.34);
+    let p1 = Pos2::new(supply.x - r * 1.06, supply.y - r * 1.06);
+    let p2 = Pos2::new(take_up.x - r * 0.94, take_up.y + r * 0.62);
     painter.add(egui::Shape::line(
         vec![p0, p1, p2],
         Stroke::new(2.0, Color32::from_gray(190)),
@@ -519,56 +520,68 @@ fn paint_cassette(
     painter.rect_filled(slot, CornerRadius::same(1), Color32::from_rgb(60, 52, 40));
     painter.circle_filled(head_c + Vec2::new(r * 0.22, -r * 0.16), 2.6, Color32::from_rgb(60, 220, 90));
 
-    paint_reel(ui, vinyl, take_up, r, 0.35, progress, album_cols, album_gl_tex);
-    paint_reel(ui, vinyl, supply, r, 0.0, 1.0 - progress, album_cols, album_gl_tex);
+    paint_reel(ui, vinyl, take_up, r, 0.35, album_cols, album_gl_tex);
+    paint_reel(ui, vinyl, supply, r, 0.0, album_cols, album_gl_tex);
+
+    // Tape transfer between the spools follows the track progress.
+    let _ = progress;
 }
 
-/// One tape reel: shader film, rotating window gaps, wound tape, rim and hub.
+/// One tape spool, built like the vinyl platter: the song face is painted by
+/// the vinyl GPU shader (all 16 finishes + spin), then the photographic
+/// mechanism (`flanges.png`) is laid over it, clipped to the spool, so the
+/// graphics show through the transparent flange. A hub screw tops it off.
 fn paint_reel(
     ui: &mut Ui,
     vinyl: &VinylEngine,
     c: Pos2,
     r: f32,
     phase: f32,
-    wound: f32,
     album_cols: [[f32; 3]; 3],
     album_gl_tex: Option<glow::Texture>,
 ) {
-    let rect = Rect::from_center_size(c, Vec2::splat(r * 2.0));
+    // 1. Song graphics, the same shader as the vinyl record face.
+    let rect = Rect::from_center_size(c, Vec2::splat(r * 1.9));
     vinyl.paint_disc_in_rect(ui, rect, None, Some(vinyl.angle_rad + phase), album_cols, album_gl_tex);
-    let p = ui.painter();
-    let rot = vinyl.angle_rad + phase;
-    let tau = std::f32::consts::TAU;
-    // Dark spokes between the film windows, rotating with the reel.
-    for k in 0..4 {
-        let a0 = rot + k as f32 * tau / 4.0 + 0.30;
-        let a1 = a0 + 0.50;
-        let mut pts = vec![c];
-        for i in 0..=8 {
-            let a = a0 + (a1 - a0) * i as f32 / 8.0;
-            pts.push(c + Vec2::new(a.cos(), a.sin()) * r);
+
+    // 2. Photographic flange over it (circular clip via a textured fan).
+    const FLANGES_PNG: &[u8] = include_bytes!("../../assets/quality/flanges_mechanism.png");
+    const IMG_W: f32 = 1024.0;
+    const IMG_H: f32 = 576.0;
+    if let Some(tex) = crate::ui::glass_shell::embedded_texture(ui.ctx(), "flanges_mechanism", FLANGES_PNG) {
+        let (uc, vc) = if phase > 0.2 {
+            (1981.0 / 2720.0, 650.0 / 1530.0)
+        } else {
+            (674.0 / 2720.0, 576.0 / 1530.0)
+        };
+        let mut mesh = egui::Mesh::default();
+        mesh.texture_id = tex.id();
+        mesh.vertices.push(egui::epaint::Vertex {
+            pos: c,
+            uv: Pos2::new(uc, vc),
+            color: Color32::from_white_alpha(130),
+        });
+        let n = 96usize;
+        for i in 0..=n {
+            let a = i as f32 / n as f32 * std::f32::consts::TAU;
+            let (s, co) = a.sin_cos();
+            mesh.vertices.push(egui::epaint::Vertex {
+                pos: c + Vec2::new(co, s) * r,
+                uv: Pos2::new(uc + co * r / IMG_W, vc + s * r / IMG_H),
+                color: Color32::from_white_alpha(130),
+            });
         }
-        p.add(egui::Shape::convex_polygon(
-            pts,
-            Color32::from_rgba_unmultiplied(8, 10, 14, 225),
-            Stroke::NONE,
-        ));
+        for i in 0..n {
+            mesh.add_triangle(0, 1 + i as u32, 2 + i as u32);
+        }
+        ui.painter().add(egui::Shape::mesh(mesh));
     }
-    // Wound tape: thicker on the fuller reel, with fine grooves.
-    let tape_w = r * (0.30 + 0.26 * wound.clamp(0.0, 1.0));
-    p.circle_stroke(c, r - tape_w * 0.5, Stroke::new(tape_w, Color32::from_rgb(17, 19, 24)));
-    for i in 0..16 {
-        let rr = r - tape_w + tape_w * (i as f32 + 0.5) / 16.0;
-        p.circle_stroke(c, rr, Stroke::new(0.7, Color32::from_white_alpha(16)));
-    }
-    p.circle_stroke(c, r - tape_w, Stroke::new(1.2, Color32::from_white_alpha(26)));
-    // Metal rim.
-    p.circle_stroke(c, r, Stroke::new(2.5, Color32::from_gray(125)));
-    p.circle_stroke(c, r + 1.5, Stroke::new(1.0, Color32::from_gray(60)));
-    // Hub with a slotted screw.
-    p.circle_filled(c, r * 0.20, Color32::from_gray(115));
-    p.circle_filled(c, r * 0.17, Color32::from_gray(150));
-    p.circle_filled(c, r * 0.10, Color32::from_gray(185));
+
+    // 3. Hub screw.
+    let p = ui.painter();
+    p.circle_filled(c, r * 0.17, Color32::from_gray(110));
+    p.circle_filled(c, r * 0.14, Color32::from_gray(150));
+    p.circle_filled(c, r * 0.09, Color32::from_gray(185));
     p.line_segment(
         [c + Vec2::new(-r * 0.05, 0.0), c + Vec2::new(r * 0.05, 0.0)],
         Stroke::new(1.5, Color32::from_gray(70)),

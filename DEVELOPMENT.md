@@ -2063,3 +2063,6 @@ Source: C:\Users\JAESTER\Downloads\Compressed\Tidal Project 3.13\HOW_IT_WORKS.md
 
 
 - **v1.08b UI round 5 (2026-12-19, no cold reset):** Media Library now uses `assets/icon/glyphs/library.png` (alpha-native three-square glyph; the loader gained alpha-aware keying, first-band selection for multi-size sheets and a real-dimensions bbox crop - it previously panicked after band cropping). `records_library_icon.png` deleted. `theme::apply_control_style` is now the app-wide control pill (EQ reference) applied to the whole stage so Explore's Play all, mixes and pills match. The cassette hero was rebuilt to mirror `assets/quality/cassette.png`: oversized reels with shader films, rotating spokes, progress-driven wound tape with grooves, metal rims, hub screws and a threaded tape path with rollers, head and LED.
+
+
+- **v1.08b UI round 6 (2026-12-19, no cold reset):** cassette spools shrunk 30% (radius 28% of the hero) and re-centred symmetrically around the stage. The spool mechanism now uses the photographic `flanges.png` (embedded as a 1024x576 derived copy, clipped to each spool via a textured fan, ~51% alpha) over the vinyl shader song face, so the album art and all 16 finishes show through the transparent flange; hub UV centres measured at (674,576) and (1981,650) of 2720x1530. Painted hub screws and the tape path stay on top.
