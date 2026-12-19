@@ -73,23 +73,8 @@ pub fn show_peq_full_view(
 
         // One control language for the whole page: equal height, radius and
         // fill for every button, dropdown, drag value and slider.
-        ui.spacing_mut().button_padding = Vec2::new(9.0, 3.0);
-        ui.spacing_mut().interact_size.y = 24.0;
+        crate::ui::theme::apply_control_style(ui);
         ui.spacing_mut().combo_width = 180.0;
-        {
-            let w = &mut ui.style_mut().visuals.widgets;
-            for state in [&mut w.inactive, &mut w.hovered, &mut w.active, &mut w.open] {
-                state.corner_radius = CornerRadius::same(8);
-            }
-            w.inactive.bg_fill = Color32::from_rgb(30, 38, 56);
-            w.inactive.weak_bg_fill = Color32::from_rgb(30, 38, 56);
-            w.inactive.fg_stroke = Stroke::new(1.0, Color32::from_gray(205));
-            w.hovered.bg_fill = Color32::from_rgb(38, 48, 70);
-            w.hovered.weak_bg_fill = Color32::from_rgb(38, 48, 70);
-            w.hovered.fg_stroke = Stroke::new(1.0, Color32::WHITE);
-            w.active.bg_fill = palette.accent.gamma_multiply(0.8);
-            w.active.weak_bg_fill = palette.accent.gamma_multiply(0.8);
-        }
 
         // ROW 1: Master Toggle + Hardware DAC Pass-Through
         ui.horizontal_wrapped(|ui| {

@@ -59,11 +59,11 @@ use rechord_pc::ui::vinyl_renderer::{
 use rechord_pc::ui::{AppTab, NavHeader, PlayerLayout};
 use rechord_pc::video::VideoPlaybackEngine;
 
-/// v1.08b nav artwork: the illustrated library crate and the explorer scope.
-/// `records_library_icon.png` is the line-art redraw that matches the other
-/// nav glyphs and is the official Media Library icon; the original coloured
-/// artwork is kept beside it.
-const LIBRARY_NAV_PNG: &[u8] = include_bytes!("../assets/icon/records_library_icon.png");
+/// v1.08b nav artwork: the library glyph sheet and the explorer scope.
+/// `glyphs/library.png` is the official Media Library icon (three rounded
+/// squares; the sheet carries it at several sizes and the loader keeps the
+/// largest band).
+const LIBRARY_NAV_PNG: &[u8] = include_bytes!("../assets/icon/glyphs/library.png");
 const EXPLORE_NAV_PNG: &[u8] = include_bytes!("../assets/icon/explorer.png");
 
 fn load_window_icon() -> std::sync::Arc<egui::IconData> {
@@ -3786,6 +3786,8 @@ impl eframe::App for ReChordApp {
  .layout(egui::Layout::top_down(egui::Align::Min)),
  );
  let ui = &mut stage_ui;
+ // One control pill for every menu in the app.
+ rechord_pc::ui::theme::apply_control_style(ui);
  let out = match self.active_tab {
  AppTab::Home => {
  self.show_home_tab(ui, &mut nav);

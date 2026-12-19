@@ -246,3 +246,20 @@ This section records the complete process that took the UI from the old 1.08b gl
 #### Known rough edges to revisit
 - The cassette tape path is schematic compared with the video; adding the tape-thickness detail and a proper cassette shell outline is the next step.
 - Play all styling was already changed to the chip pill in 5.14; the screenshot that still showed gray came from a build without that change.
+
+
+### 5.16 Official library glyph, shared control style, cassette recreation (2026-12-19, no cold reset)
+
+#### Analysis
+- The `records_library_icon.png` redraw was rejected: it did not read as a box of records. The user pointed at `assets/icon/glyphs/library.png`. That file is RGBA with a transparent background and contains the SAME three-square glyph three times stacked vertically (three sizes, ~48 px bands at y 48..95, 104..151, 160..207). The loader previously could not handle either fact: it assumed an opaque backdrop and a single glyph, and its bbox crop indexed the pre-crop dimensions, which panicked after a band crop (`Image index (0, 25) out of bounds (128, 25)`).
+- The Equalizer toolbar already had the intended control language, but it was local to `peq_panel.rs`; every other menu used egui defaults, and Explore mixed default buttons with hand-styled chips, so "Play all" and the Song mixes rows stuck out.
+- Cassette mode was a schematic: reels too large, overlapping the metadata, tape path disconnected, no metal rims or hub screws. The reference (`assets/quality/cassette.png`, from `Cassette.mp4`) shows two oversized reels with metal rims, thick wound-tape rings with fine grooves, four translucent film windows showing the album art, hub screws, and a threaded tape path with guide rollers, a head assembly and a green LED.
+
+#### Fixes
+- `icon_image_texture` now: skips keying when the artwork already has an alpha channel; keeps only the first (largest) band of a multi-size sheet; and computes the bbox from the actual image dimensions. `LIBRARY_NAV_PNG` points at `glyphs/library.png`, which is now the official Media Library icon in the rail and the mobile tab bar. `records_library_icon.png` was deleted as instructed; the original coloured `records_library.png` remains.
+- `theme::apply_control_style(ui)` is the single control style (8 px radius, 24 px height, `(30,38,56)` fill, gray-205 text, `(38,48,70)` hover, accent press). It is applied to the Equalizer page, the whole central stage (every menu) and therefore Explore - "Play all", the "+" buttons and the genre pills now share it.
+- Cassette hero rebuilt in `paint_cassette`/`paint_reel`: reel radius is 40% of the hero height, the take-up reel sits top-right and the supply reel bottom-left, both clear of the metadata and the side rail. Each reel is a vinyl-shader film with rotating dark spokes, a wound-tape ring (thickness driven by track progress) with 16 hairline grooves, a bright rim edge, metal rim, and a hub with a slotted screw. The tape path threads from the supply reel through two guide rollers and a head assembly (with LED) to the take-up reel.
+
+#### Known rough edges
+- The tape path is still a simple polyline; the reference wraps the tape around the reel edges.
+- At very small window heights the lower reel can approach the metadata block.

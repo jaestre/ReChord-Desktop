@@ -21,36 +21,50 @@ pub fn icon_image_texture(
     let scale = 128.0 / w.max(h) as f32;
     let (nw, nh) = (((w as f32 * scale) as u32).max(1), ((h as f32 * scale) as u32).max(1));
     let mut img = image::imageops::resize(&src, nw, nh, image::imageops::FilterType::Triangle);
-    // Flood fill the key colour from the border.
-    let tol2 = 42i32 * 42i32 * 3;
-    let dist2 = |p: &image::Rgba<u8>| -> i32 {
-        let d = |a: u8, b: u8| (a as i32 - b as i32) * (a as i32 - b as i32);
-        d(p[0], key[0]) + d(p[1], key[1]) + d(p[2], key[2])
-    };
-    let mut stack: Vec<(u32, u32)> = Vec::new();
-    for x in 0..nw {
-        stack.push((x, 0));
-        stack.push((x, nh - 1));
-    }
-    for y in 0..nh {
-        stack.push((0, y));
-        stack.push((nw - 1, y));
-    }
-    while let Some((x, y)) = stack.pop() {
-        let px = img.get_pixel_mut(x, y);
-        if px[3] == 0 || dist2(px) > tol2 {
-            continue;
+    // Artwork with its own alpha channel needs no keying.
+    let has_alpha = img.pixels().any(|p| p[3] < 250);
+    if !has_alpha {
+        // Flood fill the key colour from the border.
+        let tol2 = 42i32 * 42i32 * 3;
+        let dist2 = |p: &image::Rgba<u8>| -> i32 {
+            let d = |a: u8, b: u8| (a as i32 - b as i32) * (a as i32 - b as i32);
+            d(p[0], key[0]) + d(p[1], key[1]) + d(p[2], key[2])
+        };
+        let mut stack: Vec<(u32, u32)> = Vec::new();
+        for x in 0..nw {
+            stack.push((x, 0));
+            stack.push((x, nh - 1));
         }
-        px[3] = 0;
-        if x > 0 { stack.push((x - 1, y)); }
-        if y > 0 { stack.push((x, y - 1)); }
-        if x + 1 < nw { stack.push((x + 1, y)); }
-        if y + 1 < nh { stack.push((x, y + 1)); }
+        for y in 0..nh {
+            stack.push((0, y));
+            stack.push((nw - 1, y));
+        }
+        while let Some((x, y)) = stack.pop() {
+            let px = img.get_pixel_mut(x, y);
+            if px[3] == 0 || dist2(px) > tol2 {
+                continue;
+            }
+            px[3] = 0;
+            if x > 0 { stack.push((x - 1, y)); }
+            if y > 0 { stack.push((x, y - 1)); }
+            if x + 1 < nw { stack.push((x + 1, y)); }
+            if y + 1 < nh { stack.push((x, y + 1)); }
+        }
+    }
+    // Icon sheets stack several sizes vertically: keep the first (largest) band.
+    let row_has = |img: &image::RgbaImage, y: u32| (0..nw).any(|x| img.get_pixel(x, y)[3] > 8);
+    if let Some(first) = (0..nh).find(|&y| row_has(&img, y)) {
+        let mut end = first;
+        while end + 1 < nh && row_has(&img, end + 1) { end += 1; }
+        if end + 1 < nh && (end + 1..nh).any(|y| row_has(&img, y)) {
+            img = image::imageops::crop(&mut img, 0, first, nw, end - first + 1).to_image();
+        }
     }
     // Crop to the visible artwork so the glyph fills the slot it is drawn in.
-    let (mut x0, mut y0, mut x1, mut y1) = (nw, nh, 0u32, 0u32);
-    for y in 0..nh {
-        for x in 0..nw {
+    let (iw, ih) = img.dimensions();
+    let (mut x0, mut y0, mut x1, mut y1) = (iw, ih, 0u32, 0u32);
+    for y in 0..ih {
+        for x in 0..iw {
             if img.get_pixel(x, y)[3] > 8 {
                 x0 = x0.min(x);
                 y0 = y0.min(y);
