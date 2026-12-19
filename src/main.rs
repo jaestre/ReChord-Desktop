@@ -1091,22 +1091,9 @@ impl ReChordApp {
  );
  egui::ScrollArea::vertical().id_salt("v19_home_scroll").auto_shrink([false, false]).scroll_bar_rect(sb_edge).show(ui, |ui| {
  let covers = &self.library_cover_tex;
- ui.label(egui::RichText::new("YOUR LISTENING EXPERIENCE").size(11.5).strong().color(egui::Color32::from_gray(150)));
- ui.add_space(6.0);
- let gap = 12.0;
- let brand_tex = Some(brand_id);
- let card_w = ((ui.available_width() - gap * 3.0) / 4.0).max(120.0);
- ui.horizontal(|ui| {
- ui.spacing_mut().item_spacing.x = 0.0;
- listening_stat_card(ui, card_w, egui::Color32::from_rgba_unmultiplied(96, 140, 82, 130), brand_tex, "YOUR LISTENING EXPERIENCE", &format!("{listened_min}"), "MINUTES LISTENED", &format!("{total_plays} plays · All time"), &user_name, &member_since);
- ui.add_space(gap);
- listening_stat_card(ui, card_w, egui::Color32::from_rgba_unmultiplied(120, 130, 64, 120), brand_tex, "YOUR LISTENING EXPERIENCE", &top_song, "TOP SONG", "by plays", &user_name, &member_since);
- ui.add_space(gap);
- listening_stat_card(ui, card_w, egui::Color32::from_rgba_unmultiplied(104, 88, 170, 130), brand_tex, "YOUR LISTENING EXPERIENCE", &top_artist, "TOP ARTIST", "by plays", &user_name, &member_since);
- ui.add_space(gap);
- listening_stat_card(ui, card_w, egui::Color32::from_rgba_unmultiplied(140, 100, 60, 120), brand_tex, "YOUR LISTENING EXPERIENCE", &top_album, "TOP ALBUM", "by plays", &user_name, &member_since);
- });
- ui.add_space(16.0);
+ // The listening-experience stat cards were removed (no purpose): the
+ // shelf goes straight to the recommendation hero.
+ let _ = (listened_min, &top_song, &top_artist, &top_album, &user_name, &member_since, brand_id);
 
  if let Some(g) = albums.first() {
  let avail_w = ui.available_width();
