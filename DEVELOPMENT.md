@@ -2117,3 +2117,6 @@ Source: C:\Users\JAESTER\Downloads\Compressed\Tidal Project 3.13\HOW_IT_WORKS.md
 
 
 - **v1.10 setup auto-link (2026-12-20, no cold reset):** the setup page's "Finish linking" button is gone. After "Sign in with Google" opens the browser, a background watcher (`spawn_youtube_link_autodetect`, one at a time via an AtomicBool) polls the browser cookie store every 3 s for up to 10 minutes; the moment the YouTube login appears it links the account (CookieExtractDone), closes the setup gate and redirects to Settings so the Media Library can be set up. The failure notice no longer references the removed button.
+
+
+- **v1.10 polish round (2026-12-20, no cold reset, NOT released):** the Poster "No Track Playing" card is smaller (`stage.height() * 0.44`, cap 460) and starts 40 px below the stage top so it clears the Search bar. The Classic vinyl disc radius shrinks 0.25 cm (9.45 px at 96 dpi) so it no longer touches the title card. The cassette and media rail shift 1 cm (37.8 px) right - the rail by its formula (still clamped to the stage edge) and the cassette by half that extra on top of the region centre (it follows the rail's clear region), hard-capped so it can never cross the rail.

@@ -28,9 +28,9 @@ pub fn show_poster_now_playing(
     let stage = Rect::from_center_size(full_rect.center(), Vec2::new(stage_w, full_rect.height()));
     let painter = ui.painter().clone();
 
-    let art_side = (stage.width() - 60.0).min(stage.height() * 0.48).clamp(180.0, 480.0);
+    let art_side = (stage.width() - 60.0).min(stage.height() * 0.44).clamp(180.0, 460.0);
     let art_rect = Rect::from_center_size(
-        Pos2::new(stage.center().x, stage.top() + 26.0 + art_side * 0.5),
+        Pos2::new(stage.center().x, stage.top() + 40.0 + art_side * 0.5),
         Vec2::splat(art_side),
     );
 

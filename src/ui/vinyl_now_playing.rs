@@ -87,7 +87,10 @@ pub fn show_vinyl_now_playing(
         // Leave room for upper-right gimbal (+1.12R) and right-hand circular glass rail (78px)
         let max_r_by_h = (hero_h * 0.47).clamp(115.0, 345.0);
         let max_r_by_w = ((w - pad_x * 2.0 - 96.0) / 2.25).clamp(115.0, 345.0);
-        let r = max_r_by_h.min(max_r_by_w);
+        // 0.25 cm (9.45 px at 96 dpi) smaller so the disc never touches the
+        // title card below it.
+        const QUARTER_CM: f32 = 0.25 * 96.0 / 2.54;
+        let r = (max_r_by_h.min(max_r_by_w) - QUARTER_CM).max(115.0);
         // Center platter slightly left-of-center so platter + gimbal + right rail sit harmoniously
         let cx = stage_rect.center().x - 46.0;
         // Extra top padding keeps the gimbal clear of the page header/search.
@@ -108,8 +111,9 @@ pub fn show_vinyl_now_playing(
     let total_rail_h = 7.0 * btn_diam + 6.0 * btn_gap;
     // Keep ~3/4 cm (≈28 px at 96 dpi) between the media buttons and the
     // tonearm: the gimbal's outer edge reaches ~1.156 R, the buttons' left
-    // edge is rail_x - btn_diam/2.
-    let rail_x = (disc_center.x + disc_r * 1.18 + (28.0 + btn_diam * 0.5 - disc_r * 0.024).max(16.0))
+    // edge is rail_x - btn_diam/2. This round shifts the rail 1 cm right.
+    const CM_RIGHT_SHIFT: f32 = 37.8; // 1 cm at 96 dpi
+    let rail_x = (disc_center.x + disc_r * 1.18 + (28.0 + btn_diam * 0.5 - disc_r * 0.024).max(16.0) + CM_RIGHT_SHIFT)
         .min(stage_rect.right() - pad_x - btn_diam * 0.5);
     let rail_top = (disc_center.y - total_rail_h * 0.5)
         .max(stage_rect.top() + 24.0)
@@ -553,10 +557,15 @@ fn paint_cassette(
     }
     let img_w = IMG_W * scale;
     let img_h = IMG_H * scale;
-    // Centre the visible (opaque) photo bounds in the rail-free stage region.
+    // Centre the visible (opaque) photo bounds in the rail-free stage region,
+    // 1 cm right of that centre this round (the rail also moved 1 cm, so the
+    // cassette rides along), never crossing the media rail.
     let vis_center_in_img = (VIS_X0 + VIS_X1) * 0.5 / IMG_W;
-    let region_center_x = (hero.left() + clear_right) * 0.5;
-    let img_left = region_center_x - vis_center_in_img * img_w;
+    let vis_w_final = (VIS_X1 - VIS_X0) * scale;
+    let region_center_x = (hero.left() + clear_right) * 0.5 + 37.8 * 0.5;
+    let img_left = (region_center_x - vis_center_in_img * img_w)
+        .min(clear_right - vis_w_final - 4.0)
+        .max(hero.left());
     let img_rect = Rect::from_min_size(
         Pos2::new(img_left, hero.center().y - img_h * 0.5),
         Vec2::new(img_w, img_h),

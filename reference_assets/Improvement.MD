@@ -415,3 +415,10 @@ This section records the complete process that took the UI from the old 1.08b gl
 - **Cold reset (1.10 only):** the profile was backed up to `%APPDATA%\ReChordPC-backup-1.10` and cleared once so the first-run glass experience could be seen.
 - **Setup auto-link:** the setup page's "Finish linking" button was removed. Opening the Google sign-in starts a single background watcher that polls the browser cookie store every 3 s (10 min timeout); when the login appears it links the account, closes the setup gate and redirects to Settings for Media Library setup.
 - Artifact `ReChord-PC-v1.10.exe`; `cargo test --all-targets` PASS (5 unit + 1 gif + 3 cassette + 12 spec).
+
+### 5.34 v1.10 polish: poster card, vinyl radius, cassette/rail shift (2026-12-20, no cold reset, not released)
+
+- **Poster view:** the "No Track Playing" card shrinks (`stage.height() * 0.44`, cap 460 px) and starts 40 px below the stage top, clearing the Search bar.
+- **Classic vinyl:** the disc radius drops 0.25 cm (9.45 px at 96 dpi, `QUARTER_CM`) so it no longer encroaches on the title card.
+- **Cassette + media rail:** both shift 1 cm (37.8 px) right. The rail adds the shift to its gap formula and stays clamped to the stage edge; the cassette adds half the shift on top of its region centre (the region already follows the rail) and is hard-capped at `clear_right - width - 4` so it can never cross the rail.
+- Not released: the artifact is rebuilt and committed, but no release was published.
