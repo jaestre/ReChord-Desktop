@@ -568,18 +568,15 @@ fn paint_cassette(
     let (left_wound, right_wound) = cassette_spool_radii(progress);
     // Three 36° art spokes centred every 120°; the gaps between them are 84°.
     let gap_half = (60.0_f32 - SPOKE_DEG * 0.5).to_radians();
-    // Measured groove luminance profile of the wound tape in cassette.png.
-    const GROOVE_LUM: [u8; 24] = [
-        42, 70, 67, 39, 43, 79, 76, 64, 37, 31, 43, 45, 112, 30, 25, 30, 34, 79, 43, 32, 56, 66,
-        77, 110,
-    ];
 
     for (sx, sy, phase, wound) in [
         (745.0_f32, 747.0_f32, 0.0_f32, left_wound),
         (1934.0, 745.0, 1.3, right_wound),
     ] {
         let c = spool_pos(sx, sy);
-        let spin = vinyl.angle_rad * 2.5 + phase;
+        // Continuous, never-wrapping spin: a multiplier of the wrapped
+        // platter angle snapped back once a revolution, now it just turns.
+        let spin = vinyl.spin_accum_rad * 2.5 + phase;
 
         // Opaque dark backing so translucent finishes never reveal the baked
         // photo art underneath the GPU disc.
@@ -602,42 +599,81 @@ fn paint_cassette(
             .clamp(0.0, 1.0);
         let tape_r = spool_r * (CORE_R + (TAPE_FULL_R - CORE_R) * t_wound);
 
-        // Window gaps between the rotating art spokes: near-black chamber with
-        // live grooved tape filling from the core edge up to `tape_r`.
-        let mut black_mesh = egui::Mesh::default();
+        // Window gaps between the rotating art spokes: the empty chamber is
+        // near-black, the wound magnetic tape a warm film reel with fine
+        // concentric windings - draining on the left, growing on the right.
+        let mut chamber_mesh = egui::Mesh::default();
         let mut tape_mesh = egui::Mesh::default();
+        let mut lip_mesh = egui::Mesh::default();
         for k in 0..3 {
             let gap_center =
                 spin + k as f32 * std::f32::consts::TAU / 3.0 + std::f32::consts::FRAC_PI_3;
             let a0 = gap_center - gap_half;
             let a1 = gap_center + gap_half;
-            push_annular_sector(
-                &mut black_mesh,
-                c,
-                core_r,
-                rim_inner_r,
-                a0,
-                a1,
-                Color32::from_rgb(11, 11, 13),
-                12,
-            );
+            if tape_r < rim_inner_r - 0.5 {
+                // Chamber: soft radial falloff from the tape edge to the rim.
+                let mid = tape_r + (rim_inner_r - tape_r) * 0.45;
+                push_annular_sector(
+                    &mut chamber_mesh,
+                    c,
+                    tape_r,
+                    mid,
+                    a0,
+                    a1,
+                    Color32::from_rgb(5, 5, 7),
+                    16,
+                );
+                push_annular_sector(
+                    &mut chamber_mesh,
+                    c,
+                    mid,
+                    rim_inner_r,
+                    a0,
+                    a1,
+                    Color32::from_rgb(12, 12, 15),
+                    16,
+                );
+            }
             if t_wound > 0.001 && tape_r > core_r + 0.5 {
-                let n = GROOVE_LUM.len() as f32;
-                for (idx, &v) in GROOVE_LUM.iter().enumerate() {
-                    let r0 = core_r + (tape_r - core_r) * (idx as f32 / n);
-                    let r1 = core_r + (tape_r - core_r) * ((idx + 1) as f32 / n);
+                // Fine windings: alternating groove edges in warm tape brown,
+                // brighter toward the outside where the reel catches light.
+                const BANDS: usize = 46;
+                for idx in 0..BANDS {
+                    let t0 = idx as f32 / BANDS as f32;
+                    let t1 = (idx + 1) as f32 / BANDS as f32;
+                    let r0 = core_r + (tape_r - core_r) * t0;
+                    let r1 = core_r + (tape_r - core_r) * t1;
+                    let ring = idx as f32;
+                    let hash = ((ring * 12.9898 + 4.1414).sin() * 43758.5453)
+                        .fract()
+                        .abs();
+                    let sheen = 0.45 + 0.55 * t0;
+                    let base = if idx % 2 == 0 { 30.0 } else { 88.0 };
+                    let l = (base + hash * 30.0) * sheen;
                     let col = Color32::from_rgb(
-                        v.saturating_sub(2),
-                        v.saturating_sub(1),
-                        (v as u16 + 3).min(255) as u8,
+                        (l * 1.18).min(255.0) as u8,
+                        (l * 0.96).min(255.0) as u8,
+                        (l * 0.76).min(255.0) as u8,
                     );
-                    push_annular_sector(&mut tape_mesh, c, r0, r1, a0, a1, col, 12);
+                    push_annular_sector(&mut tape_mesh, c, r0, r1, a0, a1, col, 14);
                 }
+                // Bright outer winding lip so the reel's edge reads clearly.
+                push_annular_sector(
+                    &mut lip_mesh,
+                    c,
+                    tape_r - (spool_r * 0.012).max(1.2),
+                    tape_r,
+                    a0,
+                    a1,
+                    Color32::from_rgba_unmultiplied(214, 200, 168, 190),
+                    14,
+                );
             }
         }
-        p.add(egui::Shape::mesh(black_mesh));
+        p.add(egui::Shape::mesh(chamber_mesh));
         if !tape_mesh.vertices.is_empty() {
             p.add(egui::Shape::mesh(tape_mesh));
+            p.add(egui::Shape::mesh(lip_mesh));
         }
 
         // Core boundary ring (separates the art core from the tape chamber).
