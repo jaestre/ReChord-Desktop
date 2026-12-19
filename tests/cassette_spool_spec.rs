@@ -42,7 +42,7 @@ fn tonearm_parks_off_disc_and_drops_on_outer_lead_in_groove_at_start() {
 
     let (ox, oy) = VinylEngine::stylus_disc_coords_normalized(VinylEngine::TONEARM_OUTER_DEG);
     let outer_r = ox.hypot(oy);
-    assert!((outer_r - 0.945).abs() < 0.01, "0:00 stylus must land on outer 0.945R groove: r={outer_r}");
+    assert!((outer_r - 0.989).abs() < 0.01, "0:00 stylus must land on the outer lead-in groove: r={outer_r}");
 
     let (ix, iy) = VinylEngine::stylus_disc_coords_normalized(VinylEngine::TONEARM_INNER_DEG);
     let inner_r = ix.hypot(iy);

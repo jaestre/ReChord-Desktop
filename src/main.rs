@@ -1155,23 +1155,24 @@ impl ReChordApp {
  let mut shelf_clicked: Option<TrackEntry> = None;
  for chunk in recent.chunks(4) {
  ui.horizontal(|ui| {
- ui.spacing_mut().item_spacing.x = 0.0;
+ ui.spacing_mut().item_spacing.x = gap;
  for tr in chunk {
- let (card, resp) = ui.allocate_exact_size(egui::Vec2::new(card_w, 150.0), egui::Sense::click());
+ // Same anatomy as the Albums grid: the square is the cover with the
+ // vinyl record sticking out on the right, then song info + artist.
+ let sleeve_side = ((card_w - 24.0) * 3.0 / 4.0).max(60.0);
+ let (card, resp) = ui.allocate_exact_size(egui::Vec2::new(card_w, sleeve_side + 60.0), egui::Sense::click());
  let p = ui.painter();
  p.rect_filled(card, egui::CornerRadius::same(10), if resp.hovered() { OBSIDIAN_CARD_ALT } else { OBSIDIAN_CARD });
  p.rect_stroke(card, egui::CornerRadius::same(10), egui::Stroke::new(1.0, OBSIDIAN_BORDER), egui::StrokeKind::Inside);
- p.text(egui::Pos2::new(card.left() + 12.0, card.top() + 14.0), egui::Align2::LEFT_TOP, truncate_dock(&tr.title, 26), egui::FontId::proportional(12.5), egui::Color32::WHITE);
- p.text(egui::Pos2::new(card.left() + 12.0, card.top() + 32.0), egui::Align2::LEFT_TOP, truncate_dock(&tr.artist, 30), egui::FontId::proportional(10.5), egui::Color32::from_gray(160));
+ let sleeve = egui::Rect::from_min_size(card.min + egui::Vec2::new(12.0, 12.0), egui::Vec2::splat(sleeve_side));
  let key = format!("{}|{}|{}", tr.album.trim().to_lowercase(), primary_artist_name(&tr.artist).trim().to_lowercase(), tr.year.clone().unwrap_or_default());
- if let Some(tex) = covers.get(&key) {
- let art = egui::Rect::from_min_size(egui::Pos2::new(card.left() + 12.0, card.top() + 80.0), egui::Vec2::splat(56.0));
- p.image(tex.id(), art, egui::Rect::from_min_max(egui::Pos2::ZERO, egui::Pos2::new(1.0, 1.0)), egui::Color32::WHITE);
- } else {
- let art = egui::Rect::from_min_size(egui::Pos2::new(card.left() + 12.0, card.top() + 80.0), egui::Vec2::splat(56.0));
- paint_gradient_cover(p, art, &tr.title.chars().next().unwrap_or('R').to_string(), RECHORD_ORANGE.gamma_multiply(0.7), egui::Color32::from_rgb(60, 40, 110));
- if cover_req.len() < 12 && !cover_req.iter().any(|(k, _)| k == &key) { cover_req.push((key.clone(), tr.clone())); }
+ let cover_id = covers.get(&key).map(|t| t.id());
+ if cover_id.is_none() && cover_req.len() < 12 && !cover_req.iter().any(|(k, _)| k == &key) {
+ cover_req.push((key.clone(), tr.clone()));
  }
+ paint_sleeve(p, sleeve, cover_id, &tr.title.chars().next().unwrap_or('R').to_string(), RECHORD_ORANGE.gamma_multiply(0.8), egui::Color32::from_rgb(70, 40, 130), &self.palette);
+ p.text(egui::Pos2::new(card.left() + 12.0, sleeve.bottom() + 8.0), egui::Align2::LEFT_TOP, truncate_dock(&tr.title, 22), egui::FontId::proportional(12.5), egui::Color32::WHITE);
+ p.text(egui::Pos2::new(card.left() + 12.0, sleeve.bottom() + 25.0), egui::Align2::LEFT_TOP, truncate_dock(&primary_artist_name(&tr.artist), 24), egui::FontId::proportional(10.5), egui::Color32::from_gray(150));
  if resp.clicked() { shelf_clicked = Some(tr.clone()); }
  }
  });

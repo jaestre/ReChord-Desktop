@@ -294,10 +294,13 @@ pub fn paint_sleeve(
     paint_photo_record(p, disc_c, disc_r, None);
     // Sleeve: square in both cases so it fully covers the record behind it
     // (a rounded gradient cover used to expose the record at its corners).
+    // 2px larger on all sides: the record's rim exactly touches the sleeve
+    // edges, so anti-aliasing could peek at the top and bottom otherwise.
+    let cover_rect = sleeve.expand(2.0);
     if let Some(tex) = cover {
-        p.image(tex, sleeve, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
+        p.image(tex, cover_rect, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
     } else {
-        paint_gradient_cover_radius(p, sleeve, letter, a, b, 0);
+        paint_gradient_cover_radius(p, cover_rect, letter, a, b, 0);
     }
 }
 

@@ -257,14 +257,15 @@ pub fn show_peq_full_view(
                     changed = true;
                 }
             } else {
-                // v1.9: headroom is a read-only bar sized like the controls.
-                let (bar, _) = ui.allocate_exact_size(egui::Vec2::new(180.0, 30.0), egui::Sense::hover());
+                // v1.9: headroom is a read-only bar sized exactly like the
+                // manual pre-amp slider so it lines up with the row controls.
+                let (bar, _) = ui.allocate_exact_size(egui::Vec2::new(180.0, 24.0), egui::Sense::hover());
                 let track = egui::Rect::from_center_size(
-                    egui::Pos2::new(bar.center().x, bar.bottom() - 6.0),
+                    egui::Pos2::new(bar.center().x, bar.bottom() - 4.5),
                     egui::Vec2::new(bar.width(), 5.0),
                 );
                 ui.painter().text(
-                    egui::Pos2::new(track.left(), track.top() - 5.0),
+                    egui::Pos2::new(track.left(), track.top() - 2.0),
                     egui::Align2::LEFT_BOTTOM,
                     format!("Headroom: {:+.1} dB", eff_preamp),
                     egui::FontId::proportional(10.0),

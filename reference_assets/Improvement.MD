@@ -344,3 +344,12 @@ This section records the complete process that took the UI from the old 1.08b gl
 
 #### Known rough edges
 - The cover disc over the baked tape is a flat dark fill, so the spool interior is flatter than the photo.
+
+### 5.23 Tonearm anchoring, cassette spin/tape, sleeve overlap and shelf anatomy (2026-12-20, no cold reset)
+
+- **Tonearm:** the image anchors were the gimbal centre (686.5,160) and the RIGHT-side point (689,726.5), which is the finger lift - the true left-side cartridge stylus is (601.5,723.5), so the visible needle was rotated past the computed angle. Anchors are now (674.5,160) / (601.5,723.5); the start angle is `90.5°` (user-tuned) sweeping to `116.31°`, and the whole arm is nudged 5 px down so the gimbal base clears the search bar.
+- **Cassette spin:** `spin = angle_rad * 2.5` jumped backwards whenever `angle_rad` wrapped at TAU (a half-turn snap every 10 s platter revolution). `VinylEngine` now keeps `spin_accum_rad`, an unwrapped twin updated in `update_physics`, and the spool shader/gap masks use it - continuous rotation.
+- **Cassette tape:** the wound film is 46 alternating groove bands in warm tape brown with outer-edge sheen and a bright winding lip, over a near-black chamber with a radial falloff - a visible reel that drains left and grows right instead of two flat black spots.
+- **Sleeve covers:** `paint_sleeve` paints the cover 2 px larger on all sides; the record's rim exactly touches the sleeve edges so anti-aliasing could peek at the top and bottom.
+- **Headroom bar:** the PEQ read-only bar now matches the manual pre-amp slider footprint (180x24) so it aligns with the row's controls.
+- **Recently played:** Home's shelf cards use the Albums anatomy - square cover with the record out right (`paint_sleeve`), title, artist - with 12 px spacing between cards.

@@ -6,8 +6,8 @@ use eframe::glow::{self, HasContext};
 use egui::{Color32, Pos2, Rect, Stroke, Ui, Vec2};
 
 /// Flat top-down tonearm asset (`assets/quality/tonearm_flat.png`, 1360x765 -
-/// half of the 2720x1530 source) with the gimbal pivot at (686.5, 160) and
-/// the stylus tip at (689, 726.5).
+/// half of the 2720x1530 source). True gimbal pivot at (674.5, 160) and the
+/// left-side cartridge stylus tip at (601.5, 723.5) (not the finger lift).
 const TONEARM_PNG: &[u8] = include_bytes!("../../assets/quality/tonearm_flat.png");
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -115,6 +115,11 @@ pub struct VinylEngine {
     pub custom_color: [f32; 3],
     pub angle_rad: f32,
     pub angular_velocity: f32,
+    /// Continuous (never wrapped) platter angle: `angle_rad` wraps at TAU,
+    /// and any multiplier of a wrapped angle jumps backwards once a
+    /// revolution - this accumulator keeps the cassette spools spinning
+    /// smoothly forever instead of resetting every 10 seconds.
+    pub spin_accum_rad: f32,
     pub tonearm_angle_deg: f32,
     gl_shader: Arc<Mutex<VinylGlShader>>,
 }
@@ -137,10 +142,13 @@ impl VinylEngine {
     ///   (closest opaque pixel at `1.020 R`), stylus off to the side at
     ///   `(1.203 R, 0.575 R)` (~`1.333 R` from centre), clear of the rail.
     pub const TONEARM_PARK_DEG: f32 = 74.0;
-    /// - Track start (`0:00`): `92.55°` -> stylus drops RIGHT on the very outer edge at `0.945 R`!
-    pub const TONEARM_OUTER_DEG: f32 = 92.55;
+    /// - Track start (`0:00`): `90.5°` -> stylus drops just inside the very outer edge at `0.989 R`,
+    ///   so the needle tip (not its side) starts the sweep on the outer groove.
+    pub const TONEARM_OUTER_DEG: f32 = 90.5;
     /// - Track end (`100%`): `116.31°` -> sweeps to inner run-out groove at `0.425 R` (outside `0.37 R` label).
     pub const TONEARM_INNER_DEG: f32 = 116.31;
+    /// Whole-arm downward nudge so the gimbal base never infringes the page search bar.
+    pub const TONEARM_Y_NUDGE: f32 = 5.0;
 
     pub fn new(gl: &Arc<glow::Context>) -> Self {
         Self {
@@ -149,6 +157,7 @@ impl VinylEngine {
             custom_color: [0.35, 0.24, 0.72],
             angle_rad: 0.0,
             angular_velocity: 0.0,
+            spin_accum_rad: 0.0,
             tonearm_angle_deg: Self::TONEARM_PARK_DEG,
             gl_shader: Arc::new(Mutex::new(VinylGlShader::new(gl))),
         }
@@ -182,6 +191,8 @@ impl VinylEngine {
         let vel_rate = if is_playing { 4.2 } else { 2.6 };
         self.angular_velocity += (target_vel - self.angular_velocity) * (vel_rate * dt).min(1.0);
         self.angle_rad = (self.angle_rad + self.angular_velocity * dt) % TAU;
+        // Unwrapped twin of angle_rad for the cassette spools (no jump at TAU).
+        self.spin_accum_rad += self.angular_velocity * dt;
 
         let target_arm_deg = if is_playing {
             let p = track_progress_01.clamp(0.0, 1.0);
@@ -251,17 +262,20 @@ impl VinylEngine {
             return false;
         };
         let r = disc_radius;
+        let nudge = Vec2::new(0.0, Self::TONEARM_Y_NUDGE);
         let pivot = Pos2::new(
             disc_center.x + Self::PIVOT_OFFSET_X * r,
             disc_center.y + Self::PIVOT_OFFSET_Y * r,
-        );
+        ) + nudge;
         let (wx, wy) = Self::stylus_disc_coords_normalized(self.tonearm_angle_deg);
-        let stylus = Pos2::new(disc_center.x + wx * r, disc_center.y + wy * r);
+        let stylus = Pos2::new(disc_center.x + wx * r, disc_center.y + wy * r) + nudge;
 
         const IMG_W: f32 = 1360.0;
         const IMG_H: f32 = 765.0;
-        let pivot_img = Pos2::new(686.5, 160.0);
-        let stylus_img = Pos2::new(689.0, 726.5);
+        // True circular gimbal base centre and the LEFT-side cartridge stylus
+        // tip (the right-side point is the finger-lift lever, not the needle).
+        let pivot_img = Pos2::new(674.5, 160.0);
+        let stylus_img = Pos2::new(601.5, 723.5);
 
         let img_v = stylus_img - pivot_img;
         let world_v = stylus - pivot;
@@ -302,7 +316,7 @@ impl VinylEngine {
         let pivot = Pos2::new(
             disc_center.x + Self::PIVOT_OFFSET_X * r,
             disc_center.y + Self::PIVOT_OFFSET_Y * r,
-        );
+        ) + Vec2::new(0.0, Self::TONEARM_Y_NUDGE);
         let (sin_t, cos_t) = self.tonearm_angle_deg.to_radians().sin_cos();
 
         let to_world = |u: f32, v: f32| -> Pos2 {
