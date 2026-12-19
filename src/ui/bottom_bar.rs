@@ -46,6 +46,7 @@ pub fn show_persistent_bottom_bar(
     palette: &AdaptivePalette,
     has_track: bool,
     badges: &HiResBadges,
+    whole_bar_jump: bool,
 ) -> BottomBarActions {
     let mut actions = BottomBarActions::default();
     let full = ui.max_rect();
@@ -69,11 +70,17 @@ pub fn show_persistent_bottom_bar(
         painter.rect_filled(art, CornerRadius::same(6), Color32::from_rgb(30, 40, 62));
         draw_icon(&painter, IconKind::MusicNote, art.center(), 10.0, palette.accent);
     }
-    let meta_click = Rect::from_min_max(
-        Pos2::new(full.left() + 8.0, full.top() + 8.0),
-        Pos2::new(full.left() + 330.0, full.bottom() - 8.0),
-    );
-    if ui.interact(meta_click, ui.id().with("bar_jump_np"), Sense::click()).on_hover_text("Return to Now Playing").clicked() {
+    let meta_click = if whole_bar_jump {
+        full
+    } else {
+        Rect::from_min_max(
+            Pos2::new(full.left() + 8.0, full.top() + 8.0),
+            Pos2::new(full.left() + 330.0, full.bottom() - 8.0),
+        )
+    };
+    // Registered before the transport/seek/volume widgets: those are added
+    // later, so they take precedence where they overlap this rect.
+    if ui.interact(meta_click, ui.id().with("bar_jump_np"), Sense::click()).on_hover_text("Open Now Playing").clicked() {
         actions.jump_to_now_playing = true;
     }
     let text_x = art.right() + 14.0;

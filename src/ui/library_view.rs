@@ -724,13 +724,13 @@ fn show_album_grid(ui: &mut Ui, albums: &[AlbumGroup], ui_state: &mut LibraryUiS
             }
             ui.horizontal(|ui| {
                 for g in chunk {
-                    let (rect, resp) = ui.allocate_exact_size(Vec2::new(card_w, card_w + 48.0), Sense::click());
+                    // Square cover with a third of a record out right must fit
+                    // the tile: 12 + side + side/3 <= card_w.
+                    let sleeve_side = ((card_w - 24.0) * 3.0 / 4.0).max(60.0);
+                    let (rect, resp) = ui.allocate_exact_size(Vec2::new(card_w, sleeve_side + 60.0), Sense::click());
                     let p = ui.painter();
                     p.rect_filled(rect, CornerRadius::same(10), if resp.hovered() { OBSIDIAN_CARD_ALT } else { OBSIDIAN_CARD });
                     p.rect_stroke(rect, CornerRadius::same(10), Stroke::new(1.0, OBSIDIAN_BORDER), egui::StrokeKind::Inside);
-                    // Square cover with half a record out right must fit the tile:
-                    // 12 + side + side/2 <= card_w.
-                    let sleeve_side = ((card_w - 24.0) * 2.0 / 3.0).max(60.0);
                     let sleeve = Rect::from_min_size(rect.min + Vec2::new(12.0, 12.0), Vec2::splat(sleeve_side));
                     let cover = covers.get(&g.cover_key()).map(|t| t.id());
                     if cover.is_none() {

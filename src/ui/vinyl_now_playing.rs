@@ -88,7 +88,8 @@ pub fn show_vinyl_now_playing(
         let r = max_r_by_h.min(max_r_by_w);
         // Center platter slightly left-of-center so platter + gimbal + right rail sit harmoniously
         let cx = stage_rect.center().x - 36.0;
-        let cy = stage_rect.top() + 18.0 + hero_h * 0.50;
+        // Extra top padding keeps the gimbal clear of the page header/search.
+        let cy = stage_rect.top() + 34.0 + hero_h * 0.50;
         (r, Pos2::new(cx, cy))
     } else {
         let r = (hero_h * 0.56).min(w * 0.46).clamp(125.0, 340.0);

@@ -261,9 +261,10 @@ pub fn paint_sleeve(
 ) {
     let side = rect.height().min(rect.width());
     let sleeve = Rect::from_min_size(rect.min, Vec2::splat(side));
-    // Record behind the sleeve: half of it sticks out on the right.
+    // Record behind the sleeve: about a third of it sticks out on the right,
+    // leaving the label (and spindle) hidden behind the square cover.
     let disc_r = side * 0.5;
-    let disc_c = Pos2::new(sleeve.right(), sleeve.center().y);
+    let disc_c = Pos2::new(sleeve.right() - disc_r / 3.0, sleeve.center().y);
     paint_photo_record(p, disc_c, disc_r, None);
     // Sleeve.
     if let Some(tex) = cover {

@@ -71,6 +71,26 @@ pub fn show_peq_full_view(
     egui::ScrollArea::vertical().show(ui, |ui| {
         ui.add_space(6.0);
 
+        // One control language for the whole page: equal height, radius and
+        // fill for every button, dropdown, drag value and slider.
+        ui.spacing_mut().button_padding = Vec2::new(9.0, 3.0);
+        ui.spacing_mut().interact_size.y = 24.0;
+        ui.spacing_mut().combo_width = 180.0;
+        {
+            let w = &mut ui.style_mut().visuals.widgets;
+            for state in [&mut w.inactive, &mut w.hovered, &mut w.active, &mut w.open] {
+                state.corner_radius = CornerRadius::same(8);
+            }
+            w.inactive.bg_fill = Color32::from_rgb(30, 38, 56);
+            w.inactive.weak_bg_fill = Color32::from_rgb(30, 38, 56);
+            w.inactive.fg_stroke = Stroke::new(1.0, Color32::from_gray(205));
+            w.hovered.bg_fill = Color32::from_rgb(38, 48, 70);
+            w.hovered.weak_bg_fill = Color32::from_rgb(38, 48, 70);
+            w.hovered.fg_stroke = Stroke::new(1.0, Color32::WHITE);
+            w.active.bg_fill = palette.accent.gamma_multiply(0.8);
+            w.active.weak_bg_fill = palette.accent.gamma_multiply(0.8);
+        }
+
         // ROW 1: Master Toggle + Hardware DAC Pass-Through
         ui.horizontal_wrapped(|ui| {
             let status_text = if !cfg.enabled {
@@ -113,7 +133,7 @@ pub fn show_peq_full_view(
             }
 
             if ui
-                .add(egui::Button::new("Flatten All").corner_radius(CornerRadius::same(10)))
+                .add(egui::Button::new("Flatten All"))
                 .clicked()
             {
                 cfg.flatten();
@@ -121,7 +141,7 @@ pub fn show_peq_full_view(
             }
 
             if ui
-                .add(egui::Button::new("+ Add Band").corner_radius(CornerRadius::same(10)))
+                .add(egui::Button::new("+ Add Band"))
                 .clicked()
                 && cfg.bands.len() < 31
             {
@@ -141,10 +161,7 @@ pub fn show_peq_full_view(
         // ROW 2: Import / Save .txt + Smart Loudness-Matched Auto-Preamp
         ui.horizontal_wrapped(|ui| {
             if ui
-                .add(
-                    egui::Button::new("Import AutoEQ / Peace .txt...")
-                        .corner_radius(CornerRadius::same(10)),
-                )
+                .add(egui::Button::new("Import AutoEQ / Peace .txt..."))
                 .clicked()
             {
                 if let Some(file_path) = rfd::FileDialog::new()
@@ -186,7 +203,7 @@ pub fn show_peq_full_view(
             }
 
             if ui
-                .add(egui::Button::new("Paste / Export .txt").corner_radius(CornerRadius::same(10)))
+                .add(egui::Button::new("Paste / Export .txt"))
                 .clicked()
             {
                 ui_state.show_paste_box = !ui_state.show_paste_box;
@@ -201,7 +218,7 @@ pub fn show_peq_full_view(
                     .desired_width(135.0),
             );
             if ui
-                .add(egui::Button::new("Save Preset").corner_radius(CornerRadius::same(10)))
+                .add(egui::Button::new("Save Preset"))
                 .clicked()
             {
                 let name = if ui_state.save_name_input.trim().is_empty() {
@@ -242,9 +259,10 @@ pub fn show_peq_full_view(
 
             let eff_preamp = cfg.effective_preamp_db(sr);
             if cfg.preamp_mode == PreampMode::Manual {
-                // v1.9: the pre-amp is a slider, matching the render.
+                // v1.9: the pre-amp is a slider, matching the headroom bar.
                 if ui
-                    .add(
+                    .add_sized(
+                        [180.0, 24.0],
                         egui::Slider::new(&mut cfg.manual_preamp_db, -24.0..=12.0)
                             .suffix(" dB")
                             .show_value(true),
@@ -254,21 +272,24 @@ pub fn show_peq_full_view(
                     changed = true;
                 }
             } else {
-                // v1.9: headroom is a read-only bar, not a text label.
-                let (bar, _) = ui.allocate_exact_size(egui::Vec2::new(180.0, 20.0), egui::Sense::hover());
-                let track = egui::Rect::from_center_size(bar.center(), egui::Vec2::new(bar.width(), 5.0));
+                // v1.9: headroom is a read-only bar sized like the controls.
+                let (bar, _) = ui.allocate_exact_size(egui::Vec2::new(180.0, 30.0), egui::Sense::hover());
+                let track = egui::Rect::from_center_size(
+                    egui::Pos2::new(bar.center().x, bar.bottom() - 6.0),
+                    egui::Vec2::new(bar.width(), 5.0),
+                );
+                ui.painter().text(
+                    egui::Pos2::new(track.left(), track.top() - 5.0),
+                    egui::Align2::LEFT_BOTTOM,
+                    format!("Headroom: {:+.1} dB", eff_preamp),
+                    egui::FontId::proportional(10.0),
+                    palette.accent,
+                );
                 ui.painter().rect_filled(track, egui::CornerRadius::same(3), egui::Color32::from_rgb(40, 52, 80));
                 let frac = (((eff_preamp as f32) + 24.0) / 36.0).clamp(0.0, 1.0);
                 ui.painter().rect_filled(
                     egui::Rect::from_min_size(track.min, egui::Vec2::new(track.width() * frac, track.height())),
                     egui::CornerRadius::same(3),
-                    palette.accent,
-                );
-                ui.painter().text(
-                    egui::Pos2::new(track.left(), bar.top() - 2.0),
-                    egui::Align2::LEFT_BOTTOM,
-                    format!("Headroom: {:+.1} dB", eff_preamp),
-                    egui::FontId::proportional(10.0),
                     palette.accent,
                 );
             }
@@ -287,15 +308,17 @@ pub fn show_peq_full_view(
 
         // ROW 3: EXACTLY 5 Built-in Presets + "Saved" Dropdown Menu for ALL imported presets!
         ui.horizontal_wrapped(|ui| {
-            { let (sw_rect, sw_resp) = ui.allocate_exact_size(Vec2::new(64.0, 28.0), Sense::click()); let on = cfg.enabled; ui.painter().rect_filled(sw_rect, CornerRadius::same(14), if on { Color32::from_rgb(16, 190, 120) } else { Color32::from_white_alpha(18) }); if !on { ui.painter().rect_stroke(sw_rect, CornerRadius::same(14), Stroke::new(1.5, Color32::from_gray(170)), egui::StrokeKind::Middle); } let knob_r = 11.0; let knob_c = if on { Pos2::new(sw_rect.right() - knob_r - 3.0, sw_rect.center().y) } else { Pos2::new(sw_rect.left() + knob_r + 3.0, sw_rect.center().y) }; ui.painter().circle_filled(knob_c, knob_r, if on { Color32::WHITE } else { Color32::from_gray(170) }); ui.painter().text(if on { Pos2::new(sw_rect.left() + 16.0, sw_rect.center().y) } else { Pos2::new(sw_rect.right() - 16.0, sw_rect.center().y) }, Align2::CENTER_CENTER, if on { "ON" } else { "OFF" }, FontId::proportional(12.0), if on { Color32::from_rgb(10, 40, 26) } else { Color32::from_gray(200) }); if sw_resp.on_hover_text("Parametric EQ power").clicked() { cfg.enabled = !cfg.enabled; changed = true; } }
+            { let (sw_rect, sw_resp) = ui.allocate_exact_size(Vec2::new(64.0, 24.0), Sense::click()); let on = cfg.enabled; ui.painter().rect_filled(sw_rect, CornerRadius::same(12), if on { Color32::from_rgb(16, 190, 120) } else { Color32::from_white_alpha(18) }); if !on { ui.painter().rect_stroke(sw_rect, CornerRadius::same(12), Stroke::new(1.5, Color32::from_gray(170)), egui::StrokeKind::Middle); } let knob_r = 9.0; let knob_c = if on { Pos2::new(sw_rect.right() - knob_r - 3.0, sw_rect.center().y) } else { Pos2::new(sw_rect.left() + knob_r + 3.0, sw_rect.center().y) }; ui.painter().circle_filled(knob_c, knob_r, if on { Color32::WHITE } else { Color32::from_gray(170) }); ui.painter().text(if on { Pos2::new(sw_rect.left() + 16.0, sw_rect.center().y) } else { Pos2::new(sw_rect.right() - 16.0, sw_rect.center().y) }, Align2::CENTER_CENTER, if on { "ON" } else { "OFF" }, FontId::proportional(11.5), if on { Color32::from_rgb(10, 40, 26) } else { Color32::from_gray(200) }); if sw_resp.on_hover_text("Parametric EQ power").clicked() { cfg.enabled = !cfg.enabled; changed = true; } }
             ui.add_space(6.0);
             ui.label(egui::RichText::new("Built-in:").size(12.0).color(Color32::from_gray(165)));
             for &(name, text) in BUILTIN_PRESETS {
                 let active = cfg.active_preset_name == name;
-                if ui
-                    .selectable_label(active, egui::RichText::new(name).size(12.5))
-                    .clicked()
-                {
+                let btn = egui::Button::new(
+                    egui::RichText::new(name).size(12.0).color(if active { Color32::from_rgb(14, 16, 20) } else { Color32::from_gray(205) }),
+                )
+                .fill(if active { palette.accent } else { Color32::from_rgb(30, 38, 56) })
+                .stroke(Stroke::new(1.0, Color32::from_white_alpha(14)));
+                if ui.add(btn).clicked() {
                     cfg.load_autoeq_txt(name, text);
                     cfg.enabled = true;
                     changed = true;
@@ -445,6 +468,7 @@ pub fn show_peq_full_view(
                         .inner_margin(Margin::symmetric(5, 8))
                         .show(ui, |ui| {
                             ui.set_width((computed_w - 12.0).max(52.0));
+                            let dv_w = (computed_w - 16.0).max(40.0);
                             ui.vertical_centered(|ui| {
                                 ui.horizontal(|ui| {
                                     if ui.checkbox(&mut band.enabled, "").changed() {
@@ -459,13 +483,13 @@ pub fn show_peq_full_view(
                                 });
 
                                 if ui
-                                    .add(
+                                    .add_sized(
+                                        [dv_w, 20.0],
                                         egui::Button::new(
                                             egui::RichText::new(band.filter_type.short_code())
                                                 .size(10.5)
                                                 .strong(),
-                                        )
-                                        .corner_radius(CornerRadius::same(6)),
+                                        ),
                                     )
                                     .on_hover_text(band.filter_type.display_name())
                                     .clicked()
@@ -489,7 +513,8 @@ pub fn show_peq_full_view(
                                 }
 
                                 if ui
-                                    .add(
+                                    .add_sized(
+                                        [dv_w, 20.0],
                                         egui::DragValue::new(&mut band.gain_db)
                                             .range(-18.0..=18.0)
                                             .speed(0.1)
@@ -502,7 +527,8 @@ pub fn show_peq_full_view(
                                 }
 
                                 if ui
-                                    .add(
+                                    .add_sized(
+                                        [dv_w, 20.0],
                                         egui::DragValue::new(&mut band.freq_hz)
                                             .range(20.0..=20_000.0)
                                             .speed(5.0)
@@ -515,7 +541,8 @@ pub fn show_peq_full_view(
                                 }
 
                                 if ui
-                                    .add(
+                                    .add_sized(
+                                        [dv_w, 20.0],
                                         egui::DragValue::new(&mut band.q)
                                             .range(0.1..=18.0)
                                             .speed(0.05)
