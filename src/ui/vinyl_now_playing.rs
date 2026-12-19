@@ -518,7 +518,8 @@ fn paint_cassette(
 
     // Rotating flange / tape geometry, in units of the flange radius R.
     const CORE_R: f32 = 0.455;
-    const SPOKE_DEG: f32 = 36.0;
+    // Flange spokes carry the album art; wider spokes show more of it.
+    const SPOKE_DEG: f32 = 60.0;
     const RIM_INNER_R: f32 = 0.94;
     const TAPE_FULL_R: f32 = 0.905;
     const HUB_R: f32 = 0.072;
@@ -566,7 +567,7 @@ fn paint_cassette(
 
     // Tape transfers from the left spool to the right as the song plays.
     let (left_wound, right_wound) = cassette_spool_radii(progress);
-    // Three 36° art spokes centred every 120°; the gaps between them are 84°.
+    // Three art spokes centred every 120°; the gaps between them show the tape.
     let gap_half = (60.0_f32 - SPOKE_DEG * 0.5).to_radians();
 
     for (sx, sy, phase, wound) in [
