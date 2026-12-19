@@ -375,3 +375,9 @@ This section records the complete process that took the UI from the old 1.08b gl
 - **Quick tiles:** New/Top/Videos/HiRes/Clean Content use the Decades/Moods pill format at 38 px; badges are painted directly with the painter because `put_*_at` allocates layout space in a horizontal row and shoved neighbouring pills into each other.
 - **Forgotten favorites:** identical presentation to Recently played, with `library_cover_tex` passed into Explore and warmed from the same embedded-cover loads.
 - **Tonearm:** park is 77° (start 90.5° confirmed), and the record, arm and media rail move 2 px down to clear the search bar while the parked arm stays off the media buttons.
+
+### 5.27 Tonearm rest 81°, another 2 px, stat cards removed (2026-12-20, no cold reset)
+
+- **Tonearm rest:** the parked angle is now `81°`, keeping the arm well clear of the media buttons at rest.
+- **Now Playing interface:** the record, tonearm and media rail move another 2 px down in Classic view (disc `cy` 51→53, rail clamp 22→24, windowed layout +2→+4) so the gimbal never conflicts with the search bar.
+- **Home stat cards:** the four listening-experience cards (level with the ReChord logo) were removed; the Home shelf opens directly on the Recommended hero. `listening_stat_card` is kept as an unused helper.

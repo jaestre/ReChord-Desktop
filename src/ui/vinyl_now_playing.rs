@@ -90,12 +90,12 @@ pub fn show_vinyl_now_playing(
         // Center platter slightly left-of-center so platter + gimbal + right rail sit harmoniously
         let cx = stage_rect.center().x - 46.0;
         // Extra top padding keeps the gimbal clear of the page header/search.
-        let cy = stage_rect.top() + 51.0 + hero_h * 0.50;
+        let cy = stage_rect.top() + 53.0 + hero_h * 0.50;
         (r, Pos2::new(cx, cy))
     } else {
         let r = (hero_h * 0.56).min(w * 0.46).clamp(125.0, 340.0);
         let cx = stage_rect.left() + r * 0.52;
-        let cy = stage_rect.top() + r * 0.58 + 2.0;
+        let cy = stage_rect.top() + r * 0.58 + 4.0;
         (r, Pos2::new(cx, cy))
     };
     let disc_rect = Rect::from_center_size(disc_center, Vec2::splat(disc_r * 2.0));
@@ -108,7 +108,7 @@ pub fn show_vinyl_now_playing(
     let rail_x = (disc_center.x + disc_r * 1.18 + 34.0)
         .min(stage_rect.right() - pad_x - btn_diam * 0.5);
     let rail_top = (disc_center.y - total_rail_h * 0.5)
-        .max(stage_rect.top() + 22.0)
+        .max(stage_rect.top() + 24.0)
         .min(stage_rect.bottom() - lower_stack_h - total_rail_h - 8.0);
 
     let mut vinyl_child = ui.new_child(

@@ -2093,3 +2093,6 @@ Source: C:\Users\JAESTER\Downloads\Compressed\Tidal Project 3.13\HOW_IT_WORKS.md
 
 
 - **v1.08b UI round 15 (2026-12-20, no cold reset):** tonearm park moved 74 -> 77 deg (the start angle 90.5 was right), and the record, tonearm and media rail all shift 2 px down (disc `cy` +2, rail clamp +22) so the parked arm and gimbal clear the search bar without encroaching on the media buttons.
+
+
+- **v1.08b UI round 16 (2026-12-20, no cold reset):** tonearm park is 81 deg. The entire Now Playing record interface (record, tonearm, media rail) moves another 2 px down in Classic view (disc `cy` +2 = 53, rail clamp +24, windowed layout +4) so the gimbal never conflicts with the search bar. The four listening-experience stat cards at the top of Home (level with the ReChord logo) were removed - they served no purpose; the shelf now opens straight on the recommendation hero.
