@@ -3,6 +3,7 @@
 
 use egui::{Align2, Color32, CornerRadius, FontId, Painter, Pos2, Rect, Stroke, TextureId, Ui, Vec2};
 
+use crate::ui::glass_renderer::{GlassRenderer, GlassTier};
 use crate::ui::theme::{mix_color, AdaptivePalette};
 
 /// The photographic vinyl record shipped in `assets/quality/vinyl_record.png`
@@ -59,9 +60,75 @@ pub fn paint_photo_record(p: &Painter, center: Pos2, radius: f32, cover: Option<
     p.circle_filled(center, (radius * 0.012).max(1.5), Color32::from_rgb(12, 12, 16));
 }
 
-/// Dim glass tile: the toned-down shine from the approved render.
-pub fn paint_glass_card(ui: &Ui, rect: Rect, hovered: bool, radius: u8) {
-    let p = ui.painter();
+#[derive(Clone)]
+struct ActiveGlassCtx {
+    renderer: GlassRenderer,
+    enabled: bool,
+    blur_intensity: f32,
+}
+
+const GLASS_CTX_ID: &str = "rechord_opengl_glass_ctx";
+
+pub fn install_glass_renderer(
+    ctx: &egui::Context,
+    renderer: &GlassRenderer,
+    enabled: bool,
+    blur_intensity: f32,
+) {
+    ctx.data_mut(|d| {
+        d.insert_temp(
+            egui::Id::new(GLASS_CTX_ID),
+            ActiveGlassCtx {
+                renderer: renderer.clone(),
+                enabled,
+                blur_intensity: blur_intensity.clamp(0.4, 3.6),
+            },
+        );
+    });
+}
+
+fn active_glass(ctx: &egui::Context) -> Option<ActiveGlassCtx> {
+    ctx.data(|d| d.get_temp::<ActiveGlassCtx>(egui::Id::new(GLASS_CTX_ID)))
+        .filter(|g| g.enabled)
+}
+
+pub fn is_glass_enabled(ctx: &egui::Context) -> bool {
+    active_glass(ctx).is_some()
+}
+
+pub fn capture_live_glass_tier(p: &Painter) {
+    if let Some(g) = active_glass(p.ctx()) {
+        g.renderer
+            .capture_and_blur(p, p.ctx().screen_rect(), 1, g.blur_intensity);
+    }
+}
+
+pub fn paint_glass_painter(
+    p: &Painter,
+    rect: Rect,
+    radius: f32,
+    tier: GlassTier,
+    hovered: bool,
+) {
+    paint_glass_painter_tinted(p, rect, radius, tier, hovered, None);
+}
+
+pub fn paint_glass_painter_tinted(
+    p: &Painter,
+    rect: Rect,
+    radius: f32,
+    tier: GlassTier,
+    hovered: bool,
+    custom_tint: Option<[f32; 3]>,
+) {
+    if let Some(g) = active_glass(p.ctx()) {
+        let mat = tier.material(hovered, custom_tint);
+        if g.renderer.is_tier_ready(mat.tier_index) {
+            p.add(g.renderer.glass_shape(p.ctx().screen_rect(), rect, radius, mat));
+            return;
+        }
+    }
+    let r_u8 = radius.round().clamp(0.0, 255.0) as u8;
     let fill = if hovered {
         Color32::from_rgb(23, 33, 59)
     } else {
@@ -72,8 +139,124 @@ pub fn paint_glass_card(ui: &Ui, rect: Rect, hovered: bool, radius: u8) {
     } else {
         Color32::from_rgb(36, 50, 84)
     };
-    p.rect_filled(rect, CornerRadius::same(radius), fill);
-    p.rect_stroke(rect, CornerRadius::same(radius), Stroke::new(1.0, border), egui::StrokeKind::Inside);
+    p.rect_filled(rect, CornerRadius::same(r_u8), fill);
+    p.rect_stroke(rect, CornerRadius::same(r_u8), Stroke::new(1.0, border), egui::StrokeKind::Inside);
+}
+
+pub fn paint_glass_circle(
+    p: &Painter,
+    center: Pos2,
+    radius: f32,
+    active: bool,
+    hovered: bool,
+    accent: Color32,
+) {
+    let rect = Rect::from_center_size(center, Vec2::splat(radius * 2.0));
+    let custom = if active {
+        Some([
+            accent.r() as f32 / 255.0 * 0.55,
+            accent.g() as f32 / 255.0 * 0.55,
+            accent.b() as f32 / 255.0 * 0.55,
+        ])
+    } else {
+        None
+    };
+    let mut mat = GlassTier::FloatingChrome.material(hovered || active, custom);
+    mat.tier_index = 1;
+    if let Some(g) = active_glass(p.ctx()) {
+        if g.renderer.is_tier_ready(0) {
+            p.add(g.renderer.glass_shape(p.ctx().screen_rect(), rect, radius, mat));
+            if active {
+                p.circle_stroke(center, (radius - 0.5).max(1.0), Stroke::new(1.2, accent));
+            }
+            return;
+        }
+    }
+    p.circle_filled(
+        center,
+        radius,
+        if active {
+            accent.gamma_multiply(0.28)
+        } else {
+            Color32::from_rgba_unmultiplied(30, 48, 76, 180)
+        },
+    );
+    p.circle_stroke(
+        center,
+        radius,
+        Stroke::new(1.0, if active { accent } else { Color32::from_white_alpha(28) }),
+    );
+}
+
+pub fn paint_glass_card(ui: &Ui, rect: Rect, hovered: bool, radius: u8) {
+    paint_glass_painter(ui.painter(), rect, radius as f32, GlassTier::Card, hovered);
+}
+
+pub fn show_glass_frame<R>(
+    ui: &mut Ui,
+    radius: u8,
+    tier: GlassTier,
+    inner_margin: egui::Margin,
+    stroke_override: Option<Stroke>,
+    add_contents: impl FnOnce(&mut Ui) -> R,
+) -> egui::InnerResponse<R> {
+    let glass_opt = active_glass(ui.ctx()).filter(|g| g.renderer.is_tier_ready(0));
+    let bg_idx = ui.painter().add(egui::Shape::Noop);
+    let mut frame = egui::Frame::new()
+        .corner_radius(CornerRadius::same(radius))
+        .inner_margin(inner_margin);
+    if glass_opt.is_some() {
+        frame = frame.fill(Color32::TRANSPARENT);
+        if let Some(st) = stroke_override {
+            frame = frame.stroke(st);
+        }
+    } else {
+        frame = frame
+            .fill(Color32::from_rgb(18, 26, 48))
+            .stroke(stroke_override.unwrap_or_else(|| Stroke::new(1.0, Color32::from_rgb(36, 50, 84))));
+    }
+    let resp = frame.show(ui, add_contents);
+    if let Some(g) = glass_opt {
+        let mat = tier.material(false, None);
+        let shape = g
+            .renderer
+            .glass_shape(ui.ctx().screen_rect(), resp.response.rect, radius as f32, mat);
+        ui.painter().set(bg_idx, shape);
+    }
+    resp
+}
+
+pub fn show_modal_glass_body<R>(
+    ui: &mut Ui,
+    radius: u8,
+    inner_margin: egui::Margin,
+    add_contents: impl FnOnce(&mut Ui) -> R,
+) -> R {
+    let glass_opt = active_glass(ui.ctx());
+    let bg_idx = ui.painter().add(egui::Shape::Noop);
+    let mut frame = egui::Frame::new()
+        .corner_radius(CornerRadius::same(radius))
+        .inner_margin(inner_margin);
+    if glass_opt.is_some() {
+        frame = frame.fill(Color32::TRANSPARENT);
+    } else {
+        frame = frame
+            .fill(Color32::from_rgba_unmultiplied(20, 26, 42, 240))
+            .stroke(Stroke::new(1.0, Color32::from_white_alpha(28)));
+    }
+    let inner = frame.show(ui, add_contents);
+    if let Some(g) = glass_opt {
+        let mat = GlassTier::Modal.material(false, None);
+        let shape = g.renderer.atomic_modal_glass_shape(
+            ui.ctx().screen_rect(),
+            inner.response.rect,
+            radius as f32,
+            g.blur_intensity * 1.15,
+            mat,
+        );
+        ui.painter().set(bg_idx, shape);
+    }
+    inner.inner
 }
 
 /// A stylised spinning record with a tonearm, used by the Now Playing rail.

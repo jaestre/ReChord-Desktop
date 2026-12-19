@@ -26,6 +26,7 @@ pub fn show_vinyl_appearance_modal(
     ];
 
     egui::Window::new("Vinyl appearance")
+        .order(egui::Order::Foreground)
         .title_bar(false)
         .collapsible(false)
         .resizable(false)
@@ -33,12 +34,13 @@ pub fn show_vinyl_appearance_modal(
         .fixed_size(Vec2::new(470.0, 680.0))
         .frame(
             egui::Frame::window(&ctx.style())
-                .fill(Color32::from_rgb(14, 14, 16))
+                .fill(Color32::TRANSPARENT)
+                .stroke(Stroke::NONE)
                 .corner_radius(CornerRadius::same(24))
-                .stroke(Stroke::new(1.0, Color32::from_white_alpha(26)))
-                .inner_margin(Margin::same(20)),
+                .inner_margin(Margin::ZERO),
         )
         .show(ctx, |ui| {
+            crate::ui::glass_shell::show_modal_glass_body(ui, 24, Margin::same(20), |ui| {
             // Header
             ui.horizontal(|ui| {
                 ui.label(
@@ -63,11 +65,13 @@ pub fn show_vinyl_appearance_modal(
             ui.add_space(12.0);
 
             // 1. Live Turntable Preview Card
-            egui::Frame::new()
-                .fill(Color32::from_rgb(38, 32, 34))
-                .corner_radius(CornerRadius::same(20))
-                .stroke(Stroke::new(1.0, Color32::from_white_alpha(20)))
-                .show(ui, |ui| {
+            crate::ui::glass_shell::show_glass_frame(
+                ui,
+                20,
+                crate::ui::glass_renderer::GlassTier::ModalCard,
+                Margin::ZERO,
+                None,
+                |ui| {
                     let (preview_rect, _) =
                         ui.allocate_exact_size(Vec2::new(430.0, 224.0), Sense::hover());
                     let disc_r = 92.0;
@@ -80,11 +84,13 @@ pub fn show_vinyl_appearance_modal(
             ui.add_space(14.0);
 
             // 2. 3-Segment Color Mode Selector: Black | Match album art | Custom
-            egui::Frame::new()
-                .fill(Color32::from_rgb(24, 24, 28))
-                .corner_radius(CornerRadius::same(14))
-                .inner_margin(Margin::same(4))
-                .show(ui, |ui| {
+            crate::ui::glass_shell::show_glass_frame(
+                ui,
+                14,
+                crate::ui::glass_renderer::GlassTier::ModalCard,
+                Margin::same(4),
+                None,
+                |ui| {
                     ui.columns(3, |cols| {
                         for (idx, mode) in VinylColorMode::ALL.iter().enumerate() {
                             let selected = vinyl.color_mode == *mode;
@@ -154,17 +160,21 @@ pub fn show_vinyl_appearance_modal(
                                     Stroke::new(1.0, Color32::from_white_alpha(20))
                                 };
 
-                                ui.painter().rect_filled(
+                                crate::ui::glass_shell::paint_glass_painter(
+                                    ui.painter(),
                                     rect,
-                                    CornerRadius::same(16),
-                                    Color32::from_rgb(24, 24, 28),
+                                    16.0,
+                                    crate::ui::glass_renderer::GlassTier::ModalCard,
+                                    selected || resp.hovered(),
                                 );
-                                ui.painter().rect_stroke(
-                                    rect,
-                                    CornerRadius::same(16),
-                                    stroke,
-                                    egui::StrokeKind::Inside,
-                                );
+                                if selected {
+                                    ui.painter().rect_stroke(
+                                        rect,
+                                        CornerRadius::same(16),
+                                        stroke,
+                                        egui::StrokeKind::Inside,
+                                    );
+                                }
 
                                 // Live GPU thumbnail of this exact finish
                                 let thumb_rect = Rect::from_center_size(
@@ -196,5 +206,6 @@ pub fn show_vinyl_appearance_modal(
                         ui.add_space(10.0);
                     }
                 });
+            });
         });
 }

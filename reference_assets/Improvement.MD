@@ -407,3 +407,11 @@ This section records the complete process that took the UI from the old 1.08b gl
 - Removed `ReChord-PC-v1.08.exe`, `ReChord-PC-v1.08b.exe`, the merged `ReChord 1.9/` reference tree, the `Screenshots/` renders, and the retired `assets/icon` images.
 - The merged v1.9 reference assets are now tracked: `assets/quality/tonearm_flat.png` (required by the build), `cassette.png`, `flanges.png` and `OpenGL.rs` (the spool spec).
 - README now advertises v1.09 as the only release.
+
+### 5.33 v1.10 Liquid Glass merge and setup auto-link (2026-12-20, cold reset 1.10 only)
+
+- **Glass UI merged:** `src/ui/glass_renderer.rs` adds the ambient aurora backdrop shader, zero-copy `glBlitFramebuffer` capture, a two-tier Dual-Kawase blur pyramid, rounded-box bevel refraction with dispersion, specular rims and an RAII GL guard; flat OBSIDIAN fills were replaced with glass surfaces across the shell, cards, drawers, rail buttons and all 5 foreground modals.
+- **Live controls:** `glass_ui_enabled` (default true) and `glass_blur_intensity` (default 2.15) in Settings > Appearance, serde-defaulted for existing profiles.
+- **Cold reset (1.10 only):** the profile was backed up to `%APPDATA%\ReChordPC-backup-1.10` and cleared once so the first-run glass experience could be seen.
+- **Setup auto-link:** the setup page's "Finish linking" button was removed. Opening the Google sign-in starts a single background watcher that polls the browser cookie store every 3 s (10 min timeout); when the login appears it links the account, closes the setup gate and redirects to Settings for Media Library setup.
+- Artifact `ReChord-PC-v1.10.exe`; `cargo test --all-targets` PASS (5 unit + 1 gif + 3 cassette + 12 spec).

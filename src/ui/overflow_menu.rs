@@ -28,6 +28,7 @@ pub fn show_overflow_menu(ctx: &egui::Context, open: &mut bool) -> OverflowMenuA
     }
 
     egui::Window::new("Track Options")
+        .order(egui::Order::Foreground)
         .title_bar(false)
         .collapsible(false)
         .resizable(false)
@@ -35,12 +36,13 @@ pub fn show_overflow_menu(ctx: &egui::Context, open: &mut bool) -> OverflowMenuA
         .fixed_size(Vec2::new(280.0, 560.0))
         .frame(
             egui::Frame::window(&ctx.style())
-                .fill(Color32::from_rgba_unmultiplied(24, 28, 32, 240))
+                .fill(Color32::TRANSPARENT)
+                .stroke(Stroke::NONE)
                 .corner_radius(CornerRadius::same(22))
-                .stroke(Stroke::new(1.0, Color32::from_white_alpha(26)))
-                .inner_margin(Margin::symmetric(14, 14)),
+                .inner_margin(Margin::ZERO),
         )
         .show(ctx, |ui| {
+            crate::ui::glass_shell::show_modal_glass_body(ui, 22, Margin::symmetric(14, 14), |ui| {
             egui::ScrollArea::vertical().show(ui, |ui| {
                 if menu_row(ui, "Now Playing layout") {
                     actions.open_now_playing_layout = true;
@@ -109,6 +111,7 @@ pub fn show_overflow_menu(ctx: &egui::Context, open: &mut bool) -> OverflowMenuA
             {
                 *open = false;
             }
+            });
         });
 
     actions

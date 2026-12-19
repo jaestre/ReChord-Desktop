@@ -210,8 +210,7 @@ pub fn show_persistent_bottom_bar(
         Pos2::new(vol.left() - 116.0 - 16.0, row_y + 12.0),
     );
     let chip_resp = ui.interact(chip, ui.id().with("bar_out_chip"), Sense::click()).on_hover_text("Switch Audio Output");
-    painter.rect_filled(chip, CornerRadius::same(12), Color32::from_rgba_unmultiplied(30, 48, 76, 120));
-    painter.rect_stroke(chip, CornerRadius::same(12), Stroke::new(1.0, Color32::from_rgb(64, 96, 140)), egui::StrokeKind::Inside);
+    crate::ui::glass_shell::paint_glass_painter(&painter, chip, 12.0, crate::ui::glass_renderer::GlassTier::AccentPill, chip_resp.hovered());
     painter.text(chip.center(), Align2::CENTER_CENTER, backend, FontId::proportional(10.5), Color32::from_rgb(190, 220, 245));
     if chip_resp.clicked() { actions.open_audio_output = true; }
 

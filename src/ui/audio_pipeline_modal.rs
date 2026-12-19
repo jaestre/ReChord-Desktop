@@ -8,6 +8,7 @@ pub fn show_audio_pipeline_modal(ctx: &egui::Context, open: &mut bool, snap: &Pi
     }
 
     egui::Window::new("Audio Pipeline")
+        .order(egui::Order::Foreground)
         .title_bar(false)
         .collapsible(false)
         .resizable(false)
@@ -15,12 +16,13 @@ pub fn show_audio_pipeline_modal(ctx: &egui::Context, open: &mut bool, snap: &Pi
         .fixed_size(Vec2::new(450.0, 595.0))
         .frame(
             egui::Frame::window(&ctx.style())
-                .fill(Color32::from_rgba_unmultiplied(24, 26, 30, 205))
+                .fill(Color32::TRANSPARENT)
+                .stroke(Stroke::NONE)
                 .corner_radius(CornerRadius::same(22))
-                .stroke(Stroke::new(1.0, Color32::from_white_alpha(28)))
-                .inner_margin(Margin::same(20)),
+                .inner_margin(Margin::ZERO),
         )
         .show(ctx, |ui| {
+            crate::ui::glass_shell::show_modal_glass_body(ui, 22, Margin::same(20), |ui| {
             ui.vertical_centered(|ui| {
                 ui.label(
                     egui::RichText::new("Audio Pipeline")
@@ -46,12 +48,13 @@ pub fn show_audio_pipeline_modal(ctx: &egui::Context, open: &mut bool, snap: &Pi
                 Color32::from_rgb(245, 178, 72)
             };
 
-            egui::Frame::new()
-                .fill(Color32::from_rgba_unmultiplied(46, 49, 55, 210))
-                .corner_radius(CornerRadius::same(16))
-                .stroke(Stroke::new(1.0, Color32::from_white_alpha(18)))
-                .inner_margin(Margin::same(16))
-                .show(ui, |ui| {
+            crate::ui::glass_shell::show_glass_frame(
+                ui,
+                16,
+                crate::ui::glass_renderer::GlassTier::ModalCard,
+                Margin::same(16),
+                None,
+                |ui| {
                     ui.horizontal(|ui| {
                         draw_fidelity_gauge(ui, score, accent);
                         ui.add_space(16.0);
@@ -248,6 +251,7 @@ pub fn show_audio_pipeline_modal(ctx: &egui::Context, open: &mut bool, snap: &Pi
                 {
                     *open = false;
                 }
+            });
             });
         });
 }

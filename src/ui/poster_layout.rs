@@ -20,7 +20,9 @@ pub fn show_poster_now_playing(
 ) -> NowPlayingActions {
     let mut actions = NowPlayingActions::default();
     let full_rect = ui.max_rect();
-    paint_vertical_backdrop(ui.painter(), full_rect, palette.bg_top, palette.bg_bottom);
+    if !crate::ui::glass_shell::is_glass_enabled(ui.ctx()) {
+        paint_vertical_backdrop(ui.painter(), full_rect, palette.bg_top, palette.bg_bottom);
+    }
 
     let stage_w = (full_rect.width() * 0.85).clamp(460.0, 680.0);
     let stage = Rect::from_center_size(full_rect.center(), Vec2::new(stage_w, full_rect.height()));

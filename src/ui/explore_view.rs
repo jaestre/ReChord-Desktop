@@ -216,8 +216,7 @@ pub fn show_explore_view(
                     let sleeve_side = ((card_w - 24.0) * 3.0 / 4.0).max(60.0);
                     let (card, resp) = ui.allocate_exact_size(Vec2::new(card_w, sleeve_side + 60.0), Sense::click());
                     let painter = ui.painter().clone();
-                    painter.rect_filled(card, CornerRadius::same(10), if resp.hovered() { OBSIDIAN_CARD_ALT } else { OBSIDIAN_CARD });
-                    painter.rect_stroke(card, CornerRadius::same(10), Stroke::new(1.0, OBSIDIAN_BORDER), egui::StrokeKind::Inside);
+                    crate::ui::glass_shell::paint_glass_painter(&painter, card, 10.0, crate::ui::glass_renderer::GlassTier::Card, resp.hovered());
                     let sleeve = Rect::from_min_size(card.min + Vec2::new(12.0, 12.0), Vec2::splat(sleeve_side));
                     let cover_key = format!("{}|{}|{}", t.album.trim().to_lowercase(), primary_artist_name(&t.artist).trim().to_lowercase(), t.year.clone().unwrap_or_default());
                     let cover_id = state.card_textures.get(&t.id)
@@ -261,7 +260,7 @@ pub fn show_explore_view(
                     let col_idx = local_idx / 4; if col_idx >= 3 { break; }
                     let col_ui = &mut cols[col_idx];
                     let is_buffering = state.caching_video_id.as_deref() == Some(item.video_id.as_str());
-                    egui::Frame::new().fill(Color32::from_rgb(20, 23, 29)).corner_radius(CornerRadius::same(10)).stroke(Stroke::new(1.0, Color32::from_white_alpha(12))).inner_margin(Margin::symmetric(8, 6)).show(col_ui, |ui| {
+                    crate::ui::glass_shell::show_glass_frame(col_ui, 10, crate::ui::glass_renderer::GlassTier::Card, Margin::symmetric(8, 6), None, |ui| {
                         ui.horizontal(|ui| {
                             let (thumb_rect, thumb_resp) = ui.allocate_exact_size(Vec2::splat(38.0), Sense::click());
                             if let Some(tex) = state.card_textures.get(&item.video_id).or_else(|| state.card_textures.get(&item.title)) {

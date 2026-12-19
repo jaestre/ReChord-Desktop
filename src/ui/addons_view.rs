@@ -57,7 +57,7 @@ pub fn show_addons_view(ui: &mut Ui, registry: &mut AddonRegistry, vault: &mut S
 
     if state.show_url_dialog {
         ui.add_space(8.0);
-        egui::Frame::new().fill(Color32::from_rgb(24, 27, 34)).corner_radius(CornerRadius::same(12)).stroke(Stroke::new(1.0, palette.accent.gamma_multiply(0.5))).inner_margin(Margin::same(12)).show(ui, |ui| {
+        crate::ui::glass_shell::show_glass_frame(ui, 12, crate::ui::glass_renderer::GlassTier::Card, Margin::same(12), Some(Stroke::new(1.0, palette.accent.gamma_multiply(0.5))), |ui| {
             ui.label(egui::RichText::new("Load Sealed Add-on from Manifest URL").strong().color(Color32::WHITE));
             ui.add_space(6.0);
             ui.horizontal(|ui| { ui.label("Manifest URL:"); ui.add(egui::TextEdit::singleline(&mut state.url_input).password(true).hint_text("https://.../manifest.json (masked)").desired_width(340.0)); });
@@ -83,7 +83,7 @@ pub fn show_addons_view(ui: &mut Ui, registry: &mut AddonRegistry, vault: &mut S
 
     if registry.any_downloads_enabled() {
         ui.add_space(10.0);
-        egui::Frame::new().fill(Color32::from_rgb(24, 28, 36)).corner_radius(CornerRadius::same(12)).stroke(Stroke::new(1.0, Color32::from_white_alpha(18))).inner_margin(Margin::same(12)).show(ui, |ui| {
+        crate::ui::glass_shell::show_glass_frame(ui, 12, crate::ui::glass_renderer::GlassTier::Card, Margin::same(12), None, |ui| {
             ui.label(egui::RichText::new("Add-on Downloads Location").strong().color(Color32::WHITE));
             ui.add_space(4.0);
             ui.horizontal_wrapped(|ui| {
@@ -109,9 +109,8 @@ pub fn show_addons_view(ui: &mut Ui, registry: &mut AddonRegistry, vault: &mut S
     egui::ScrollArea::vertical().show(ui, |ui| {
         for (idx, addon) in registry.addons.iter_mut().enumerate() {
             let is_on = addon.enabled;
-            let card_fill = if is_on { Color32::from_rgb(22, 26, 33) } else { Color32::from_rgb(17, 19, 24) };
-            let card_stroke = if is_on { Stroke::new(1.0, palette.accent.gamma_multiply(0.35)) } else { Stroke::new(1.0, Color32::from_white_alpha(12)) };
-            egui::Frame::new().fill(card_fill).corner_radius(CornerRadius::same(12)).stroke(card_stroke).inner_margin(Margin::same(12)).show(ui, |ui| {
+            let card_stroke = if is_on { Some(Stroke::new(1.0, palette.accent.gamma_multiply(0.35))) } else { None };
+            crate::ui::glass_shell::show_glass_frame(ui, 12, crate::ui::glass_renderer::GlassTier::Card, Margin::same(12), card_stroke, |ui| {
                 ui.horizontal(|ui| {
                     egui::Frame::new().fill(if is_on { palette.accent.gamma_multiply(0.22) } else { Color32::from_white_alpha(10) }).corner_radius(CornerRadius::same(8)).inner_margin(Margin::symmetric(8, 4)).show(ui, |ui| {
                         ui.label(egui::RichText::new(format!("#{}", idx + 1)).size(12.0).strong().monospace().color(if is_on { palette.accent } else { Color32::from_gray(135) }));

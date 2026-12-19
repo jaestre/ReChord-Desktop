@@ -89,12 +89,13 @@ pub fn show_ytm_view(
     ui.add_space(8.0);
 
     // Spotify Playlist Transfer Card
-    egui::Frame::new()
-        .fill(Color32::from_rgb(24, 28, 34))
-        .corner_radius(CornerRadius::same(12))
-        .stroke(Stroke::new(1.0, Color32::from_white_alpha(18)))
-        .inner_margin(Margin::same(12))
-        .show(ui, |ui| {
+    crate::ui::glass_shell::show_glass_frame(
+        ui,
+        12,
+        crate::ui::glass_renderer::GlassTier::Card,
+        Margin::same(12),
+        None,
+        |ui| {
             ui.horizontal_wrapped(|ui| {
                 ui.label(
                     egui::RichText::new("Spotify Playlist Import:")
@@ -130,12 +131,13 @@ pub fn show_ytm_view(
         .show(ui, |ui| {
             for item in &state.results {
                 let is_loading_this = state.caching_video_id.as_deref() == Some(item.video_id.as_str());
-                egui::Frame::new()
-                    .fill(Color32::from_rgb(22, 25, 31))
-                    .corner_radius(CornerRadius::same(10))
-                    .stroke(Stroke::new(1.0, Color32::from_white_alpha(14)))
-                    .inner_margin(Margin::symmetric(12, 8))
-                    .show(ui, |ui| {
+                crate::ui::glass_shell::show_glass_frame(
+                    ui,
+                    10,
+                    crate::ui::glass_renderer::GlassTier::Card,
+                    Margin::symmetric(12, 8),
+                    None,
+                    |ui| {
                         ui.horizontal(|ui| {
                             ui.vertical(|ui| {
                                 ui.label(

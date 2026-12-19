@@ -1,5 +1,5 @@
 pub mod addons_view; pub mod audio_output_sheet; pub mod audio_pipeline_modal; pub mod badges;
-pub mod bottom_bar; pub mod explore_view; pub mod glass_shell; pub mod icons; pub mod library_view;
+pub mod bottom_bar; pub mod explore_view; pub mod glass_renderer; pub mod glass_shell; pub mod icons; pub mod library_view;
 pub mod listen_together_modal; pub mod overflow_menu; pub mod peq_panel; pub mod poster_layout;
 pub mod right_drawer; pub mod search_view; pub mod settings_view; pub mod setup_view; pub mod theme;
 pub mod video_player_view; pub mod vinyl_appearance_view; pub mod vinyl_now_playing;
@@ -39,12 +39,7 @@ pub fn layout_menu(
         button_resp,
         egui::popup::PopupCloseBehavior::CloseOnClickOutside,
         |ui| {
-            egui::Frame::new()
-                .fill(fill)
-                .stroke(egui::Stroke::new(1.0, egui::Color32::from_white_alpha(30)))
-                .corner_radius(egui::CornerRadius::same(10))
-                .inner_margin(egui::Margin::same(6))
-                .show(ui, |ui| {
+            crate::ui::glass_shell::show_modal_glass_body(ui, 12, egui::Margin::same(6), |ui| {
                     ui.set_min_width(150.0);
                     for (label, lay) in [
                         ("Vinyl", PlayerLayout::Vinyl),
@@ -97,8 +92,7 @@ pub fn round_glass_button(ui: &mut egui::Ui, id: &str, enabled: bool, glyph: &st
     let center = rect.center();
     let resp = ui.interact(rect, ui.id().with(id), egui::Sense::click()).on_hover_text(tip);
     let p = ui.painter();
-    p.circle_filled(center, 15.0, egui::Color32::from_rgba_unmultiplied(20, 32, 50, 45));
-    p.circle_stroke(center, 15.0, egui::Stroke::new(1.0, egui::Color32::from_white_alpha(10)));
+    crate::ui::glass_shell::paint_glass_circle(p, center, 15.0, false, enabled && resp.hovered(), egui::Color32::WHITE);
     p.text(
         center,
         egui::Align2::CENTER_CENTER,

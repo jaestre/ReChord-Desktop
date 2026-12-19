@@ -192,6 +192,7 @@ pub fn show_vinyl_now_playing(
         (IconKind::SlidersEq, "Parametric EQ (Peace GUI)"),
     ];
 
+    crate::ui::glass_shell::capture_live_glass_tier(ui.painter());
     for (idx, (icon, tooltip)) in rail_buttons.iter().enumerate() {
         let cy = rail_top + idx as f32 * (btn_diam + btn_gap) + btn_diam * 0.5;
         let btn_rect = Rect::from_center_size(Pos2::new(rail_x, cy), Vec2::splat(btn_diam));
@@ -200,26 +201,13 @@ pub fn show_vinyl_now_playing(
             .on_hover_text(*tooltip);
 
         let is_active_btn = (idx == 2 && meta.is_liked) || (idx == 6 && snap.peq_active);
-        let fill = if is_active_btn {
-            palette.accent.gamma_multiply(0.28)
-        } else if resp.hovered() {
-            palette.button_fill.gamma_multiply(1.32)
-        } else {
-            palette.button_fill
-        };
-        ui.painter()
-            .circle_filled(btn_rect.center(), btn_diam * 0.5, fill);
-        ui.painter().circle_stroke(
+        crate::ui::glass_shell::paint_glass_circle(
+            ui.painter(),
             btn_rect.center(),
             btn_diam * 0.5,
-            Stroke::new(
-                1.0,
-                if is_active_btn {
-                    palette.accent
-                } else {
-                    Color32::from_white_alpha(20)
-                },
-            ),
+            is_active_btn,
+            resp.hovered(),
+            palette.accent,
         );
         draw_icon(ui.painter(), *icon, btn_rect.center(), 13.0, palette.accent);
 

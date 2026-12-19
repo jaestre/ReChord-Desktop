@@ -103,8 +103,7 @@ pub fn show_queue_panel(ui: &mut Ui, queue: &[TrackEntry], current_index: Option
                 let track = &queue[idx];
                 let is_cur = current_index == Some(idx);
                 let already_in_library = library.contains_track(track);
-                let fill = if is_cur { palette.accent.gamma_multiply(0.20) } else { Color32::from_rgb(24, 27, 33) };
-                egui::Frame::new().fill(fill).corner_radius(CornerRadius::same(10)).stroke(Stroke::new(1.0, if is_cur { palette.accent } else { Color32::from_white_alpha(12) })).inner_margin(Margin::symmetric(10, 6)).show(ui, |ui| {
+                crate::ui::glass_shell::show_glass_frame(ui, 10, if is_cur { crate::ui::glass_renderer::GlassTier::AccentPill } else { crate::ui::glass_renderer::GlassTier::Card }, Margin::symmetric(10, 6), if is_cur { Some(Stroke::new(1.0, palette.accent)) } else { None }, |ui| {
                     ui.set_height(row_h - 16.0);
                     ui.horizontal(|ui| {
                         let label_resp = ui.vertical(|ui| {
@@ -145,7 +144,7 @@ pub fn show_queue_panel(ui: &mut Ui, queue: &[TrackEntry], current_index: Option
         egui::ScrollArea::vertical().id_salt("video_radio_scroll_pane").auto_shrink([false, false]).show_rows(ui, row_h, video_queue.len(), |ui, row_range| {
             for idx in row_range {
                 let item = &video_queue[idx];
-                egui::Frame::new().fill(Color32::from_rgb(22, 25, 31)).corner_radius(CornerRadius::same(8)).stroke(Stroke::new(1.0_f32, Color32::from_white_alpha(10))).inner_margin(Margin::symmetric(8, 4)).show(ui, |ui| {
+                crate::ui::glass_shell::show_glass_frame(ui, 8, crate::ui::glass_renderer::GlassTier::Card, Margin::symmetric(8, 4), None, |ui| {
                     ui.set_height(row_h - 12.0);
                     ui.horizontal(|ui| {
                         let label_resp = ui.vertical(|ui| {
