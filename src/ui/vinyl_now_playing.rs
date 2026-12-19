@@ -552,9 +552,12 @@ fn paint_cassette(
     let tex = crate::ui::glass_shell::embedded_texture(ui.ctx(), "flanges_mechanism", FLANGES_PNG)?;
     let p = ui.painter().clone();
 
-    // 20% smaller than the hero fit, proportional, then fitted into the clear
-    // stage region left of the vertical media rail so it never overlaps it.
-    let mut scale = (hero.width() / IMG_W).min(hero.height() / IMG_H) * 0.96 * 0.8;
+    // Sized from the stage WIDTH only (the stage width is identical in
+    // Classic and Mobile) so both shells render the cassette at exactly the
+    // same size, 10% larger than before. The clear-right cap below keeps it
+    // off the media rail, and the height clamp only guards tiny windows.
+    let mut scale = (hero.width() / IMG_W) * 0.96 * 0.8 * 1.10;
+    scale = scale.min(hero.height() / IMG_H);
     let avail_w = (clear_right - hero.left()).max(64.0);
     let vis_w = (VIS_X1 - VIS_X0) / IMG_W * IMG_W * scale;
     if vis_w > avail_w {

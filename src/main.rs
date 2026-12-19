@@ -1917,6 +1917,12 @@ impl ReChordApp {
  }
 
  fn maybe_start_recommendations(&mut self, start_immediately_if_stopped: bool) {
+ self.maybe_start_recommendations_ex(start_immediately_if_stopped, false);
+ }
+
+ /// `force` lets a search-started song chain even when its seed is a local
+ /// file: the recommendation fetch resolves it by artist + title.
+ fn maybe_start_recommendations_ex(&mut self, start_immediately_if_stopped: bool, force: bool) {
  if self.video_engine.is_active() {
  return;
  }
@@ -1926,7 +1932,7 @@ impl ReChordApp {
  let Some(seed) = self.player.queue.first().cloned() else {
  return;
  };
- if !Self::is_stream_seed_eligible(&seed) {
+ if !force && !Self::is_stream_seed_eligible(&seed) {
  return;
  }
  if self.rec_chain_seed_id != seed.id {
@@ -3061,6 +3067,9 @@ impl ReChordApp {
  self.search_ui.status_text = format!("Playing audio of \"{}\" (video disabled in Settings).", item.title);
  self.player.play_queue(vec![audio], 0);
  self.navigate_to(AppTab::NowPlaying);
+ // The queue starts from this searched song: fill it with its
+ // recommendations exactly like a normal song play.
+ self.maybe_start_recommendations(false);
  }
  Err(e) => self.search_ui.status_text = format!("Could not play video audio: {e}"),
  }
@@ -3121,6 +3130,8 @@ impl ReChordApp {
  at.source_label =
  format!("Video audio \u{00b7} {}", track.source_label);
  self.player.play_queue(vec![at], 0);
+ // Keep the recommendation chain going for video-sourced audio too.
+ self.maybe_start_recommendations(false);
  }
  Err(e) => {
  if self.config.video_playback_enabled {
@@ -4315,7 +4326,13 @@ impl eframe::App for ReChordApp {
  });
  }
  if let Some(track) = s_act.play_local_track {
+ let is_video_file = track.is_video();
  self.play_track_or_video(track);
+ // A song picked from the search results always starts its
+ // recommendation chain, even when it is a local file.
+ if !is_video_file {
+ self.maybe_start_recommendations_ex(false, true);
+ }
  }
  if let Some(item) = s_act.play_remote_item {
  if item.is_video {

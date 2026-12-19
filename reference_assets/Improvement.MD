@@ -395,3 +395,8 @@ This section records the complete process that took the UI from the old 1.08b gl
 ### 5.30 Media rail: 3/4 cm clearance from the tonearm (2026-12-20, no cold reset)
 
 - The rail offset is now derived from the desired gap: `rail_x = disc + 1.18R + (28 + btn_diam/2 - 0.024R)`, i.e. ≈28 px (3/4 cm at 96 dpi) between the button circles and the gimbal's outer edge, holding at any window size. The cassette's clear-right region follows the rail.
+
+### 5.31 Cassette size parity and search recommendation chain (2026-12-20, no cold reset)
+
+- **Cassette size:** the hero scale now uses the stage WIDTH only (identical in Classic and Mobile) at `* 0.96 * 0.8 * 1.10` - 10% larger than before and exactly the same in both shells. The clear-right cap still keeps the cassette off the media rail; the height clamp only guards very short windows.
+- **Search auto-play:** a song started from the Search results always fills the queue with its recommendations. Local seeds now force the chain (`maybe_start_recommendations_ex` with `force`; the fetch resolves a local seed by artist + title), and the video-disabled audio path (`YtmAudioOnlyReady`) and video-audio extraction call `maybe_start_recommendations` like a normal song play.
