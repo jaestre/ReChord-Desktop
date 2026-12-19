@@ -268,6 +268,10 @@ pub fn show_settings_view(
             ui.horizontal(|ui| {
                 ui.checkbox(&mut config.video_quality_cap_720p, "Cap video downloads at 720p (faster loading)");
             });
+            ui.horizontal(|ui| {
+                if ui.checkbox(&mut config.video_playback_enabled, "Enable music video playback").changed() { actions.config_changed = true; }
+                ui.label(egui::RichText::new("Off = video results play their audio track only").size(11.0).color(egui::Color32::from_gray(150)));
+            });
             if config.downloads_folder.trim().is_empty() {
                 ui.label(egui::RichText::new(r"No folder nominated: downloads go to your first Media Library folder, or C:\Users\<user>\Downloads\Music\ReChord.").size(11.0).color(egui::Color32::from_gray(150)));
             }

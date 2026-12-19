@@ -246,6 +246,11 @@ enum BgTaskResult {
  video_path: PathBuf,
  result: Result<PathBuf, String>,
  },
+ /// Video playback is disabled: a video item's audio track finished caching.
+ YtmAudioOnlyReady {
+ item: YtmSearchItem,
+ result: Result<PathBuf, String>,
+ },
 }
 
 struct ReChordApp {
@@ -1103,21 +1108,36 @@ impl ReChordApp {
  ui.label(egui::RichText::new("RECOMMENDED FOR YOU · BASED ON ANALYTICS").size(11.5).strong().color(egui::Color32::from_gray(150)));
  ui.add_space(6.0);
  if let Some(g) = albums.first() {
- let (hero, _) = ui.allocate_exact_size(egui::Vec2::new(ui.available_width(), 140.0), egui::Sense::hover());
- let p = ui.painter();
+ let (row, _) = ui.allocate_exact_size(egui::Vec2::new(ui.available_width(), 140.0), egui::Sense::hover());
+ let p = ui.painter().clone();
+ // Snug hero: exactly as wide as its longest line of content (+2px), so
+ // further recommendations can fill the rest of the row.
+ let tx_off = 186.0_f32;
+ let title_galley = p.layout_no_wrap(g.name.clone(), egui::FontId::proportional(22.0), egui::Color32::WHITE);
+ let title_w = title_galley.size().x;
+ let album_plays = plays_by_album.get(&g.name).copied().unwrap_or(0);
+ let chip_w = if total_plays > 0 { title_w + 12.0 + 160.0 } else { 0.0 };
+ let sub_line = truncate_dock(&format!("{} · {}", g.artist, g.name), 70);
+ let sub_w = p.layout_no_wrap(sub_line.clone(), egui::FontId::proportional(12.5), egui::Color32::from_gray(185)).size().x;
+ let desc = if total_plays > 0 { format!("Recommended based on your {} plays across your library.", total_plays) } else { "Start listening and recommendations will tune to your taste.".to_string() };
+ let desc_line = truncate_dock(&desc, 90);
+ let desc_w = p.layout_no_wrap(desc_line.clone(), egui::FontId::proportional(11.5), egui::Color32::from_gray(150)).size().x;
+ let buttons_w = 104.0 + 10.0 + 122.0;
+ let has_badge = g.tracks.iter().any(|tr| tr.is_hi_res_audio());
+ let badge_extra = if has_badge { 48.0 } else { 0.0 };
+ let content_w = title_w.max(chip_w).max(sub_w).max(desc_w).max(buttons_w) + badge_extra;
+ let hero_w = (tx_off + content_w + 2.0).min(row.width());
+ let hero = egui::Rect::from_min_size(row.min, egui::Vec2::new(hero_w, row.height()));
  p.rect_filled(hero, egui::CornerRadius::same(10), OBSIDIAN_CARD);
  p.rect_stroke(hero, egui::CornerRadius::same(10), egui::Stroke::new(1.0, OBSIDIAN_BORDER), egui::StrokeKind::Inside);
  let sleeve = egui::Rect::from_center_size(egui::Pos2::new(hero.left() + 70.0, hero.center().y), egui::Vec2::splat(100.0));
  let sleeve_cover = covers.get(&g.cover_key()).map(|t| t.id());
- paint_sleeve(p, sleeve, sleeve_cover, &g.name.chars().next().unwrap_or('R').to_string(), RECHORD_ORANGE, egui::Color32::from_rgb(90, 40, 120), &self.palette);
+ paint_sleeve(&p, sleeve, sleeve_cover, &g.name.chars().next().unwrap_or('R').to_string(), RECHORD_ORANGE, egui::Color32::from_rgb(90, 40, 120), &self.palette);
  if sleeve_cover.is_none() {
  if let Some(tr) = g.cover_track() { if cover_req.len() < 12 && !cover_req.iter().any(|(k, _)| k == &g.cover_key()) { cover_req.push((g.cover_key(), tr.clone())); } }
  }
- let tx = hero.left() + 186.0;
- let title_galley = p.layout_no_wrap(g.name.clone(), egui::FontId::proportional(22.0), egui::Color32::WHITE);
- let title_w = title_galley.size().x;
+ let tx = hero.left() + tx_off;
  p.galley(egui::Pos2::new(tx, hero.top() + 14.0), title_galley, egui::Color32::WHITE);
- let album_plays = plays_by_album.get(&g.name).copied().unwrap_or(0);
  if total_plays > 0 {
  let match_pct = (55.0 + 44.0 * album_plays as f32 / total_plays as f32).round() as u32;
  let chip = egui::Rect::from_min_size(egui::Pos2::new(tx + title_w + 12.0, hero.top() + 16.0), egui::Vec2::new(160.0, 22.0));
@@ -1125,9 +1145,8 @@ impl ReChordApp {
  p.rect_stroke(chip, egui::CornerRadius::same(11), egui::Stroke::new(1.0, egui::Color32::from_rgb(60, 130, 92)), egui::StrokeKind::Inside);
  p.text(chip.center(), egui::Align2::CENTER_CENTER, format!("{match_pct}% ANALYTICS VIBE MATCH"), egui::FontId::proportional(9.5), egui::Color32::from_rgb(140, 230, 170));
  }
- p.text(egui::Pos2::new(tx, hero.top() + 52.0), egui::Align2::LEFT_CENTER, truncate_dock(&format!("{} · {}", g.artist, g.name), 70), egui::FontId::proportional(12.5), egui::Color32::from_gray(185));
- let desc = if total_plays > 0 { format!("Recommended based on your {} plays across your library.", total_plays) } else { "Start listening and recommendations will tune to your taste.".to_string() };
- p.text(egui::Pos2::new(tx, hero.top() + 72.0), egui::Align2::LEFT_CENTER, truncate_dock(&desc, 90), egui::FontId::proportional(11.5), egui::Color32::from_gray(150));
+ p.text(egui::Pos2::new(tx, hero.top() + 52.0), egui::Align2::LEFT_CENTER, sub_line, egui::FontId::proportional(12.5), egui::Color32::from_gray(185));
+ p.text(egui::Pos2::new(tx, hero.top() + 72.0), egui::Align2::LEFT_CENTER, desc_line, egui::FontId::proportional(11.5), egui::Color32::from_gray(150));
  let play_r = egui::Rect::from_min_size(egui::Pos2::new(tx, hero.top() + 94.0), egui::Vec2::new(104.0, 30.0));
  let play_resp = ui.interact(play_r, ui.id().with("home_play_now"), egui::Sense::click());
  p.rect_filled(play_r, egui::CornerRadius::same(6), if play_resp.hovered() { egui::Color32::from_rgb(245, 108, 54) } else { RECHORD_ORANGE });
@@ -1139,8 +1158,35 @@ impl ReChordApp {
  p.text(q_r.center(), egui::Align2::CENTER_CENTER, "+  Add to Queue", egui::FontId::proportional(11.5), egui::Color32::from_gray(210));
  if play_resp.clicked() { play_list = Some((g.tracks.clone(), false)); }
  if q_resp.clicked() { queue_tracks = Some(g.tracks.clone()); }
- if g.tracks.iter().any(|tr| tr.is_hi_res_audio()) {
+ if has_badge {
  self.badges.put_audio_at(ui, egui::Rect::from_center_size(egui::Pos2::new(hero.right() - 36.0, hero.center().y), egui::Vec2::splat(38.0)));
+ }
+ // Further recommendations fill the remaining width; with none, the row
+ // simply stays blank after the hero.
+ let extras_left = hero.right() + 12.0;
+ let extras_w = row.right() - extras_left;
+ let more: Vec<&rechord_pc::library::AlbumGroup> = albums.iter().skip(1).collect();
+ if !more.is_empty() && extras_w > 150.0 {
+ let n = (((extras_w + 12.0) / (150.0 + 12.0)).floor() as usize).max(1).min(more.len());
+ let ew = (extras_w - 12.0 * (n as f32 - 1.0)) / n as f32;
+ for (i, eg) in more.iter().take(n).enumerate() {
+ let r = egui::Rect::from_min_size(egui::Pos2::new(extras_left + i as f32 * (ew + 12.0), row.top()), egui::Vec2::new(ew, row.height()));
+ let resp = ui.interact(r, ui.id().with(("home_rec_extra", i)), egui::Sense::click());
+ p.rect_filled(r, egui::CornerRadius::same(10), if resp.hovered() { OBSIDIAN_CARD_ALT } else { OBSIDIAN_CARD });
+ p.rect_stroke(r, egui::CornerRadius::same(10), egui::Stroke::new(1.0, OBSIDIAN_BORDER), egui::StrokeKind::Inside);
+ let side = ((r.height() - 24.0) * 0.5).min(ew * 0.42).clamp(48.0, 96.0);
+ let sleeve = egui::Rect::from_min_size(egui::Pos2::new(r.left() + 12.0, r.center().y - side * 0.5), egui::Vec2::splat(side));
+ let cov = covers.get(&eg.cover_key()).map(|t| t.id());
+ if cov.is_none() {
+ if let Some(tr) = eg.cover_track() { if cover_req.len() < 12 && !cover_req.iter().any(|(k, _)| k == &eg.cover_key()) { cover_req.push((eg.cover_key(), tr.clone())); } }
+ }
+ paint_sleeve(&p, sleeve, cov, &eg.name.chars().next().unwrap_or('R').to_string(), RECHORD_ORANGE.gamma_multiply(0.8), egui::Color32::from_rgb(70, 40, 130), &self.palette);
+ let ex = sleeve.right() + 10.0;
+ let max_c = (((r.right() - 12.0) - ex) / 7.5).max(4.0) as usize;
+ p.text(egui::Pos2::new(ex, r.center().y - 12.0), egui::Align2::LEFT_CENTER, truncate_dock(&eg.name, max_c), egui::FontId::proportional(13.0), egui::Color32::WHITE);
+ p.text(egui::Pos2::new(ex, r.center().y + 8.0), egui::Align2::LEFT_CENTER, truncate_dock(&eg.artist, max_c), egui::FontId::proportional(10.5), egui::Color32::from_gray(150));
+ if resp.clicked() { play_list = Some((eg.tracks.clone(), false)); }
+ }
  }
  }
  ui.add_space(16.0);
@@ -1150,15 +1196,14 @@ impl ReChordApp {
  if recent.is_empty() {
  ui.label(egui::RichText::new("Nothing played yet - songs you play will appear here.").size(12.5).color(egui::Color32::from_gray(140)));
  } else {
- let gap = 12.0;
- let card_w = ((ui.available_width() - gap * 3.0) / 4.0).max(180.0);
+ // Exactly the Albums-view tile: 168px card, 108px sleeve, title + artist.
+ let (card_w, gap) = (168.0_f32, 12.0_f32);
+ let cols = (((ui.available_width() + gap) / (card_w + gap)).floor() as usize).max(1);
  let mut shelf_clicked: Option<TrackEntry> = None;
- for chunk in recent.chunks(4) {
+ for chunk in recent.chunks(cols) {
  ui.horizontal(|ui| {
  ui.spacing_mut().item_spacing.x = gap;
  for tr in chunk {
- // Same anatomy as the Albums grid: the square is the cover with the
- // vinyl record sticking out on the right, then song info + artist.
  let sleeve_side = ((card_w - 24.0) * 3.0 / 4.0).max(60.0);
  let (card, resp) = ui.allocate_exact_size(egui::Vec2::new(card_w, sleeve_side + 60.0), egui::Sense::click());
  let p = ui.painter();
@@ -2147,6 +2192,18 @@ impl ReChordApp {
  });
  }
 
+ /// Video playback disabled: cache the item's audio and play it like a song.
+ fn spawn_ytm_audio_only(&mut self, item: YtmSearchItem) {
+ self.search_ui.caching_video_id = Some(item.video_id.clone());
+ self.search_ui.status_text = format!("Buffering \"{}\" (audio only)\u{2026}", item.title);
+ let tx = self.bg_tx.clone();
+ thread::spawn(move || {
+ let audio = cache_track_audio_locally(&item.video_id, None)
+ .or_else(|_| { std::thread::sleep(std::time::Duration::from_millis(500)); cache_track_audio_locally(&item.video_id, None) });
+ let _ = tx.send(BgTaskResult::YtmAudioOnlyReady { item, result: audio });
+ });
+ }
+
  fn precache_next_video(&mut self, current_video_id: &str) {
  // Warm the cache for the next video result so its Play starts instantly
  // (download_video_mp4 returns the cached MP4 when it already exists).
@@ -2178,9 +2235,13 @@ impl ReChordApp {
  self.sync_discord_presence();
 
  if track.is_video() {
+ if self.config.video_playback_enabled {
  self.video_title = track.title.clone();
  if let Some(ref p) = track.file_path {
  self.video_engine.play_video(&PathBuf::from(p), 0.0);
+ }
+ } else if !self.video_audio_active {
+ self.video_engine.stop();
  }
  } else if !self.video_audio_active {
  // Stop the video stage for normal audio tracks — but NOT when this
@@ -2388,6 +2449,12 @@ impl ReChordApp {
  }
 
  fn spawn_play_ytm_video(&mut self, item: YtmSearchItem) {
+ // Music videos are off by default: video results play their audio only
+ // until video playback is enabled in Settings.
+ if !self.config.video_playback_enabled {
+ self.spawn_ytm_audio_only(item);
+ return;
+ }
  self.search_ui.caching_video_id = Some(item.video_id.clone());
  self.search_ui.status_text = format!("Buffering video \"{}\" from YouTube\u{2026}", item.title);
  let tx = self.bg_tx.clone();
@@ -2924,10 +2991,7 @@ impl ReChordApp {
  }
  BgTaskResult::YtmVideoStreamReady { item, video_url, audio_path } => {
  self.search_ui.caching_video_id = None;
- self.search_ui.status_text = format!("Playing video \"{}\".", item.title);
  self.video_title = item.title.clone();
- self.video_engine.stop();
- self.video_engine.play_video(std::path::Path::new(&video_url), 0.0);
  let mut audio = rechord_pc::library::probe_audio_file(&audio_path, &format!("video-audio::{}", item.video_id));
  audio.title = item.title.clone();
  audio.artist = item.artist.clone();
@@ -2935,12 +2999,42 @@ impl ReChordApp {
  audio.cover_url = item.thumbnail_url.clone();
  audio.youtube_video_id = Some(item.video_id.clone());
  audio.source_label = "YouTube Video".into();
+ if self.config.video_playback_enabled {
+ self.search_ui.status_text = format!("Playing video \"{}\".", item.title);
+ self.video_engine.stop();
+ self.video_engine.play_video(std::path::Path::new(&video_url), 0.0);
  self.video_audio_active = true;
+ } else {
+ // Video is disabled: the video stage never opens, the audio plays alone.
+ self.search_ui.status_text = format!("Playing audio of \"{}\" (video disabled in Settings).", item.title);
+ self.video_audio_active = false;
+ }
  self.player.play_queue(vec![audio], 0);
  self.navigate_to(AppTab::NowPlaying);
+ if self.config.video_playback_enabled {
  self.precache_next_video(&item.video_id);
+ }
  self.video_queue_seed = Some(item.clone());
  self.refill_video_queue();
+ }
+ BgTaskResult::YtmAudioOnlyReady { item, result } => {
+ self.search_ui.caching_video_id = None;
+ match result {
+ Ok(audio_path) => {
+ let mut audio = rechord_pc::library::probe_audio_file(&audio_path, &format!("video-audio::{}", item.video_id));
+ audio.title = item.title.clone();
+ audio.artist = item.artist.clone();
+ audio.album = item.album.clone();
+ audio.cover_url = item.thumbnail_url.clone();
+ audio.youtube_video_id = Some(item.video_id.clone());
+ audio.source_label = "YouTube Video \u{00b7} Audio".into();
+ self.video_audio_active = false;
+ self.search_ui.status_text = format!("Playing audio of \"{}\" (video disabled in Settings).", item.title);
+ self.player.play_queue(vec![audio], 0);
+ self.navigate_to(AppTab::NowPlaying);
+ }
+ Err(e) => self.search_ui.status_text = format!("Could not play video audio: {e}"),
+ }
  }
  BgTaskResult::QueuedTrackResolved { queue_index, requested_id, result } => {
  self.search_ui.caching_video_id = None;
@@ -2978,6 +3072,7 @@ impl ReChordApp {
  BgTaskResult::VideoAudioReady { track, video_path, result } => {
  match result {
  Ok(audio_path) => {
+ if self.config.video_playback_enabled {
  // Delay frames by the DAC lead-in so lip-sync starts
  // aligned with the first audible sample.
  let delay_ms = if self.player.prefer_exclusive {
@@ -2987,19 +3082,27 @@ impl ReChordApp {
  };
  self.video_engine
  .play_video_delayed(&video_path, 0.0, delay_ms);
+ self.video_audio_active = true;
+ } else {
+ self.video_audio_active = false;
+ }
  let mut at = track.clone();
  at.file_path = Some(audio_path.to_string_lossy().to_string());
  at.media_kind = rechord_pc::library::MediaKind::Audio;
  at.source_label =
  format!("Video audio \u{00b7} {}", track.source_label);
- self.video_audio_active = true;
  self.player.play_queue(vec![at], 0);
  }
  Err(e) => {
+ if self.config.video_playback_enabled {
  self.video_engine.play_video(&video_path, 0.0);
  self.video_audio_active = false;
  self.video_engine.status_message =
  format!("Video playing without audio: {e}");
+ } else {
+ self.video_audio_active = false;
+ self.search_ui.status_text = format!("Could not extract the video's audio: {e}");
+ }
  }
  }
  }
@@ -3300,9 +3403,16 @@ impl ReChordApp {
  )
  .pick_file()
  {
+ if self.config.video_playback_enabled {
  self.player.stop_playback();
  self.video_engine.play_video(&path, 0.0);
  self.navigate_to(AppTab::NowPlaying);
+ } else {
+ // Video is disabled: play the file's audio track only.
+ let id = format!("drop::{}", path.display());
+ let entry = rechord_pc::library::probe_local_video_entry(&path, &id);
+ self.play_track_or_video(entry);
+ }
  }
  }
 }
@@ -5334,13 +5444,14 @@ fn listening_stat_card(ui: &mut egui::Ui, width: f32, wash: egui::Color32, brand
  if let Some(tex) = brand_tex {
  p.image(tex, brand, egui::Rect::from_min_max(egui::Pos2::ZERO, egui::Pos2::new(1.0, 1.0)), egui::Color32::from_white_alpha(220));
  }
- p.text(rect.left_top() + egui::vec2(12.0, 10.0), egui::Align2::LEFT_TOP, title, egui::FontId::proportional(9.5), egui::Color32::from_gray(160));
- p.text(rect.left_top() + egui::vec2(12.0, 30.0), egui::Align2::LEFT_TOP, truncate_dock(value, 16), egui::FontId::proportional(21.0), egui::Color32::WHITE);
- p.text(rect.left_top() + egui::vec2(12.0, 58.0), egui::Align2::LEFT_TOP, label, egui::FontId::proportional(9.0), egui::Color32::from_gray(150));
- p.text(rect.left_top() + egui::vec2(12.0, 72.0), egui::Align2::LEFT_TOP, truncate_dock(sub, 30), egui::FontId::proportional(9.5), egui::Color32::from_gray(150));
- p.text(rect.left_bottom() + egui::vec2(12.0, -10.0), egui::Align2::LEFT_BOTTOM, truncate_dock(name, 12), egui::FontId::proportional(10.0), egui::Color32::WHITE);
- p.text(rect.right_bottom() + egui::vec2(-12.0, -24.0), egui::Align2::RIGHT_BOTTOM, "MEMBER SINCE", egui::FontId::proportional(8.0), egui::Color32::from_gray(140));
- p.text(rect.right_bottom() + egui::vec2(-12.0, -9.0), egui::Align2::RIGHT_BOTTOM, since, egui::FontId::proportional(11.0), egui::Color32::WHITE);
+ // Fonts +2 over the v1.9 render so the wide card reads at a glance.
+ p.text(rect.left_top() + egui::vec2(12.0, 9.0), egui::Align2::LEFT_TOP, title, egui::FontId::proportional(11.5), egui::Color32::from_gray(160));
+ p.text(rect.left_top() + egui::vec2(12.0, 27.0), egui::Align2::LEFT_TOP, truncate_dock(value, 16), egui::FontId::proportional(23.0), egui::Color32::WHITE);
+ p.text(rect.left_top() + egui::vec2(12.0, 57.0), egui::Align2::LEFT_TOP, label, egui::FontId::proportional(11.0), egui::Color32::from_gray(160));
+ p.text(rect.left_top() + egui::vec2(12.0, 74.0), egui::Align2::LEFT_TOP, truncate_dock(sub, 30), egui::FontId::proportional(11.5), egui::Color32::from_gray(160));
+ p.text(rect.left_bottom() + egui::vec2(12.0, -10.0), egui::Align2::LEFT_BOTTOM, truncate_dock(name, 12), egui::FontId::proportional(12.0), egui::Color32::WHITE);
+ p.text(rect.right_bottom() + egui::vec2(-12.0, -26.0), egui::Align2::RIGHT_BOTTOM, "MEMBER SINCE", egui::FontId::proportional(10.0), egui::Color32::from_gray(140));
+ p.text(rect.right_bottom() + egui::vec2(-12.0, -9.0), egui::Align2::RIGHT_BOTTOM, since, egui::FontId::proportional(13.0), egui::Color32::WHITE);
 }
 
 fn home_stat_card(ui: &mut egui::Ui, palette: &AdaptivePalette, label: &str, value: &str, sub: &str) {

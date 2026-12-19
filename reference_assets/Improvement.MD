@@ -353,3 +353,11 @@ This section records the complete process that took the UI from the old 1.08b gl
 - **Sleeve covers:** `paint_sleeve` paints the cover 2 px larger on all sides; the record's rim exactly touches the sleeve edges so anti-aliasing could peek at the top and bottom.
 - **Headroom bar:** the PEQ read-only bar now matches the manual pre-amp slider footprint (180x24) so it aligns with the row's controls.
 - **Recently played:** Home's shelf cards use the Albums anatomy - square cover with the record out right (`paint_sleeve`), title, artist - with 12 px spacing between cards.
+
+### 5.24 Cassette flange width, Home shelves, video off by default (2026-12-20, no cold reset)
+
+- **Cassette flanges:** the art spokes widened from 36° to 60° (gaps 60°), so most of the spool face shows album art while the tape windows still read.
+- **Recently played:** the tiles are now the exact Albums tile (168 px card, 108 px sleeve, title + artist below) and the shelf packs as many columns as the width allows - the oversized quarter-width cards are gone.
+- **Recommended for you:** the hero card is only as wide as its longest content line + 2 px (title, vibe chip, subtitle, description, transport buttons and the hi-res badge all measured), and the rest of the row is filled with further album recommendations as compact sleeve cards. With no further recommendations the remainder stays blank.
+- **Listening experience:** every font in the stat cards is +2 (9.5→11.5, 21→23, 9→11, 9.5→11.5, 10→12, 8→10, 11→13) with rows re-spaced to fill the 122 px tile.
+- **Video off by default:** `AppConfig.video_playback_enabled` (serde default false, so existing configs get it without a cold reset) gates every video-stage start: a video search result now caches and plays its audio track only (`YtmAudioOnlyReady`), YtmVideoStreamReady / VideoAudioReady / on_track_started / the open-video-file dialog all respect the flag, and Settings › Downloads Location carries the "Enable music video playback" toggle that restores video.

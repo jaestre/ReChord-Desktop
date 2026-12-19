@@ -56,6 +56,10 @@ pub struct AppConfig {
     pub downloads_folder: String,
  /// Video downloads are capped at 720p by default (set false for best available).
  #[serde(default = "default_true")] pub video_quality_cap_720p: bool,
+ /// Music video playback is off by default: video results play their audio
+ /// track only. Turning this on in Settings restores the video stage.
+ #[serde(default)]
+ pub video_playback_enabled: bool,
     #[serde(default)]
     pub tidal_manifest_url: String,
     #[serde(default)]
@@ -100,6 +104,7 @@ impl Default for AppConfig {
             listen_together_nickname: "ReChord Listener".into(),
             listen_together_relay_url: crate::integrations::listen_together::DEFAULT_RELAY_URL.into(),
             listen_together_device_id: String::new(), discord_rpc_enabled: false, downloads_folder: String::new(), video_quality_cap_720p: true,
+            video_playback_enabled: false,
             tidal_manifest_url: crate::integrations::tidal::DEFAULT_TIDAL_MANIFEST_URL.into(),
             tidal_addon_json: crate::integrations::tidal::DEFAULT_TIDAL_MANIFEST_JSON.into(),
             active_peq: PeqConfig::peace_10_band_flat(), smart_shuffle_history: Vec::new(),
