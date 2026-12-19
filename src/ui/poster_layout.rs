@@ -254,12 +254,26 @@ pub fn show_poster_now_playing(
         }
         if resp.clicked() {
             match i {
-                0 => actions.toggle_layout = true,
+                0 => {}
                 1 => actions.prev_track = true,
                 2 => actions.toggle_play = true,
                 3 => actions.next_track = true,
                 4 => actions.toggle_like = true,
                 _ => {}
+            }
+        }
+        // Switch-layout button: dropdown with all three faces, active included.
+        if i == 0 {
+            let popup_id = ui.id().with("poster_layout_menu");
+            if let Some(lay) = crate::ui::layout_menu(
+                ui,
+                popup_id,
+                &resp,
+                crate::ui::PlayerLayout::Poster,
+                palette.button_fill,
+                palette.accent,
+            ) {
+                actions.set_layout = Some(lay);
             }
         }
     }

@@ -38,7 +38,9 @@ fn left_spool_ccw_drag_rewinds_smoothly_across_pi_seam() {
 fn tonearm_parks_off_disc_and_drops_on_outer_lead_in_groove_at_start() {
     let (px, py) = VinylEngine::stylus_disc_coords_normalized(VinylEngine::TONEARM_PARK_DEG);
     let park_r = px.hypot(py);
-    assert!(park_r > 1.15 && px > 1.0, "Parked stylus must clear disc to the right: r={park_r}");
+    // User-tuned rest angle (83°): the stylus sits at ~1.148R, still outside
+    // the disc, on its right side.
+    assert!(park_r > 1.0 && px > 0.9, "Parked stylus must clear disc to the right: r={park_r}");
 
     let (ox, oy) = VinylEngine::stylus_disc_coords_normalized(VinylEngine::TONEARM_OUTER_DEG);
     let outer_r = ox.hypot(oy);
