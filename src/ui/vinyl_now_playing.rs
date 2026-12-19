@@ -118,8 +118,10 @@ pub fn show_vinyl_now_playing(
         paint_cassette(
             &mut vinyl_child,
             vinyl,
-            disc_center,
-            disc_r,
+            Rect::from_min_max(
+                Pos2::new(stage_rect.left(), stage_rect.top()),
+                Pos2::new(stage_rect.right(), stage_rect.top() + hero_h),
+            ),
             meta.progress_01,
             album_cols,
             album_gl_tex,
@@ -477,69 +479,98 @@ pub fn show_vinyl_now_playing(
     actions
 }
 
-/// The cassette deck hero: two tape reels joined by a tape path. The reel
-/// film surfaces are painted by the vinyl GPU shader, so all 16 finishes,
-/// the album art and the platter spin are shared with the vinyl view; the
-/// wound tape, sector separators and hub screws are painted on top.
+/// The cassette deck hero, modelled on assets/quality/cassette.png: two
+/// oversized tape reels joined by a threaded tape path. The reel film
+/// surfaces are painted by the vinyl GPU shader, so all 16 finishes, the
+/// album art and the platter spin are shared with the vinyl view; wound tape,
+/// film-window gaps, metal rims and hub screws are painted on top.
 fn paint_cassette(
     ui: &mut Ui,
     vinyl: &VinylEngine,
-    center: Pos2,
-    r: f32,
+    hero: Rect,
     progress: f32,
     album_cols: [[f32; 3]; 3],
     album_gl_tex: Option<glow::Texture>,
 ) {
+    let r = (hero.height() * 0.40).clamp(85.0, 175.0);
+    let take_up = Pos2::new(hero.center().x + hero.width() * 0.10, hero.top() + r * 1.00);
+    let supply = Pos2::new(hero.left() + r * 0.95, hero.top() + r * 1.72);
+
+    // Threaded tape path along the left edge: supply -> roller -> head -> take-up.
     let painter = ui.painter().clone();
-    let reel_r = r * 0.60;
-    let take_up = Pos2::new(center.x + r * 0.38, center.y - r * 0.30);
-    let supply = Pos2::new(center.x - r * 0.42, center.y + r * 0.34);
-
-    // Tape path from the supply reel up the left edge, through the head, to
-    // the take-up reel (matches the reference simulation).
-    let path = [
-        Pos2::new(supply.x - reel_r * 0.92, supply.y - reel_r * 0.30),
-        Pos2::new(supply.x - reel_r * 1.12, supply.y - reel_r * 0.90),
-        Pos2::new(supply.x - reel_r * 1.02, take_up.y + reel_r * 0.55),
-        Pos2::new(take_up.x - reel_r * 0.78, take_up.y + reel_r * 0.38),
-    ];
-    painter.add(egui::Shape::line(path.to_vec(), Stroke::new(1.6, Color32::from_gray(150))));
-    for pt in [path[0], path[1], path[2]] {
-        painter.circle_filled(pt, reel_r * 0.075, Color32::from_rgb(24, 28, 36));
-        painter.circle_stroke(pt, reel_r * 0.075, Stroke::new(1.0, Color32::from_gray(170)));
+    let p0 = Pos2::new((supply.x - r * 0.88).max(hero.left() + 6.0), supply.y - r * 0.42);
+    let p1 = Pos2::new((supply.x - r * 1.02).max(hero.left() + 6.0), supply.y - r * 1.12);
+    let p2 = Pos2::new(take_up.x - r * 0.92, take_up.y + r * 0.60);
+    painter.add(egui::Shape::line(
+        vec![p0, p1, p2],
+        Stroke::new(2.0, Color32::from_gray(190)),
+    ));
+    for pt in [p0, p1] {
+        painter.circle_filled(pt, r * 0.075, Color32::from_rgb(26, 30, 38));
+        painter.circle_stroke(pt, r * 0.075, Stroke::new(1.0, Color32::from_gray(180)));
+        painter.circle_filled(pt, r * 0.02, Color32::from_gray(120));
     }
-    // Head block beside the tape.
-    let head = Rect::from_center_size(
-        path[2] + Vec2::new(reel_r * 0.15, 0.0),
-        Vec2::new(reel_r * 0.17, reel_r * 0.30),
-    );
-    painter.rect_filled(head, CornerRadius::same(2), Color32::from_rgb(120, 96, 60));
-    painter.rect_stroke(head, CornerRadius::same(2), Stroke::new(1.0, Color32::from_gray(180)), egui::StrokeKind::Inside);
-    // Record LED.
-    painter.circle_filled(path[1] + Vec2::new(reel_r * 0.20, -reel_r * 0.12), 2.5, Color32::from_rgb(60, 220, 90));
+    // Head assembly crossing the tape, with its record LED.
+    let head_c = Pos2::new(p1.x + (p2.x - p1.x) * 0.35, p1.y + (p2.y - p1.y) * 0.35);
+    let head = Rect::from_center_size(head_c, Vec2::new(r * 0.20, r * 0.30));
+    painter.rect_filled(head, CornerRadius::same(3), Color32::from_rgb(150, 145, 135));
+    painter.rect_stroke(head, CornerRadius::same(3), Stroke::new(1.0, Color32::from_gray(190)), egui::StrokeKind::Inside);
+    let slot = Rect::from_center_size(head_c, Vec2::new(r * 0.07, r * 0.22));
+    painter.rect_filled(slot, CornerRadius::same(1), Color32::from_rgb(60, 52, 40));
+    painter.circle_filled(head_c + Vec2::new(r * 0.22, -r * 0.16), 2.6, Color32::from_rgb(60, 220, 90));
 
-    for (c, phase, wound) in [(take_up, 0.4_f32, progress), (supply, 0.0, 1.0 - progress)] {
-        let rect = Rect::from_center_size(c, Vec2::splat(reel_r * 2.0));
-        vinyl.paint_disc_in_rect(ui, rect, None, Some(vinyl.angle_rad + phase), album_cols, album_gl_tex);
-        // Wound tape ring - thicker on the fuller reel.
-        let tape_w = reel_r * (0.14 + 0.22 * wound.clamp(0.0, 1.0));
-        painter.circle_stroke(c, reel_r - tape_w * 0.5, Stroke::new(tape_w, Color32::from_rgba_unmultiplied(10, 12, 16, 235)));
-        painter.circle_stroke(c, reel_r - tape_w, Stroke::new(1.0, Color32::from_white_alpha(18)));
-        // Film sector separators, spinning with the reel.
-        for k in 0..3 {
-            let a = vinyl.angle_rad + phase + k as f32 * std::f32::consts::TAU / 3.0;
-            let (s, co) = a.sin_cos();
-            painter.line_segment(
-                [
-                    c + Vec2::new(co, s) * reel_r * 0.18,
-                    c + Vec2::new(co, s) * (reel_r - tape_w),
-                ],
-                Stroke::new(reel_r * 0.05, Color32::from_rgba_unmultiplied(8, 10, 14, 200)),
-            );
+    paint_reel(ui, vinyl, take_up, r, 0.35, progress, album_cols, album_gl_tex);
+    paint_reel(ui, vinyl, supply, r, 0.0, 1.0 - progress, album_cols, album_gl_tex);
+}
+
+/// One tape reel: shader film, rotating window gaps, wound tape, rim and hub.
+fn paint_reel(
+    ui: &mut Ui,
+    vinyl: &VinylEngine,
+    c: Pos2,
+    r: f32,
+    phase: f32,
+    wound: f32,
+    album_cols: [[f32; 3]; 3],
+    album_gl_tex: Option<glow::Texture>,
+) {
+    let rect = Rect::from_center_size(c, Vec2::splat(r * 2.0));
+    vinyl.paint_disc_in_rect(ui, rect, None, Some(vinyl.angle_rad + phase), album_cols, album_gl_tex);
+    let p = ui.painter();
+    let rot = vinyl.angle_rad + phase;
+    let tau = std::f32::consts::TAU;
+    // Dark spokes between the film windows, rotating with the reel.
+    for k in 0..4 {
+        let a0 = rot + k as f32 * tau / 4.0 + 0.30;
+        let a1 = a0 + 0.50;
+        let mut pts = vec![c];
+        for i in 0..=8 {
+            let a = a0 + (a1 - a0) * i as f32 / 8.0;
+            pts.push(c + Vec2::new(a.cos(), a.sin()) * r);
         }
-        // Hub screw.
-        painter.circle_filled(c, reel_r * 0.14, Color32::from_gray(55));
-        painter.circle_filled(c, reel_r * 0.09, Color32::from_gray(140));
-        painter.circle_filled(c, reel_r * 0.03, Color32::from_gray(30));
+        p.add(egui::Shape::convex_polygon(
+            pts,
+            Color32::from_rgba_unmultiplied(8, 10, 14, 225),
+            Stroke::NONE,
+        ));
     }
+    // Wound tape: thicker on the fuller reel, with fine grooves.
+    let tape_w = r * (0.30 + 0.26 * wound.clamp(0.0, 1.0));
+    p.circle_stroke(c, r - tape_w * 0.5, Stroke::new(tape_w, Color32::from_rgb(17, 19, 24)));
+    for i in 0..16 {
+        let rr = r - tape_w + tape_w * (i as f32 + 0.5) / 16.0;
+        p.circle_stroke(c, rr, Stroke::new(0.7, Color32::from_white_alpha(16)));
+    }
+    p.circle_stroke(c, r - tape_w, Stroke::new(1.2, Color32::from_white_alpha(26)));
+    // Metal rim.
+    p.circle_stroke(c, r, Stroke::new(2.5, Color32::from_gray(125)));
+    p.circle_stroke(c, r + 1.5, Stroke::new(1.0, Color32::from_gray(60)));
+    // Hub with a slotted screw.
+    p.circle_filled(c, r * 0.20, Color32::from_gray(115));
+    p.circle_filled(c, r * 0.17, Color32::from_gray(150));
+    p.circle_filled(c, r * 0.10, Color32::from_gray(185));
+    p.line_segment(
+        [c + Vec2::new(-r * 0.05, 0.0), c + Vec2::new(r * 0.05, 0.0)],
+        Stroke::new(1.5, Color32::from_gray(70)),
+    );
 }

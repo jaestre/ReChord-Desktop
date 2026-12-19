@@ -238,10 +238,7 @@ pub fn show_explore_view(
                 ui.add_space(3.0);
                 if round_glass_button(ui, "mixes_prev", total_pages > 1, "‹", "Previous page") { state.mixes_page = (state.mixes_page + total_pages - 1) % total_pages; }
                 if !state.results.is_empty() && ui.add(
-                    egui::Button::new(egui::RichText::new("Play all").size(11.5).color(Color32::WHITE))
-                        .fill(Color32::from_rgb(24, 27, 34))
-                        .stroke(Stroke::new(1.0, Color32::from_white_alpha(16)))
-                        .corner_radius(CornerRadius::same(12)),
+                    egui::Button::new(egui::RichText::new("Play all").size(11.5)),
                 ).clicked() { actions.play_all_ytm_results = true; }
             });
         });
@@ -309,7 +306,7 @@ fn pill_carousel_row<'a>(ui: &mut Ui, items: &'a [&'a str], offset: usize, expan
     picked
 }
 fn pill_btn(ui: &mut Ui, label: &str, active: bool, palette: &AdaptivePalette) -> bool {
-    let btn = egui::Button::new(egui::RichText::new(label).size(12.5).strong().color(if active { Color32::from_rgb(14, 16, 20) } else { Color32::WHITE })).fill(if active { palette.accent } else { Color32::from_rgb(30, 33, 40) }).stroke(Stroke::new(1.0, Color32::from_white_alpha(18))).corner_radius(CornerRadius::same(10));
+    let btn = egui::Button::new(egui::RichText::new(label).size(12.0).color(if active { Color32::from_rgb(14, 16, 20) } else { Color32::WHITE })).fill(if active { palette.accent } else { Color32::from_rgb(30, 38, 56) }).stroke(Stroke::new(1.0, Color32::from_white_alpha(18)));
     ui.add_sized(Vec2::new(0.0, 34.0), btn).clicked()
 }
 fn curated_quick_tile(ui: &mut Ui, label: &str, hires_logo: Option<bool>, badges: &HiResBadges, accent_gold: bool) -> bool {
