@@ -1,6 +1,6 @@
 pub mod addons_view; pub mod audio_output_sheet; pub mod audio_pipeline_modal; pub mod badges;
 pub mod bottom_bar; pub mod explore_view; pub mod glass_renderer; pub mod glass_shell; pub mod icons; pub mod library_view;
-pub mod listen_together_modal; pub mod overflow_menu; pub mod peq_panel; pub mod poster_layout;
+pub mod listen_together_modal; pub mod now_playing_layout; pub mod overflow_menu; pub mod peq_panel; pub mod poster_layout;
 pub mod right_drawer; pub mod search_view; pub mod settings_view; pub mod setup_view; pub mod theme;
 pub mod video_player_view; pub mod vinyl_appearance_view; pub mod vinyl_now_playing;
 pub mod vinyl_renderer; pub mod ytm_view;

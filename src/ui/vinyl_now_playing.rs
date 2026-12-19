@@ -4,7 +4,11 @@ use egui::{Align2, Color32, CornerRadius, FontId, Pos2, Rect, Sense, Stroke, Ui,
 use crate::audio::player_controller::RepeatMode;
 use crate::audio::telemetry::PipelineSnapshot;
 use crate::ui::badges::HiResBadges;
+use crate::ui::glass_shell::truncate_to_width;
 use crate::ui::icons::{draw_icon, IconKind};
+use crate::ui::now_playing_layout::{
+    compute_now_playing_metrics, CASSETTE_SRC_H, CASSETTE_SRC_W,
+};
 use crate::ui::theme::AdaptivePalette;
 use crate::ui::vinyl_renderer::VinylEngine;
 
@@ -52,8 +56,9 @@ pub struct TrackDisplayMeta<'a> {
     pub listen_together_active: bool,
 }
 
-/// Renders the natural, un-docked ReChord Vinyl Now Playing view that scales generously
-/// to fill large 1080p/1440p monitors with ZERO wasted vertical middle void!
+/// Renders the responsive ReChord Vinyl & Cassette Now Playing view, scaling cleanly
+/// from 1024x720 split windows up to 1440p, ultrawide, and 60" 4K TVs while keeping
+/// the hero centered with the Search bar and disjoint from both header and title card.
 pub fn show_vinyl_now_playing(
     ui: &mut Ui,
     vinyl: &VinylEngine,
@@ -65,83 +70,48 @@ pub fn show_vinyl_now_playing(
     cassette: bool,
 ) -> NowPlayingActions {
     let mut actions = NowPlayingActions::default();
-    let full_rect = ui.max_rect();
 
-    // Responsive stage width: expands cleanly on wide monitors up to 960px instead of being stuck at 620px!
-    let stage_w = (full_rect.width() * 0.90).clamp(480.0, 960.0);
-    let stage_rect = Rect::from_center_size(
-        full_rect.center(),
-        Vec2::new(stage_w, full_rect.height()),
-    );
+    // Header-safe canvas: begins strictly below `page_header` (Classic) or `mobile_header` (Mobile).
+    let canvas = ui.available_rect_before_wrap();
+    let m = compute_now_playing_metrics(canvas, meta.full_disc_mode);
+    let s = m.s;
 
-    let pad_x = 28.0;
-    let w = stage_rect.width();
-    let h = stage_rect.height();
-
-    // Reserve exact vertical space for the natural lower metadata + controls stack (298px)
-    let lower_stack_h = 298.0;
-    let hero_h = (h - lower_stack_h - 24.0).max(240.0);
-
-    // 1. Hero Vinyl Platter + Rigid Outer-Edge Tonearm (scales generously to fill hero_h!)
-    let (disc_r, disc_center) = if meta.full_disc_mode {
-        // Leave room for upper-right gimbal (+1.12R) and right-hand circular glass rail (78px)
-        let max_r_by_h = (hero_h * 0.47).clamp(115.0, 345.0);
-        let max_r_by_w = ((w - pad_x * 2.0 - 96.0) / 2.25).clamp(115.0, 345.0);
-        // 0.25 cm (9.45 px at 96 dpi) smaller so the disc never touches the
-        // title card below it.
-        const QUARTER_CM: f32 = 0.25 * 96.0 / 2.54;
-        let r = (max_r_by_h.min(max_r_by_w) - QUARTER_CM).max(115.0);
-        // Center platter slightly left-of-center so platter + gimbal + right rail sit harmoniously
-        let cx = stage_rect.center().x - 46.0;
-        // Extra top padding keeps the gimbal clear of the page header/search.
-        let cy = stage_rect.top() + 53.0 + hero_h * 0.50;
-        (r, Pos2::new(cx, cy))
-    } else {
-        let r = (hero_h * 0.56).min(w * 0.46).clamp(125.0, 340.0);
-        let cx = stage_rect.left() + r * 0.52;
-        let cy = stage_rect.top() + r * 0.58 + 4.0;
-        (r, Pos2::new(cx, cy))
-    };
+    let disc_r = m.vinyl_radius;
+    let disc_center = m.vinyl_center;
     let disc_rect = Rect::from_center_size(disc_center, Vec2::splat(disc_r * 2.0));
 
-    // 2. Right-Edge Vertical Glass Rail geometry (computed first so the
-    // cassette hero can be fitted into the clear region left of the rail).
-    let btn_diam = (disc_r * 0.21).clamp(42.0, 50.0);
-    let btn_gap = 10.0;
-    let total_rail_h = 7.0 * btn_diam + 6.0 * btn_gap;
-    // Keep ~3/4 cm (≈28 px at 96 dpi) between the media buttons and the
-    // tonearm: the gimbal's outer edge reaches ~1.156 R, the buttons' left
-    // edge is rail_x - btn_diam/2. This round shifts the rail 1 cm right.
-    const CM_RIGHT_SHIFT: f32 = 37.8; // 1 cm at 96 dpi
-    let rail_x = (disc_center.x + disc_r * 1.18 + (28.0 + btn_diam * 0.5 - disc_r * 0.024).max(16.0) + CM_RIGHT_SHIFT)
-        .min(stage_rect.right() - pad_x - btn_diam * 0.5);
-    let rail_top = (disc_center.y - total_rail_h * 0.5)
-        .max(stage_rect.top() + 24.0)
-        .min(stage_rect.bottom() - lower_stack_h - total_rail_h - 8.0);
+    let (meta_top, rail_x, rail_top) = if cassette {
+        (m.cassette_meta_top, m.cassette_rail_x, m.cassette_rail_top)
+    } else {
+        (m.vinyl_meta_top, m.vinyl_rail_x, m.vinyl_rail_top)
+    };
 
+    // Clip hero child strictly to the upper hero band so even cropped corner-platter mode
+    // (`!full_disc_mode`) can never bleed into the Search bar above or Title card below.
+    let hero_clip = if cassette || meta.full_disc_mode {
+        canvas
+    } else {
+        Rect::from_min_max(canvas.min, Pos2::new(canvas.right(), (meta_top - 8.0 * s).max(canvas.top() + 32.0)))
+    };
     let mut vinyl_child = ui.new_child(
         egui::UiBuilder::new()
-            .max_rect(stage_rect)
+            .max_rect(canvas)
             .layout(egui::Layout::top_down(egui::Align::LEFT)),
     );
-    vinyl_child.set_clip_rect(stage_rect);
+    vinyl_child.set_clip_rect(hero_clip);
 
     let album_cols = [
         palette.vinyl_primary,
         palette.vinyl_secondary,
         palette.vinyl_highlight,
     ];
-    // The GPU shader owns the disc so every finish (picture disc included)
-    // keeps its look and spins with the platter angle.
+
     if cassette {
         if let Some(prog) = paint_cassette(
             &mut vinyl_child,
             vinyl,
-            Rect::from_min_max(
-                Pos2::new(stage_rect.left(), stage_rect.top()),
-                Pos2::new(stage_rect.right(), stage_rect.top() + hero_h),
-            ),
-            rail_x - btn_diam * 0.5 - 16.0,
+            m.cassette_img_rect,
+            s,
             meta.progress_01,
             album_cols,
             album_gl_tex,
@@ -160,18 +130,29 @@ pub fn show_vinyl_now_playing(
         vinyl.paint_rigid_tonearm(vinyl_child.painter(), disc_center, disc_r);
     }
 
-    // Vinyl-only disc interaction (drag grooves to seek, click to customize).
-    // In cassette mode the left spool owns the pointer instead.
     if !cassette {
-        let disc_click_rect = disc_rect.intersect(stage_rect);
-        let disc_resp = vinyl_child.interact(disc_click_rect, ui.id().with("vinyl_disc_tap"), Sense::click_and_drag()).on_hover_text("Drag vinyl grooves to seek · Click to customize appearance (16 styles)");
+        let disc_click_rect = disc_rect.intersect(hero_clip);
+        let disc_resp = vinyl_child
+            .interact(
+                disc_click_rect,
+                ui.id().with("vinyl_disc_tap"),
+                Sense::click_and_drag(),
+            )
+            .on_hover_text("Drag vinyl grooves to seek · Click to customize appearance (16 styles)");
         if disc_resp.dragged() {
             ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
-            if let Some(pos) = disc_resp.interact_pointer_pos() { let r_norm = (pos - disc_center).length() / disc_r.max(1.0); actions.seek_changed = Some(((0.945 - r_norm) / (0.945 - 0.425)).clamp(0.0, 1.0)); }
-        } else if disc_resp.clicked() { actions.open_vinyl_appearance = true; }
+            if let Some(pos) = disc_resp.interact_pointer_pos() {
+                let r_norm = (pos - disc_center).length() / disc_r.max(1.0);
+                actions.seek_changed = Some(((0.945 - r_norm) / (0.945 - 0.425)).clamp(0.0, 1.0));
+            }
+        } else if disc_resp.clicked() {
+            actions.open_vinyl_appearance = true;
+        }
     }
 
-    // 2. Right-Edge Vertical Glass Rail (7 circular controls, vertically centered beside the platter)
+    // 2. Right-Edge Vertical Glass Rail (7 circular controls, scaled with viewport `s`)
+    let btn_diam = m.btn_diam;
+    let btn_gap = m.btn_gap;
     let rail_buttons = [
         (IconKind::LayoutSwitch, "Switch Layout (Vinyl / Poster / Cassette)"),
         (IconKind::MoreDots, "More Options"),
@@ -213,7 +194,7 @@ pub fn show_vinyl_now_playing(
             resp.hovered(),
             palette.accent,
         );
-        draw_icon(ui.painter(), *icon, btn_rect.center(), 13.0, palette.accent);
+        draw_icon(ui.painter(), *icon, btn_rect.center(), 13.0 * s, palette.accent);
 
         if resp.clicked() {
             match idx {
@@ -228,8 +209,6 @@ pub fn show_vinyl_now_playing(
             }
         }
 
-        // Switch-layout button: a dropdown with all three faces (the active
-        // one included) so a user can always back out of a switch.
         if idx == 0 {
             let popup_id = ui.id().with("layout_menu_popup");
             let current = if cassette {
@@ -250,67 +229,76 @@ pub fn show_vinyl_now_playing(
         }
     }
 
-    // 3. Natural Lower Metadata + Controls Stack (anchored cleanly directly below the hero platter!)
-    let content_w = (w - pad_x * 2.0).min(720.0);
-    let content_left = stage_rect.center().x - content_w * 0.5;
+    // 3. Proportional Lower Metadata + Controls Stack (strictly below `meta_top`, zero overlap)
+    let content_w = m.content_w;
+    let content_left = m.content_left;
     let content_right = content_left + content_w;
-    let meta_top = (disc_rect.bottom() + 18.0).min(stage_rect.bottom() - lower_stack_h);
+    let stage_cx = canvas.center().x;
     let painter = ui.painter().clone();
 
+    let title_font = FontId::proportional(25.0 * s);
+    let title_str = truncate_to_width(&painter, meta.title, title_font.clone(), content_w);
     painter.text(
         Pos2::new(content_left, meta_top),
         Align2::LEFT_TOP,
-        meta.title,
-        FontId::proportional(25.0),
+        title_str,
+        title_font,
         palette.accent,
     );
+
+    let artist_font = FontId::proportional(15.5 * s);
+    let artist_str = truncate_to_width(&painter, meta.artist, artist_font.clone(), content_w);
     painter.text(
-        Pos2::new(content_left, meta_top + 32.0),
+        Pos2::new(content_left, meta_top + 30.0 * s),
         Align2::LEFT_TOP,
-        meta.artist,
-        FontId::proportional(15.5),
+        artist_str,
+        artist_font,
         palette.accent_soft,
     );
+
+    let src_font = FontId::proportional(12.0 * s);
+    let src_str = truncate_to_width(&painter, meta.source_subtitle, src_font.clone(), content_w);
     painter.text(
-        Pos2::new(content_left, meta_top + 53.0),
+        Pos2::new(content_left, meta_top + 50.0 * s),
         Align2::LEFT_TOP,
-        meta.source_subtitle,
-        FontId::proportional(12.0),
+        src_str,
+        src_font,
         palette.accent_soft.gamma_multiply(0.82),
     );
 
     // Interactive 1-5 Star Rating Row
-    let star_y = meta_top + 79.0;
-    for s in 1..=5_u8 {
-        let sx = content_left + 8.0 + (s - 1) as f32 * 22.0;
-        let srect = Rect::from_center_size(Pos2::new(sx, star_y), Vec2::splat(20.0));
+    let star_y = meta_top + 74.0 * s;
+    for st in 1..=5_u8 {
+        let sx = content_left + (8.0 + (st - 1) as f32 * 22.0) * s;
+        let srect = Rect::from_center_size(Pos2::new(sx, star_y), Vec2::splat(20.0 * s));
         let sresp = ui
-            .interact(srect, ui.id().with(("np_star", s)), Sense::click())
-            .on_hover_text(format!("Rate {s} / 5 stars"));
-        let filled = s <= meta.star_rating;
+            .interact(srect, ui.id().with(("np_star", st)), Sense::click())
+            .on_hover_text(format!("Rate {st} / 5 stars"));
+        let filled = st <= meta.star_rating;
         let col = if filled {
             Color32::from_rgb(245, 200, 74)
         } else {
             Color32::from_gray(115)
         };
-        draw_icon(&painter,
+        draw_icon(
+            &painter,
             if filled {
                 IconKind::StarFilled
             } else {
                 IconKind::StarOutline
             },
             srect.center(),
-            8.5,
+            8.5 * s,
             col,
         );
         if sresp.clicked() {
-            actions.set_star_rating = Some(if meta.star_rating == s { 0 } else { s });
+            actions.set_star_rating = Some(if meta.star_rating == st { 0 } else { st });
         }
     }
 
     // Live Synced Lyric Preview
-    let lyric_y = meta_top + 97.0;
-    let lyric_rect = Rect::from_min_size(Pos2::new(content_left, lyric_y), Vec2::new(content_w, 24.0));
+    let lyric_y = meta_top + 92.0 * s;
+    let lyric_rect = Rect::from_min_size(Pos2::new(content_left, lyric_y), Vec2::new(content_w, 22.0 * s));
     if ui
         .interact(lyric_rect, ui.id().with("np_lyric_preview"), Sense::click())
         .on_hover_text("Toggle Synced Lyrics Side Panel")
@@ -318,18 +306,19 @@ pub fn show_vinyl_now_playing(
     {
         actions.toggle_lyrics_drawer = true;
     }
-    let lead_galley = painter.layout_no_wrap(
-        meta.active_lyric_lead.to_string(),
-        FontId::proportional(15.5),
-        palette.accent,
-    );
+    let lyric_font = FontId::proportional(15.0 * s);
+    let lead_str = truncate_to_width(&painter, meta.active_lyric_lead, lyric_font.clone(), content_w * 0.65);
+    let lead_galley = painter.layout_no_wrap(lead_str, lyric_font.clone(), palette.accent);
     let lead_w = lead_galley.size().x;
     painter.galley(Pos2::new(content_left, lyric_y), lead_galley, palette.accent);
+    let rest_avail = (content_w - lead_w - 6.0 * s).max(24.0);
+    let rest_raw = format!("{}  ›", meta.active_lyric_rest);
+    let rest_str = truncate_to_width(&painter, &rest_raw, lyric_font.clone(), rest_avail);
     painter.text(
-        Pos2::new(content_left + lead_w + 5.0, lyric_y),
+        Pos2::new(content_left + lead_w + 5.0 * s, lyric_y),
         Align2::LEFT_TOP,
-        format!("{}  ›", meta.active_lyric_rest),
-        FontId::proportional(15.5),
+        rest_str,
+        lyric_font,
         palette.accent_soft.gamma_multiply(0.75),
     );
 
@@ -337,11 +326,8 @@ pub fn show_vinyl_now_playing(
     let _ = (meta.progress_01, meta.elapsed_str, meta.duration_str);
 
     // 5. Centered Audio Telemetry Strip (Clickable -> Audio Pipeline)
-    let tech_y = meta_top + 158.0;
-    let tech_rect = Rect::from_center_size(
-        Pos2::new(stage_rect.center().x, tech_y),
-        Vec2::new(content_w, 20.0),
-    );
+    let tech_y = meta_top + 128.0 * s;
+    let tech_rect = Rect::from_center_size(Pos2::new(stage_cx, tech_y), Vec2::new(content_w, 20.0 * s));
     if ui
         .interact(tech_rect, ui.id().with("tech_strip"), Sense::click())
         .on_hover_text("Inspect Live Audio Pipeline")
@@ -353,38 +339,42 @@ pub fn show_vinyl_now_playing(
         tech_rect.center(),
         Align2::CENTER_CENTER,
         snap.tech_strip_line(),
-        FontId::proportional(12.0),
+        FontId::proportional(12.0 * s),
         Color32::from_gray(205),
     );
 
     // 6. Speaker-Flanked Volume Bar
-    let slider_y = meta_top + 186.0;
-    draw_icon(&painter,
+    let slider_y = meta_top + 153.0 * s;
+    draw_icon(
+        &painter,
         IconKind::SpeakerLow,
-        Pos2::new(content_left + 8.0, slider_y),
-        8.5,
+        Pos2::new(content_left + 8.0 * s, slider_y),
+        8.5 * s,
         palette.accent_soft,
     );
-    draw_icon(&painter,
+    draw_icon(
+        &painter,
         IconKind::SpeakerHigh,
-        Pos2::new(content_right - 8.0, slider_y),
-        9.5,
+        Pos2::new(content_right - 8.0 * s, slider_y),
+        9.5 * s,
         palette.accent_soft,
     );
+    let bar_half_h = (4.0 * s).max(3.0);
     let bar_rect = Rect::from_min_max(
-        Pos2::new(content_left + 26.0, slider_y - 4.0),
-        Pos2::new(content_right - 26.0, slider_y + 4.0),
+        Pos2::new(content_left + 26.0 * s, slider_y - bar_half_h),
+        Pos2::new(content_right - 26.0 * s, slider_y + bar_half_h),
     );
     let bar_interact = ui.interact(
-        bar_rect.expand(6.0),
+        bar_rect.expand(6.0 * s),
         ui.id().with("vol_bar"),
         Sense::click_and_drag(),
     );
-    painter.rect_filled(bar_rect, CornerRadius::same(4), palette.button_fill);
+    let bar_cr = CornerRadius::same((bar_half_h.round() as u8).max(3));
+    painter.rect_filled(bar_rect, bar_cr, palette.button_fill);
     let fill_w = bar_rect.width() * meta.volume_01.clamp(0.0, 1.0);
     painter.rect_filled(
         Rect::from_min_size(bar_rect.min, Vec2::new(fill_w, bar_rect.height())),
-        CornerRadius::same(4),
+        bar_cr,
         palette.accent,
     );
     if (bar_interact.clicked() || bar_interact.dragged())
@@ -394,34 +384,73 @@ pub fn show_vinyl_now_playing(
         actions.volume_changed = Some(((px - bar_rect.left()) / bar_rect.width()).clamp(0.0, 1.0));
     }
 
-    // 7. Quality Tier Badge + Official Hi-Res AUDIO Logo (v0.94 DO NOT DO rule:
-    // NEVER print "Hi-Res Lossless" next to the Hi-Res logo — print score only!)
-    let badge_y = meta_top + 212.0;
+    // 7. Quality Tier Badge + Official Hi-Res AUDIO Logo
+    let badge_y = meta_top + 177.0 * s;
     let (score, headline) = snap.fidelity_score();
     let hi_res = snap.is_hi_res();
-    let score_text = if hi_res { format!("{score}/100 ({headline})") } else { format!("{} \u{00b7} {score}/100 ({headline})", snap.quality_tier_label()) };
-    let text_color = if score >= 98 { Color32::from_rgb(92, 224, 148) } else { Color32::from_gray(175) };
-    let galley = painter.layout_no_wrap(score_text, FontId::proportional(12.0), text_color);
-    let (logo_size, gap) = (22.0, 8.0);
-    let total_w = if hi_res { logo_size + gap + galley.size().x } else { galley.size().x };
-    let start_x = stage_rect.center().x - total_w / 2.0;
-    if ui.interact(Rect::from_min_size(Pos2::new(start_x, badge_y - 10.0), Vec2::new(total_w.max(1.0), 20.0)), ui.id().with("hires_badge"), Sense::click()).on_hover_text("Open Audio Pipeline").clicked() { actions.open_audio_pipeline = true; }
+    let score_text = if hi_res {
+        format!("{score}/100 ({headline})")
+    } else {
+        format!("{} \u{00b7} {score}/100 ({headline})", snap.quality_tier_label())
+    };
+    let text_color = if score >= 98 {
+        Color32::from_rgb(92, 224, 148)
+    } else {
+        Color32::from_gray(175)
+    };
+    let galley = painter.layout_no_wrap(score_text, FontId::proportional(12.0 * s), text_color);
+    let (logo_size, gap) = (22.0 * s, 8.0 * s);
+    let total_w = if hi_res {
+        logo_size + gap + galley.size().x
+    } else {
+        galley.size().x
+    };
+    let start_x = stage_cx - total_w / 2.0;
+    if ui
+        .interact(
+            Rect::from_min_size(
+                Pos2::new(start_x, badge_y - 10.0 * s),
+                Vec2::new(total_w.max(1.0), 20.0 * s),
+            ),
+            ui.id().with("hires_badge"),
+            Sense::click(),
+        )
+        .on_hover_text("Open Audio Pipeline")
+        .clicked()
+    {
+        actions.open_audio_pipeline = true;
+    }
     if hi_res {
-        badges.put_audio_at(ui, Rect::from_min_size(Pos2::new(start_x, badge_y - logo_size / 2.0), Vec2::splat(logo_size)));
-        painter.galley(Pos2::new(start_x + logo_size + gap, badge_y - galley.size().y / 2.0), galley, text_color);
-    } else { painter.galley(Pos2::new(start_x, badge_y - galley.size().y / 2.0), galley, text_color); }
+        badges.put_audio_at(
+            ui,
+            Rect::from_min_size(
+                Pos2::new(start_x, badge_y - logo_size / 2.0),
+                Vec2::splat(logo_size),
+            ),
+        );
+        painter.galley(
+            Pos2::new(start_x + logo_size + gap, badge_y - galley.size().y / 2.0),
+            galley,
+            text_color,
+        );
+    } else {
+        painter.galley(
+            Pos2::new(start_x, badge_y - galley.size().y / 2.0),
+            galley,
+            text_color,
+        );
+    }
 
-    // 8. Natural 5-Icon Now Playing Dock:
-    //    Lyrics | Shuffle (true icon) | Audio Output DAC | Repeat (3-state cycling icon) | Queue
-    let dock_y = meta_top + 244.0;
+    // 8. Natural 5-Icon Now Playing Dock
+    let dock_y = meta_top + 205.0 * s;
     let center_icon = if snap.is_external_usb_dac {
         IconKind::Headphones
     } else {
         IconKind::Cast
     };
     let repeat_icon = IconKind::from_repeat_mode(meta.repeat_mode);
-    let dock_span = content_w.min(540.0);
-    let dock_left = stage_rect.center().x - dock_span * 0.5;
+    let dock_span = content_w.min(560.0 * s);
+    let dock_left = stage_cx - dock_span * 0.5;
 
     let dock_items = [
         (dock_left + dock_span * 0.08, IconKind::LyricsBubble, "Toggle Synced Lyrics", false),
@@ -432,7 +461,7 @@ pub fn show_vinyl_now_playing(
             meta.shuffle,
         ),
         (
-            stage_rect.center().x,
+            stage_cx,
             center_icon,
             "Audio Output, External USB DAC & Listen Together",
             snap.is_external_usb_dac,
@@ -447,7 +476,7 @@ pub fn show_vinyl_now_playing(
     ];
 
     for (idx, (x, icon, tip, active)) in dock_items.iter().enumerate() {
-        let r = Rect::from_center_size(Pos2::new(*x, dock_y), Vec2::splat(40.0));
+        let r = Rect::from_center_size(Pos2::new(*x, dock_y), Vec2::splat(40.0 * s));
         let resp = ui
             .interact(r, ui.id().with(("dock_btn", idx)), Sense::click())
             .on_hover_text(*tip);
@@ -458,9 +487,9 @@ pub fn show_vinyl_now_playing(
         } else {
             palette.accent.gamma_multiply(0.70)
         };
-        draw_icon(&painter, *icon, r.center(), 13.0, col);
+        draw_icon(&painter, *icon, r.center(), 13.0 * s, col);
         if *active && (idx == 1 || idx == 3) {
-            painter.circle_filled(Pos2::new(*x, dock_y + 16.0), 2.5, palette.accent);
+            painter.circle_filled(Pos2::new(*x, dock_y + 16.0 * s), 2.5 * s, palette.accent);
         }
         if resp.clicked() {
             match idx {
@@ -475,11 +504,8 @@ pub fn show_vinyl_now_playing(
     }
 
     // 9. Active Output Device Label + Listen Together Indicator
-    let dev_y = meta_top + 276.0;
-    let dev_rect = Rect::from_center_size(
-        Pos2::new(stage_rect.center().x, dev_y),
-        Vec2::new(content_w, 22.0),
-    );
+    let dev_y = meta_top + 230.0 * s;
+    let dev_rect = Rect::from_center_size(Pos2::new(stage_cx, dev_y), Vec2::new(content_w, 22.0 * s));
     if ui
         .interact(dev_rect, ui.id().with("active_dac_label"), Sense::click())
         .on_hover_text("Change Audio Output / External USB DAC / Listen Together")
@@ -494,28 +520,32 @@ pub fn show_vinyl_now_playing(
     } else {
         ""
     };
+    let dev_font = FontId::proportional(13.0 * s);
+    let dev_str = truncate_to_width(
+        &painter,
+        &format!("{}{}", snap.device_name, lock_suffix),
+        dev_font.clone(),
+        content_w,
+    );
     painter.text(
         dev_rect.center(),
         Align2::CENTER_CENTER,
-        format!("{}{}", snap.device_name, lock_suffix),
-        FontId::proportional(13.0),
+        dev_str,
+        dev_font,
         palette.accent_soft,
     );
 
     actions
 }
 
-/// The cassette deck hero, modelled on assets/quality/cassette.png: two
-/// flange reels on the cut-out deck mechanism (`flanges_mechanism.png`).
-/// Every spool face is painted by the vinyl GPU shader (all 16 finishes, the
-/// album art and the platter spin), then the rotating three-spoke flange
-/// windows expose near-black tape-chamber gaps with live grooved tape, the
-/// brushed metal rims and the fixed hub with its keyed slots and open hole.
+/// The cassette deck hero (`assets/quality/flanges_mechanism.png`, 2048x1152 4K-ready RGBA),
+/// positioned by `NowPlayingMetrics` so the two spools sit dead-center beneath the Search bar
+/// and scale proportionally with the window from 720p up to a 60" 4K TV.
 fn paint_cassette(
     ui: &mut Ui,
     vinyl: &VinylEngine,
-    hero: Rect,
-    clear_right: f32,
+    img_rect: Rect,
+    ui_scale: f32,
     progress: f32,
     album_cols: [[f32; 3]; 3],
     album_gl_tex: Option<glow::Texture>,
@@ -524,18 +554,9 @@ fn paint_cassette(
         apply_left_spool_drag_rewind, cassette_spool_radii, CASSETTE_TAPE_MAX_R,
         CASSETTE_TAPE_MIN_R,
     };
-    const IMG_W: f32 = 1024.0;
-    const IMG_H: f32 = 576.0;
-    const SRC_W: f32 = 2720.0;
-    const SRC_H: f32 = 1530.0;
-    // Visible alpha bounds of the cut-out photo inside the 1024x576 asset.
-    const VIS_X0: f32 = 5.0;
-    const VIS_X1: f32 = 903.0;
     const FLANGES_PNG: &[u8] = include_bytes!("../../assets/quality/flanges_mechanism.png");
 
-    // Rotating flange / tape geometry, in units of the flange radius R.
     const CORE_R: f32 = 0.455;
-    // Flange spokes carry the album art; wider spokes show more of it.
     const SPOKE_DEG: f32 = 60.0;
     const RIM_INNER_R: f32 = 0.94;
     const TAPE_FULL_R: f32 = 0.905;
@@ -544,34 +565,6 @@ fn paint_cassette(
     let tex = crate::ui::glass_shell::embedded_texture(ui.ctx(), "flanges_mechanism", FLANGES_PNG)?;
     let p = ui.painter().clone();
 
-    // Sized from the stage WIDTH only (the stage width is identical in
-    // Classic and Mobile) so both shells render the cassette at exactly the
-    // same size, 10% larger than before. The clear-right cap below keeps it
-    // off the media rail, and the height clamp only guards tiny windows.
-    let mut scale = (hero.width() / IMG_W) * 0.96 * 0.8 * 1.10;
-    scale = scale.min(hero.height() / IMG_H);
-    let avail_w = (clear_right - hero.left()).max(64.0);
-    let vis_w = (VIS_X1 - VIS_X0) / IMG_W * IMG_W * scale;
-    if vis_w > avail_w {
-        scale *= avail_w / vis_w;
-    }
-    let img_w = IMG_W * scale;
-    let img_h = IMG_H * scale;
-    // Centre the visible (opaque) photo bounds in the rail-free stage region,
-    // 1 cm right of that centre this round (the rail also moved 1 cm, so the
-    // cassette rides along), never crossing the media rail.
-    let vis_center_in_img = (VIS_X0 + VIS_X1) * 0.5 / IMG_W;
-    let vis_w_final = (VIS_X1 - VIS_X0) * scale;
-    let region_center_x = (hero.left() + clear_right) * 0.5 + 37.8 * 0.5;
-    let img_left = (region_center_x - vis_center_in_img * img_w)
-        .min(clear_right - vis_w_final - 4.0)
-        .max(hero.left());
-    let img_rect = Rect::from_min_size(
-        Pos2::new(img_left, hero.center().y - img_h * 0.5),
-        Vec2::new(img_w, img_h),
-    );
-
-    // The cut-out mechanism render exactly as supplied (own alpha, no backdrop).
     p.image(
         tex.id(),
         img_rect,
@@ -579,23 +572,21 @@ fn paint_cassette(
         Color32::WHITE,
     );
 
-    let src = img_w / SRC_W;
+    let img_w = img_rect.width();
+    let img_h = img_rect.height();
+    let src = img_w / CASSETTE_SRC_W;
     let spool_pos = |sx: f32, sy: f32| {
         Pos2::new(
-            img_rect.left() + sx / SRC_W * img_w,
-            img_rect.top() + sy / SRC_H * img_h,
+            img_rect.left() + sx / CASSETTE_SRC_W * img_w,
+            img_rect.top() + sy / CASSETTE_SRC_H * img_h,
         )
     };
     let spool_r = 470.0 * src;
     let core_r = spool_r * CORE_R;
     let rim_inner_r = spool_r * RIM_INNER_R;
 
-    // Tape transfers from the left spool to the right as the song plays.
     let (left_wound, right_wound) = cassette_spool_radii(progress);
-    // Three art spokes centred every 120°; the gaps between them show the tape.
-    // Each flange is 2px wider on each side (4px per flange, measured at the
-    // rim), so the art gains a little on every spoke.
-    let flange_widen = 2.0 / rim_inner_r;
+    let flange_widen = (2.0 * ui_scale) / rim_inner_r.max(1.0);
     let gap_half = (60.0_f32 - SPOKE_DEG * 0.5).to_radians() - flange_widen;
 
     for (sx, sy, phase, wound) in [
@@ -603,16 +594,10 @@ fn paint_cassette(
         (1934.0, 745.0, 1.3, right_wound),
     ] {
         let c = spool_pos(sx, sy);
-        // Continuous, never-wrapping spin: a multiplier of the wrapped
-        // platter angle snapped back once a revolution, now it just turns.
         let spin = vinyl.spin_accum_rad * 2.5 + phase;
 
-        // Opaque dark backing so translucent finishes never reveal the baked
-        // photo art underneath the GPU disc.
         p.circle_filled(c, spool_r, Color32::from_rgb(13, 14, 18));
 
-        // Spool face: the album-art / finish disc from the shared vinyl shader,
-        // spinning with the platter like every other vinyl surface.
         vinyl.paint_disc_in_rect(
             ui,
             Rect::from_center_size(c, Vec2::splat(spool_r * 2.0)),
@@ -622,15 +607,10 @@ fn paint_cassette(
             album_gl_tex,
         );
 
-        // Wound-tape visual radius: the spec radii [0.36, 0.62] map linearly
-        // onto the visible tape ring [core edge, ~0.905 R] like the video reel.
         let t_wound = ((wound - CASSETTE_TAPE_MIN_R) / (CASSETTE_TAPE_MAX_R - CASSETTE_TAPE_MIN_R))
             .clamp(0.0, 1.0);
         let tape_r = spool_r * (CORE_R + (TAPE_FULL_R - CORE_R) * t_wound);
 
-        // Window gaps between the rotating art spokes: the empty chamber is
-        // near-black, the wound magnetic tape a warm film reel with fine
-        // concentric windings - draining on the left, growing on the right.
         let mut chamber_mesh = egui::Mesh::default();
         let mut tape_mesh = egui::Mesh::default();
         let mut lip_mesh = egui::Mesh::default();
@@ -640,7 +620,6 @@ fn paint_cassette(
             let a0 = gap_center - gap_half;
             let a1 = gap_center + gap_half;
             if tape_r < rim_inner_r - 0.5 {
-                // Chamber: soft radial falloff from the tape edge to the rim.
                 let mid = tape_r + (rim_inner_r - tape_r) * 0.45;
                 push_annular_sector(
                     &mut chamber_mesh,
@@ -664,8 +643,6 @@ fn paint_cassette(
                 );
             }
             if t_wound > 0.001 && tape_r > core_r + 0.5 {
-                // Fine windings: alternating groove edges in warm tape brown,
-                // brighter toward the outside where the reel catches light.
                 const BANDS: usize = 46;
                 for idx in 0..BANDS {
                     let t0 = idx as f32 / BANDS as f32;
@@ -686,11 +663,10 @@ fn paint_cassette(
                     );
                     push_annular_sector(&mut tape_mesh, c, r0, r1, a0, a1, col, 14);
                 }
-                // Bright outer winding lip so the reel's edge reads clearly.
                 push_annular_sector(
                     &mut lip_mesh,
                     c,
-                    tape_r - (spool_r * 0.012).max(1.2),
+                    tape_r - (spool_r * 0.012).max(1.2 * ui_scale),
                     tape_r,
                     a0,
                     a1,
@@ -705,24 +681,22 @@ fn paint_cassette(
             p.add(egui::Shape::mesh(lip_mesh));
         }
 
-        // Core boundary ring (separates the art core from the tape chamber).
         p.circle_stroke(
             c,
             core_r,
-            Stroke::new((spool_r * 0.012).max(1.0), Color32::from_rgb(22, 22, 27)),
+            Stroke::new((spool_r * 0.012).max(1.0 * ui_scale), Color32::from_rgb(22, 22, 27)),
         );
         p.circle_stroke(
             c,
-            core_r + (spool_r * 0.008).max(1.0),
-            Stroke::new(1.0, Color32::from_white_alpha(20)),
+            core_r + (spool_r * 0.008).max(1.0 * ui_scale),
+            Stroke::new(1.0 * ui_scale, Color32::from_white_alpha(20)),
         );
 
-        // Brushed metal rim ring and the fixed hub (never rotates; open hole).
         paint_cassette_rim(&p, c, rim_inner_r, spool_r);
         paint_cassette_hub(&p, c, spool_r * HUB_R);
     }
 
-    // Spinning the left spool rewinds, one CCW turn = 25% of the track.
+    // Spinning the left spool rewinds, one CCW turn = 25% of the track; clicking opens 16 finishes.
     let left_c = spool_pos(745.0, 747.0);
     let seek_id = ui.id().with("cassette_seek");
     let resp = ui
