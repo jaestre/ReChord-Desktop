@@ -282,6 +282,8 @@ struct ReChordApp {
  library_scanning: bool,
  scan_elapsed: f32,
  peq_ui: PeqUiState,
+ /// Home: first visible card of the Recommended strip (Explore-style arrows).
+ home_rec_offset: usize,
 
  shared_peq: SharedPeqConfig,
  player: PlayerController,
@@ -490,6 +492,7 @@ impl ReChordApp {
  library_scanning: false,
  scan_elapsed: 0.0,
  peq_ui: PeqUiState::default(),
+ home_rec_offset: 0,
  shared_peq,
  player,
  video_engine: VideoPlaybackEngine::new(),
@@ -1105,13 +1108,10 @@ impl ReChordApp {
  });
  ui.add_space(16.0);
 
- ui.label(egui::RichText::new("RECOMMENDED FOR YOU · BASED ON ANALYTICS").size(11.5).strong().color(egui::Color32::from_gray(150)));
- ui.add_space(6.0);
  if let Some(g) = albums.first() {
- let (row, _) = ui.allocate_exact_size(egui::Vec2::new(ui.available_width(), 140.0), egui::Sense::hover());
+ let avail_w = ui.available_width();
  let p = ui.painter().clone();
- // Snug hero: exactly as wide as its longest line of content (+2px), so
- // further recommendations can fill the rest of the row.
+ // Snug hero: exactly as wide as its longest line of content (+2px).
  let tx_off = 186.0_f32;
  let title_galley = p.layout_no_wrap(g.name.clone(), egui::FontId::proportional(22.0), egui::Color32::WHITE);
  let title_w = title_galley.size().x;
@@ -1126,7 +1126,34 @@ impl ReChordApp {
  let has_badge = g.tracks.iter().any(|tr| tr.is_hi_res_audio());
  let badge_extra = if has_badge { 48.0 } else { 0.0 };
  let content_w = title_w.max(chip_w).max(sub_w).max(desc_w).max(buttons_w) + badge_extra;
- let hero_w = (tx_off + content_w + 2.0).min(row.width());
+ let hero_w = (tx_off + content_w + 2.0).min(avail_w);
+ // Explore-style paged strip for the rest of the recommendations.
+ let extras_left = hero_w + 12.0;
+ let extras_w = (avail_w - extras_left).max(0.0);
+ let more_len = albums.len() - 1;
+ let fit = if more_len > 0 && extras_w > 150.0 {
+ (((extras_w + 12.0) / (170.0 + 12.0)).floor() as usize).max(1).min(more_len)
+ } else {
+ 0
+ };
+ let max_off = more_len.saturating_sub(fit);
+ if self.home_rec_offset > max_off { self.home_rec_offset = max_off; }
+
+ ui.horizontal(|ui| {
+ ui.label(egui::RichText::new("RECOMMENDED FOR YOU · BASED ON ANALYTICS").size(11.5).strong().color(egui::Color32::from_gray(150)));
+ if max_off > 0 {
+ ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+ let next = rec_nav_btn(ui, "›");
+ ui.add_space(4.0);
+ let prev = rec_nav_btn(ui, "‹");
+ if next { self.home_rec_offset = if self.home_rec_offset < max_off { self.home_rec_offset + 1 } else { 0 }; }
+ if prev { self.home_rec_offset = if self.home_rec_offset > 0 { self.home_rec_offset - 1 } else { max_off }; }
+ });
+ }
+ });
+ ui.add_space(6.0);
+
+ let (row, _) = ui.allocate_exact_size(egui::Vec2::new(avail_w, 140.0), egui::Sense::hover());
  let hero = egui::Rect::from_min_size(row.min, egui::Vec2::new(hero_w, row.height()));
  p.rect_filled(hero, egui::CornerRadius::same(10), OBSIDIAN_CARD);
  p.rect_stroke(hero, egui::CornerRadius::same(10), egui::Stroke::new(1.0, OBSIDIAN_BORDER), egui::StrokeKind::Inside);
@@ -1161,30 +1188,30 @@ impl ReChordApp {
  if has_badge {
  self.badges.put_audio_at(ui, egui::Rect::from_center_size(egui::Pos2::new(hero.right() - 36.0, hero.center().y), egui::Vec2::splat(38.0)));
  }
- // Further recommendations fill the remaining width; with none, the row
- // simply stays blank after the hero.
- let extras_left = hero.right() + 12.0;
- let extras_w = row.right() - extras_left;
- let more: Vec<&rechord_pc::library::AlbumGroup> = albums.iter().skip(1).collect();
- if !more.is_empty() && extras_w > 150.0 {
- let n = (((extras_w + 12.0) / (150.0 + 12.0)).floor() as usize).max(1).min(more.len());
- let ew = (extras_w - 12.0 * (n as f32 - 1.0)) / n as f32;
- for (i, eg) in more.iter().take(n).enumerate() {
- let r = egui::Rect::from_min_size(egui::Pos2::new(extras_left + i as f32 * (ew + 12.0), row.top()), egui::Vec2::new(ew, row.height()));
- let resp = ui.interact(r, ui.id().with(("home_rec_extra", i)), egui::Sense::click());
+ // The strip: fixed, fair card widths so sleeves and text never collide.
+ if fit > 0 {
+ let card_w = (extras_w - 12.0 * (fit as f32 - 1.0)) / fit as f32;
+ for i in 0..fit {
+ let idx = self.home_rec_offset + i;
+ let Some(eg) = albums.get(idx + 1) else { break };
+ let r = egui::Rect::from_min_size(egui::Pos2::new(row.left() + extras_left + i as f32 * (card_w + 12.0), row.top()), egui::Vec2::new(card_w, row.height()));
+ let resp = ui.interact(r, ui.id().with(("home_rec_extra", idx)), egui::Sense::click());
  p.rect_filled(r, egui::CornerRadius::same(10), if resp.hovered() { OBSIDIAN_CARD_ALT } else { OBSIDIAN_CARD });
  p.rect_stroke(r, egui::CornerRadius::same(10), egui::Stroke::new(1.0, OBSIDIAN_BORDER), egui::StrokeKind::Inside);
- let side = ((r.height() - 24.0) * 0.5).min(ew * 0.42).clamp(48.0, 96.0);
- let sleeve = egui::Rect::from_min_size(egui::Pos2::new(r.left() + 12.0, r.center().y - side * 0.5), egui::Vec2::splat(side));
+ let side = ((r.height() - 32.0) * 0.5).min(card_w * 0.36).clamp(44.0, 88.0);
+ let sl = egui::Rect::from_min_size(egui::Pos2::new(r.left() + 10.0, r.center().y - side * 0.5), egui::Vec2::splat(side));
  let cov = covers.get(&eg.cover_key()).map(|t| t.id());
  if cov.is_none() {
  if let Some(tr) = eg.cover_track() { if cover_req.len() < 12 && !cover_req.iter().any(|(k, _)| k == &eg.cover_key()) { cover_req.push((eg.cover_key(), tr.clone())); } }
  }
- paint_sleeve(&p, sleeve, cov, &eg.name.chars().next().unwrap_or('R').to_string(), RECHORD_ORANGE.gamma_multiply(0.8), egui::Color32::from_rgb(70, 40, 130), &self.palette);
- let ex = sleeve.right() + 10.0;
- let max_c = (((r.right() - 12.0) - ex) / 7.5).max(4.0) as usize;
- p.text(egui::Pos2::new(ex, r.center().y - 12.0), egui::Align2::LEFT_CENTER, truncate_dock(&eg.name, max_c), egui::FontId::proportional(13.0), egui::Color32::WHITE);
- p.text(egui::Pos2::new(ex, r.center().y + 8.0), egui::Align2::LEFT_CENTER, truncate_dock(&eg.artist, max_c), egui::FontId::proportional(10.5), egui::Color32::from_gray(150));
+ paint_sleeve(&p, sl, cov, &eg.name.chars().next().unwrap_or('R').to_string(), RECHORD_ORANGE.gamma_multiply(0.8), egui::Color32::from_rgb(70, 40, 130), &self.palette);
+ let ex = sl.right() + 8.0;
+ let text_w = (r.right() - 8.0 - ex).max(24.0);
+ let max_c = (text_w / 7.4).max(3.0) as usize;
+ let text_clip = p.with_clip_rect(egui::Rect::from_min_max(egui::Pos2::new(ex, r.top()), egui::Pos2::new(r.right() - 6.0, r.bottom())));
+ text_clip.text(egui::Pos2::new(ex, r.center().y - 13.0), egui::Align2::LEFT_CENTER, truncate_dock(&eg.name, max_c), egui::FontId::proportional(13.0), egui::Color32::WHITE);
+ text_clip.text(egui::Pos2::new(ex, r.center().y + 5.0), egui::Align2::LEFT_CENTER, truncate_dock(&eg.artist, max_c), egui::FontId::proportional(10.5), egui::Color32::from_gray(150));
+ text_clip.text(egui::Pos2::new(ex, r.center().y + 22.0), egui::Align2::LEFT_CENTER, truncate_dock(&format!("{} songs", eg.tracks.len()), max_c), egui::FontId::proportional(9.5), egui::Color32::from_gray(120));
  if resp.clicked() { play_list = Some((eg.tracks.clone(), false)); }
  }
  }
@@ -5432,6 +5459,17 @@ fn month_year_from_epoch(secs: u64) -> String {
  let m = if mp < 10 { mp + 3 } else { mp - 9 };
  let year = if m <= 2 { y + 1 } else { y };
  format!("{:02}/{:02}", m, year.rem_euclid(100))
+}
+
+/// Small circular ‹ › glass button used by the Home Recommended strip.
+fn rec_nav_btn(ui: &mut egui::Ui, glyph: &str) -> bool {
+ let (r, resp) = ui.allocate_exact_size(egui::Vec2::splat(22.0), egui::Sense::click());
+ let p = ui.painter();
+ let hot = resp.hovered();
+ p.circle_filled(r.center(), 10.0, egui::Color32::from_white_alpha(if hot { 30 } else { 12 }));
+ p.circle_stroke(r.center(), 10.0, egui::Stroke::new(1.0, egui::Color32::from_white_alpha(if hot { 70 } else { 36 })));
+ p.text(r.center(), egui::Align2::CENTER_CENTER, glyph, egui::FontId::proportional(13.0), egui::Color32::from_gray(210));
+ resp.clicked()
 }
 
 fn listening_stat_card(ui: &mut egui::Ui, width: f32, wash: egui::Color32, brand_tex: Option<egui::TextureId>, title: &str, value: &str, label: &str, sub: &str, name: &str, since: &str) {

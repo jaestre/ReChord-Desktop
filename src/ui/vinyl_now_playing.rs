@@ -568,7 +568,10 @@ fn paint_cassette(
     // Tape transfers from the left spool to the right as the song plays.
     let (left_wound, right_wound) = cassette_spool_radii(progress);
     // Three art spokes centred every 120°; the gaps between them show the tape.
-    let gap_half = (60.0_f32 - SPOKE_DEG * 0.5).to_radians();
+    // Each flange is 2px wider on each side (4px per flange, measured at the
+    // rim), so the art gains a little on every spoke.
+    let flange_widen = 2.0 / rim_inner_r;
+    let gap_half = (60.0_f32 - SPOKE_DEG * 0.5).to_radians() - flange_widen;
 
     for (sx, sy, phase, wound) in [
         (745.0_f32, 747.0_f32, 0.0_f32, left_wound),
