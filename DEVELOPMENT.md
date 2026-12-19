@@ -2102,3 +2102,6 @@ Source: C:\Users\JAESTER\Downloads\Compressed\Tidal Project 3.13\HOW_IT_WORKS.md
 
 
 - **v1.08b UI round 18 (2026-12-20, no cold reset):** the media rail sits 3 px further right (`rail_x` +37 instead of +34) so the buttons are not crowding the tonearm.
+
+
+- **v1.08b UI round 19 (2026-12-20, no cold reset):** the media rail keeps ~3/4 cm (about 28 px at 96 dpi) of space from the tonearm - `rail_x` is now derived from the target gap (`28 + btn_diam/2 - 0.024 R`) instead of a fixed offset, so the clearance holds at every window size.
