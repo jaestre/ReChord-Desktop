@@ -1,5 +1,8 @@
 /target
 
+# Release executables are never synced into the repo.
+*.exe
+
 installer/Output/
 .claude/
 
