@@ -35,7 +35,7 @@ use rechord_pc::ui::audio_output_sheet::show_audio_output_sheet;
 use rechord_pc::ui::audio_pipeline_modal::show_audio_pipeline_modal;
 use rechord_pc::ui::badges::{paint_source_quality, HiResBadges};
 use rechord_pc::ui::bottom_bar::show_persistent_bottom_bar;
-use rechord_pc::ui::glass_shell::{paint_circular_texture, paint_glass_card, paint_gradient_cover, paint_radial_wash, paint_sleeve, paint_vinyl, paint_wave_mark};
+use rechord_pc::ui::glass_shell::{paint_circular_texture, paint_glass_card, paint_gradient_cover, paint_radial_wash, paint_sleeve, paint_vinyl, paint_wave_mark, truncate_to_width};
 use rechord_pc::ui::explore_view::{show_explore_view, ExploreUiState};
 use rechord_pc::ui::icons::{draw_icon, IconKind};
 use rechord_pc::ui::library_view::{show_library_view, LibrarySection, LibraryUiState};
@@ -1132,7 +1132,7 @@ impl ReChordApp {
  let extras_w = (avail_w - extras_left).max(0.0);
  let more_len = albums.len() - 1;
  let fit = if more_len > 0 && extras_w > 150.0 {
- (((extras_w + 12.0) / (170.0 + 12.0)).floor() as usize).max(1).min(more_len)
+ (((extras_w + 12.0) / (240.0 + 12.0)).floor() as usize).max(1).min(more_len)
  } else {
  0
  };
@@ -1188,7 +1188,9 @@ impl ReChordApp {
  if has_badge {
  self.badges.put_audio_at(ui, egui::Rect::from_center_size(egui::Pos2::new(hero.right() - 36.0, hero.center().y), egui::Vec2::splat(38.0)));
  }
- // The strip: fixed, fair card widths so sleeves and text never collide.
+ // The strip: each card is the #1 format one notch down - sleeve left,
+ // title, a 3px-smaller vibe bubble, artist and song count - paged by the
+ // header arrows.
  if fit > 0 {
  let card_w = (extras_w - 12.0 * (fit as f32 - 1.0)) / fit as f32;
  for i in 0..fit {
@@ -1198,20 +1200,30 @@ impl ReChordApp {
  let resp = ui.interact(r, ui.id().with(("home_rec_extra", idx)), egui::Sense::click());
  p.rect_filled(r, egui::CornerRadius::same(10), if resp.hovered() { OBSIDIAN_CARD_ALT } else { OBSIDIAN_CARD });
  p.rect_stroke(r, egui::CornerRadius::same(10), egui::Stroke::new(1.0, OBSIDIAN_BORDER), egui::StrokeKind::Inside);
- let side = ((r.height() - 32.0) * 0.5).min(card_w * 0.36).clamp(44.0, 88.0);
- let sl = egui::Rect::from_min_size(egui::Pos2::new(r.left() + 10.0, r.center().y - side * 0.5), egui::Vec2::splat(side));
+ let sl = egui::Rect::from_center_size(egui::Pos2::new(r.left() + 62.0, r.center().y), egui::Vec2::splat(100.0));
  let cov = covers.get(&eg.cover_key()).map(|t| t.id());
  if cov.is_none() {
  if let Some(tr) = eg.cover_track() { if cover_req.len() < 12 && !cover_req.iter().any(|(k, _)| k == &eg.cover_key()) { cover_req.push((eg.cover_key(), tr.clone())); } }
  }
  paint_sleeve(&p, sl, cov, &eg.name.chars().next().unwrap_or('R').to_string(), RECHORD_ORANGE.gamma_multiply(0.8), egui::Color32::from_rgb(70, 40, 130), &self.palette);
- let ex = sl.right() + 8.0;
+ // Text starts past the record sticking out of the sleeve, never over it.
+ let ex = sl.right() + sl.width() / 3.0 + 8.0;
  let text_w = (r.right() - 8.0 - ex).max(24.0);
- let max_c = (text_w / 7.4).max(3.0) as usize;
- let text_clip = p.with_clip_rect(egui::Rect::from_min_max(egui::Pos2::new(ex, r.top()), egui::Pos2::new(r.right() - 6.0, r.bottom())));
- text_clip.text(egui::Pos2::new(ex, r.center().y - 13.0), egui::Align2::LEFT_CENTER, truncate_dock(&eg.name, max_c), egui::FontId::proportional(13.0), egui::Color32::WHITE);
- text_clip.text(egui::Pos2::new(ex, r.center().y + 5.0), egui::Align2::LEFT_CENTER, truncate_dock(&eg.artist, max_c), egui::FontId::proportional(10.5), egui::Color32::from_gray(150));
- text_clip.text(egui::Pos2::new(ex, r.center().y + 22.0), egui::Align2::LEFT_CENTER, truncate_dock(&format!("{} songs", eg.tracks.len()), max_c), egui::FontId::proportional(9.5), egui::Color32::from_gray(120));
+ let clip = p.with_clip_rect(egui::Rect::from_min_max(egui::Pos2::new(ex, r.top()), egui::Pos2::new(r.right() - 6.0, r.bottom())));
+ // 2 points smaller than the #1 title: the strip's text column is narrower.
+ let title_font = egui::FontId::proportional(13.5);
+ clip.text(egui::Pos2::new(ex, r.top() + 13.0), egui::Align2::LEFT_TOP, truncate_to_width(&p, &eg.name, title_font, text_w), egui::FontId::proportional(13.5), egui::Color32::WHITE);
+ // Vibe bubble: 3px shorter than the #1 chip (19 vs 22) so the feature keeps significance.
+ let eg_plays = plays_by_album.get(&eg.name).copied().unwrap_or(0);
+ let eg_pct = if total_plays > 0 { (55.0 + 44.0 * eg_plays as f32 / total_plays as f32).round() as u32 } else { 55 };
+ let chip_label = format!("{eg_pct}% VIBE MATCH");
+ let chip_w2 = (p.layout_no_wrap(chip_label.clone(), egui::FontId::proportional(8.5), egui::Color32::WHITE).size().x + 14.0).min(text_w);
+ let chip = egui::Rect::from_min_size(egui::Pos2::new(ex, r.top() + 36.0), egui::Vec2::new(chip_w2, 19.0));
+ p.rect_filled(chip, egui::CornerRadius::same(9), egui::Color32::from_rgb(24, 48, 36));
+ p.rect_stroke(chip, egui::CornerRadius::same(9), egui::Stroke::new(1.0, egui::Color32::from_rgb(60, 130, 92)), egui::StrokeKind::Inside);
+ clip.text(chip.center(), egui::Align2::CENTER_CENTER, chip_label, egui::FontId::proportional(8.5), egui::Color32::from_rgb(140, 230, 170));
+ clip.text(egui::Pos2::new(ex, r.top() + 68.0), egui::Align2::LEFT_CENTER, truncate_to_width(&p, &eg.artist, egui::FontId::proportional(12.0), text_w), egui::FontId::proportional(12.0), egui::Color32::from_gray(185));
+ clip.text(egui::Pos2::new(ex, r.top() + 88.0), egui::Align2::LEFT_CENTER, truncate_to_width(&p, &format!("{} songs", eg.tracks.len()), egui::FontId::proportional(10.5), text_w), egui::FontId::proportional(10.5), egui::Color32::from_gray(140));
  if resp.clicked() { play_list = Some((eg.tracks.clone(), false)); }
  }
  }
@@ -1243,8 +1255,11 @@ impl ReChordApp {
  cover_req.push((key.clone(), tr.clone()));
  }
  paint_sleeve(p, sleeve, cover_id, &tr.title.chars().next().unwrap_or('R').to_string(), RECHORD_ORANGE.gamma_multiply(0.8), egui::Color32::from_rgb(70, 40, 130), &self.palette);
- p.text(egui::Pos2::new(card.left() + 12.0, sleeve.bottom() + 8.0), egui::Align2::LEFT_TOP, truncate_dock(&tr.title, 22), egui::FontId::proportional(12.5), egui::Color32::WHITE);
- p.text(egui::Pos2::new(card.left() + 12.0, sleeve.bottom() + 25.0), egui::Align2::LEFT_TOP, truncate_dock(&primary_artist_name(&tr.artist), 24), egui::FontId::proportional(10.5), egui::Color32::from_gray(150));
+ // Names stop at the record's right edge: the ellipsis ends exactly
+ // where the vinyl sticking out of the sleeve ends.
+ let name_max_w = (sleeve.right() + sleeve_side / 3.0 - (card.left() + 12.0)).max(30.0);
+ p.text(egui::Pos2::new(card.left() + 12.0, sleeve.bottom() + 8.0), egui::Align2::LEFT_TOP, truncate_to_width(p, &tr.title, egui::FontId::proportional(12.5), name_max_w), egui::FontId::proportional(12.5), egui::Color32::WHITE);
+ p.text(egui::Pos2::new(card.left() + 12.0, sleeve.bottom() + 25.0), egui::Align2::LEFT_TOP, truncate_to_width(p, &primary_artist_name(&tr.artist), egui::FontId::proportional(10.5), name_max_w), egui::FontId::proportional(10.5), egui::Color32::from_gray(150));
  if resp.clicked() { shelf_clicked = Some(tr.clone()); }
  }
  });
@@ -4673,6 +4688,15 @@ impl eframe::App for ReChordApp {
  }
  AppTab::Explore => {
  self.page_header(ui, "Explore", true);
+ // Explore's mix cards share Home's Recently played art: warm the same
+ // embedded-cover loads (keyed by album) before drawing.
+ {
+ let fav_tracks: Vec<TrackEntry> = self.library.tracks.iter().filter(|t| t.favorite || t.star_rating >= 4 || t.play_count > 0).take(15).cloned().collect();
+ for t in &fav_tracks {
+ let key = format!("{}|{}|{}", t.album.trim().to_lowercase(), primary_artist_name(&t.artist).trim().to_lowercase(), t.year.clone().unwrap_or_default());
+ self.spawn_library_cover_load(key, t);
+ }
+ }
  let discord_connected = self.config.discord_rpc_enabled
  && self.discord.status_message.starts_with("Connected");
  let ex_act = show_explore_view(
@@ -4685,6 +4709,7 @@ impl eframe::App for ReChordApp {
  &self.badges,
  &self.palette,
  &mut nav,
+ &self.library_cover_tex,
  );
  if nav.back { self.go_back(); }
  if nav.forward { self.go_forward(); }

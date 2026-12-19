@@ -5,10 +5,11 @@
 
 use egui::{Align2, Color32, CornerRadius, FontId, Margin, Pos2, Rect, Sense, Stroke, Ui, Vec2};
 use crate::integrations::youtube_music::YtmSearchItem;
-use crate::library::{MediaLibrary, TrackEntry};
+use crate::library::{primary_artist_name, MediaLibrary, TrackEntry};
 use crate::ui::badges::HiResBadges;
+use crate::ui::glass_shell::{paint_sleeve, truncate_to_width};
 use crate::ui::round_glass_button;
-use crate::ui::theme::AdaptivePalette;
+use crate::ui::theme::{AdaptivePalette, OBSIDIAN_BORDER, OBSIDIAN_CARD, OBSIDIAN_CARD_ALT};
 use crate::ui::NavHeader;
 
 #[derive(Debug, Clone)]
@@ -78,6 +79,7 @@ pub fn show_explore_view(
     ui: &mut Ui, state: &mut ExploreUiState, library: &MediaLibrary,
     ytm_linked: bool, spotify_linked: bool, discord_linked: bool,
     badges: &HiResBadges, palette: &AdaptivePalette, nav: &mut NavHeader,
+    covers: &std::collections::HashMap<String, egui::TextureHandle>,
 ) -> ExploreActions {
     let mut actions = ExploreActions::default();
     egui::ScrollArea::vertical().id_salt("explore_rich_scroll").auto_shrink([false, false]).show(ui, |ui| {
@@ -196,57 +198,35 @@ pub fn show_explore_view(
         });
 
         ui.add_space(20.0);
-        // 6. FORGOTTEN FAVORITES / YOUR LIBRARY MIXES - album-art vinyl discs
-        // at the Albums-view square size, each with an always-visible centre
-        // play button (the whole disc is clickable).
+        // 6. FORGOTTEN FAVORITES / YOUR LIBRARY MIXES - identical presentation
+        // to Home's Recently played shelf: square cover, record out right,
+        // title + artist underneath, names capped at the record's edge.
         let lib_favorites: Vec<TrackEntry> = library.tracks.iter().filter(|t| t.favorite || t.star_rating >= 4 || t.play_count > 0).take(15).cloned().collect();
         if !lib_favorites.is_empty() {
-            const MIX_SIDE: f32 = 108.0;
-            let n_show = (((ui.available_width() + 12.0) / (MIX_SIDE + 12.0)).floor() as usize).clamp(1, 5).min(lib_favorites.len());
-            section_header_with_arrows(ui, "Forgotten favorites & Your Library Mixes", &mut state.forgotten_offset, lib_favorites.len().saturating_sub(n_show), None);
+            let (card_w, gap) = (168.0_f32, 12.0_f32);
+            let cols = (((ui.available_width() + gap) / (card_w + gap)).floor() as usize).clamp(1, 5).min(lib_favorites.len());
+            section_header_with_arrows(ui, "Forgotten favorites & Your Library Mixes", &mut state.forgotten_offset, lib_favorites.len().saturating_sub(cols), None);
             ui.add_space(8.0);
             ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 12.0;
-                for slot in 0..n_show {
+                ui.spacing_mut().item_spacing.x = gap;
+                for slot in 0..cols {
                     let idx = (state.forgotten_offset + slot) % lib_favorites.len();
                     let t = &lib_favorites[idx];
-                    let (rect, resp) = ui.allocate_exact_size(Vec2::new(MIX_SIDE, MIX_SIDE + 46.0), Sense::click());
-                    let c = rect.center_top() + Vec2::new(MIX_SIDE * 0.5, MIX_SIDE * 0.5);
-                    let r = MIX_SIDE * 0.5;
+                    let sleeve_side = ((card_w - 24.0) * 3.0 / 4.0).max(60.0);
+                    let (card, resp) = ui.allocate_exact_size(Vec2::new(card_w, sleeve_side + 60.0), Sense::click());
                     let painter = ui.painter().clone();
-                    // Full album art across the whole vinyl disc face.
-                    if let Some(tex) = state.card_textures.get(&t.id).or_else(|| state.card_textures.get(&t.title)) {
-                        crate::ui::glass_shell::paint_circular_texture(&painter, c, r, tex.id(), Color32::WHITE);
-                        for i in 1..=8 {
-                            painter.circle_stroke(c, r * (0.28 + i as f32 * 0.085), Stroke::new(1.0, Color32::from_white_alpha(if i % 2 == 0 { 10 } else { 5 })));
-                        }
-                    } else {
-                        painter.circle_filled(c, r, palette.button_fill.gamma_multiply(0.7));
-                        painter.circle_filled(c, r * 0.55, palette.accent.gamma_multiply(0.25));
-                    }
-                    painter.circle_stroke(c, r, Stroke::new(1.0, Color32::from_white_alpha(24)));
-                    painter.circle_stroke(c, r - 1.5, Stroke::new(1.0, Color32::from_black_alpha(60)));
-                    // Centre play button: big enough that it cannot be missed.
-                    let hot = resp.hovered();
-                    let br = if hot { 20.0 } else { 18.0 };
-                    painter.circle_filled(c, br, Color32::from_black_alpha(if hot { 190 } else { 145 }));
-                    painter.circle_stroke(c, br, Stroke::new(1.4, Color32::from_white_alpha(if hot { 240 } else { 195 })));
-                    painter.add(egui::Shape::convex_polygon(
-                        vec![
-                            c + Vec2::new(-4.5, -8.0),
-                            c + Vec2::new(-4.5, 8.0),
-                            c + Vec2::new(9.0, 0.0),
-                        ],
-                        Color32::WHITE,
-                        Stroke::NONE,
-                    ));
-                    if t.is_hi_res_video() {
-                        badges.put_video_at(ui, Rect::from_min_size(Pos2::new(rect.left() + MIX_SIDE - 26.0, rect.top() + MIX_SIDE - 26.0), Vec2::splat(22.0)));
-                    } else if t.is_hi_res_audio() {
-                        badges.put_audio_at(ui, Rect::from_min_size(Pos2::new(rect.left() + MIX_SIDE - 26.0, rect.top() + MIX_SIDE - 26.0), Vec2::splat(22.0)));
-                    }
-                    ui.painter().text(Pos2::new(rect.left() + 2.0, rect.top() + MIX_SIDE + 6.0), Align2::LEFT_TOP, truncate_ex(&t.title, 14), FontId::proportional(13.0), Color32::WHITE);
-                    ui.painter().text(Pos2::new(rect.left() + 2.0, rect.top() + MIX_SIDE + 24.0), Align2::LEFT_TOP, truncate_ex(&format!("{} · {}", t.artist, t.quality_short()), 15), FontId::proportional(11.0), Color32::from_gray(155));
+                    painter.rect_filled(card, CornerRadius::same(10), if resp.hovered() { OBSIDIAN_CARD_ALT } else { OBSIDIAN_CARD });
+                    painter.rect_stroke(card, CornerRadius::same(10), Stroke::new(1.0, OBSIDIAN_BORDER), egui::StrokeKind::Inside);
+                    let sleeve = Rect::from_min_size(card.min + Vec2::new(12.0, 12.0), Vec2::splat(sleeve_side));
+                    let cover_key = format!("{}|{}|{}", t.album.trim().to_lowercase(), primary_artist_name(&t.artist).trim().to_lowercase(), t.year.clone().unwrap_or_default());
+                    let cover_id = state.card_textures.get(&t.id)
+                        .or_else(|| state.card_textures.get(&t.title))
+                        .or_else(|| covers.get(&cover_key))
+                        .map(|tex| tex.id());
+                    paint_sleeve(&painter, sleeve, cover_id, &t.title.chars().next().unwrap_or('R').to_string(), palette.accent.gamma_multiply(0.8), Color32::from_rgb(70, 40, 130), palette);
+                    let name_max_w = (sleeve.right() + sleeve_side / 3.0 - (card.left() + 12.0)).max(30.0);
+                    painter.text(Pos2::new(card.left() + 12.0, sleeve.bottom() + 8.0), Align2::LEFT_TOP, truncate_to_width(&painter, &t.title, FontId::proportional(12.5), name_max_w), FontId::proportional(12.5), Color32::WHITE);
+                    painter.text(Pos2::new(card.left() + 12.0, sleeve.bottom() + 25.0), Align2::LEFT_TOP, truncate_to_width(&painter, &primary_artist_name(&t.artist), FontId::proportional(10.5), name_max_w), FontId::proportional(10.5), Color32::from_gray(150));
                     if resp.clicked() { actions.play_local_track = Some(t.clone()); }
                 }
             });
@@ -335,14 +315,24 @@ fn pill_btn(ui: &mut Ui, label: &str, active: bool, palette: &AdaptivePalette) -
     ui.add_sized(Vec2::new(0.0, 34.0), btn).clicked()
 }
 fn curated_quick_tile(ui: &mut Ui, label: &str, hires_logo: Option<bool>, badges: &HiResBadges, accent_gold: bool) -> bool {
-    let mut clicked = false;
-    egui::Frame::new().fill(Color32::from_rgb(24, 27, 34)).corner_radius(CornerRadius::same(10)).stroke(Stroke::new(1.0, if accent_gold { Color32::from_rgb(225, 186, 68).gamma_multiply(0.55) } else { Color32::from_white_alpha(16) })).inner_margin(Margin::symmetric(14, 8)).show(ui, |ui| {
-        let resp = ui.horizontal(|ui| {
-            match hires_logo { Some(true) => { badges.show_audio(ui, 20.0); } Some(false) => { badges.show_video(ui, 20.0); } None => {} }
-            ui.label(egui::RichText::new(label).size(13.5).strong().color(Color32::WHITE));
-        }).response.interact(Sense::click());
-        if resp.clicked() { clicked = true; }
-    });
-    clicked
+    // Same pill format as the Decades/Moods buttons, kept a size larger.
+    let font = FontId::proportional(13.0);
+    let text_w = ui.painter().layout_no_wrap(label.to_string(), font.clone(), Color32::WHITE).size().x;
+    let icon_w = if hires_logo.is_some() { 26.0 } else { 0.0 };
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(text_w + icon_w + 30.0, 38.0), Sense::click());
+    let painter = ui.painter().clone();
+    painter.rect_filled(rect, CornerRadius::same(19), if accent_gold { Color32::from_rgb(38, 34, 22) } else { Color32::from_rgb(30, 38, 56) });
+    painter.rect_stroke(rect, CornerRadius::same(19), Stroke::new(1.0, if accent_gold { Color32::from_rgb(225, 186, 68).gamma_multiply(0.55) } else { Color32::from_white_alpha(18) }), egui::StrokeKind::Inside);
+    let mut x = rect.left() + 14.0;
+    let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
+    // Painted directly: `put_*_at` allocates layout space and shifted the
+    // neighbouring pills into each other.
+    match hires_logo {
+        Some(true) => { painter.image(badges.audio_tex.id(), Rect::from_min_size(Pos2::new(x, rect.center().y - 10.0), Vec2::splat(20.0)), uv, Color32::WHITE); x += 26.0; }
+        Some(false) => { painter.image(badges.video_tex.id(), Rect::from_min_size(Pos2::new(x, rect.center().y - 10.0), Vec2::splat(20.0)), uv, Color32::WHITE); x += 26.0; }
+        None => {}
+    }
+    painter.text(Pos2::new(x, rect.center().y), Align2::LEFT_CENTER, label, font, Color32::WHITE);
+    resp.clicked()
 }
 fn truncate_ex(s: &str, max_chars: usize) -> String { if s.chars().count() <= max_chars { s.to_string() } else { let mut out: String = s.chars().take(max_chars.saturating_sub(1)).collect(); out.push('…'); out } }

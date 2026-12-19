@@ -138,10 +138,10 @@ impl VinylEngine {
     pub const STYLUS_CANTILEVER: f32 = 0.030;
 
     /// Exact solved angles (accounting for J-bend + cantilever):
-    /// - Parked (paused/stopped): `74.0°` -> the whole arm clears the disc
-    ///   (closest opaque pixel at `1.020 R`), stylus off to the side at
-    ///   `(1.203 R, 0.575 R)` (~`1.333 R` from centre), clear of the rail.
-    pub const TONEARM_PARK_DEG: f32 = 74.0;
+    /// - Parked (paused/stopped): `77.0°` -> the whole arm clears the disc,
+    ///   stylus off to the side at `(1.129 R, 0.586 R)` (~`1.272 R` from centre),
+    ///   so the resting arm never encroaches on the media buttons.
+    pub const TONEARM_PARK_DEG: f32 = 77.0;
     /// - Track start (`0:00`): `90.5°` -> stylus drops just inside the very outer edge at `0.989 R`,
     ///   so the needle tip (not its side) starts the sweep on the outer groove.
     pub const TONEARM_OUTER_DEG: f32 = 90.5;

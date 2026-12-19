@@ -313,3 +313,28 @@ pub fn truncate(s: &str, max: usize) -> String {
         out
     }
 }
+
+/// Truncates `text` with a trailing ellipsis so the rendered width never
+/// exceeds `max_w` - the ellipsis ends exactly at the limit (binary search over
+/// the character count, so wide CJK glyphs are handled too).
+pub fn truncate_to_width(p: &Painter, text: &str, font: FontId, max_w: f32) -> String {
+    let measure = |s: &str| p.layout_no_wrap(s.to_string(), font.clone(), Color32::WHITE).size().x;
+    if measure(text) <= max_w {
+        return text.to_string();
+    }
+    let chars: Vec<char> = text.chars().collect();
+    let ell_w = measure("…");
+    let (mut lo, mut hi) = (0usize, chars.len());
+    while lo < hi {
+        let mid = (lo + hi + 1) / 2;
+        let candidate: String = chars[..mid].iter().collect();
+        if measure(&candidate) + ell_w <= max_w {
+            lo = mid;
+        } else {
+            hi = mid - 1;
+        }
+    }
+    let mut out: String = chars[..lo].iter().collect();
+    out.push('…');
+    out
+}

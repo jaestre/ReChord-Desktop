@@ -367,3 +367,11 @@ This section records the complete process that took the UI from the old 1.08b gl
 - **Recommended for you:** the compact cards were mashed - variable widths squeezed into leftovers and character-count truncation that could overflow onto the sleeve. The strip is now an Explore-style paged carousel: a sticky `home_rec_offset`, circular ‹ › glass buttons in the section header, fixed fair card widths (min 170 px), and painter clip rects around each text column so it can never cross into the artwork. The #1 feature card is unchanged (snug +2 px).
 - **Forgotten favorites & Your Library Mixes:** now album-art vinyl discs at the Albums-view square size (108 px). The full cover art fills the whole disc face (circular texture) with fine groove rings and rim strokes, and an always-visible centre play button - a large white triangle on a dark circle that grows and brightens on hover - marks the click target. Previously the play glyph only appeared when no cover was cached.
 - **Cassette flanges:** each art spoke widened by 2 px per side measured at the rim (`2 / rim_inner_r` radians), i.e. 4 px per flange, 6 flanges total.
+
+### 5.26 Strip format parity, width-truncated names, pill tiles, tonearm rest (2026-12-20, no cold reset)
+
+- **Recommended strip:** each card copies the #1 format (100 px sleeve, title, vibe bubble, artist, song count); the bubble is 19 px vs #1's 22 px so #1 keeps significance, the title is 2 points smaller (13.5) and starts past the record sticking out of the sleeve.
+- **Recently played / Explore mixes:** names truncate by measured text width (`truncate_to_width`, binary search with real font metrics) so the ellipsis ends exactly at the vinyl record's right edge - CJK titles no longer run over the record.
+- **Quick tiles:** New/Top/Videos/HiRes/Clean Content use the Decades/Moods pill format at 38 px; badges are painted directly with the painter because `put_*_at` allocates layout space in a horizontal row and shoved neighbouring pills into each other.
+- **Forgotten favorites:** identical presentation to Recently played, with `library_cover_tex` passed into Explore and warmed from the same embedded-cover loads.
+- **Tonearm:** park is 77° (start 90.5° confirmed), and the record, arm and media rail move 2 px down to clear the search bar while the parked arm stays off the media buttons.
