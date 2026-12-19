@@ -280,3 +280,67 @@ This section records the complete process that took the UI from the old 1.08b gl
 #### Known rough edges
 - The photo's grey bench backdrop is faintly visible inside the spool circles.
 - Tape transfer between the spools is not yet animated by progress.
+
+
+### 5.18 Cassette: the full flange render used as-is (2026-12-19, no cold reset)
+
+#### Analysis
+- The previous pass clipped the flanges photo per spool and painted extra hubs, which (a) made the two flanges look different, (b) hid the mechanism between the spools, and (c) put a painted hub plug over the centre hole.
+- `flanges.png` is a complete render of the tape mechanism (both spools, wound tape, tape path, guide rollers, pinch roller, head block, LED, hubs with keyed holes). The tonearm precedent is to use the photo as-is, so the whole render is now drawn once, fitted into the hero and framed as a rounded card.
+- The song graphics go OVER the transparent flanges as an annular mesh per spool (album art texture when a cover is loaded, tinted otherwise), spinning with the platter angle. The annulus starts outside the hub and ends inside the flange rim, so the centre hole and the mechanism stay visible, and both spools use exactly the same inner/outer radii ("matching flange sizes").
+- Radii are source-photo pixels converted through the drawn scale (left hub (674,576), right hub (1981,650) of 2720x1530; ring 245..545 px). The first attempt forgot that conversion and drew a ring far larger than the flanges.
+
+#### Known rough edges
+- The 16 finishes only tint the art ring (Gold / Picture disc / default); the full shader face cannot be composited over an opaque photo.
+- Tape transfer between the spools is not animated by progress yet.
+
+
+### 5.19 Cassette: cut-out render, spinning spools, spool seeking (2026-12-19, no cold reset)
+
+#### Analysis
+- `flanges.png` is RGBA with its own alpha: the outer edges fade out, while the bench between the mechanism parts stays opaque. The previous pass framed it in a rounded card and drew a white art ring over each spool - both wrong: the card is not the asset, and the white rings hid a spool that was already right.
+- The wound tape is baked into the render, so its thickness cannot change without re-rendering the mechanism. The moving parts that CAN be animated are the spools themselves.
+
+#### What was done
+- The render is drawn exactly as supplied - its own alpha, no card, no backdrop, no white overlays - at 80% of the hero fit (20% smaller), still proportional to the stage.
+- Each spool is overlaid with a rotating circular sample of the same photo (soft outer edge so it blends back into the render), spinning with the platter angle at 2.5x plus a per-spool phase and a track-position offset. The tape grooves, windows, hub and its keyed hole all keep the render's own look and stay centred - nothing is plugged over the hole.
+- Dragging the left spool spins it and seeks: the angle swept maps to track position (six turns = the whole track), mirroring the tonearm's drag-to-seek on the vinyl.
+
+#### Known rough edges
+- The wound-tape amount is baked into the render; animating it needs the mechanism split into layers (tape ring, flange, hub) at asset level.
+- The spool spin uses the same photo rotated, so the visible motion is subtle by design (the tape is nearly radially symmetric).
+
+
+### 5.20 Flat tonearm and flange assets (2026-12-19, no cold reset)
+
+#### Analysis
+- Both assets were replaced with flat top-down renders (2720x1530 RGBA): the tonearm now hangs straight down from its gimbal, and the flanges render has no bench at all - two clean spools side by side with the tape path above them.
+- Flat renders make the geometry measurable: the tonearm pivot is the centre of the round base, and the stylus is the bottom-most opaque pixel; the flange hubs are the keyed holes at the centres of the metal discs.
+
+#### Measurements
+- Tonearm: pivot (1373, 320), stylus tip (1378, 1453) in the 2720x1530 source. A half-size derived copy (`tonearm_flat.png`, 1360x765, pivot (686.5, 160), stylus (689, 726.5)) keeps the binary lean - 127 KB instead of 5.7 MB.
+- Flanges: hub centres (745, 747) and (1934, 745), flange radius ~470 px. The derived `flanges_mechanism.png` (1024x576) was regenerated from the new render.
+
+#### Code
+- `TONEARM_PNG` points at `tonearm_flat.png` and the image constants/pivot/stylus were updated; the existing rigid-body mapping (image vector -> world stylus vector) needed no changes.
+- The cassette spin fans now rotate around the new hub centres with a 470 px sampling radius; the left-spool seek area was resized to the new spool.
+
+#### Known rough edges
+- The tonearm pivot base sits close to the search pill at small window heights.
+
+
+### 5.21 Spool animation spec, tape transfer, cassette placement (2026-12-19, no cold reset)
+
+#### Analysis
+- `assets/Spool.gif` (30 frames) shows the intended behaviour: at the start the left spool is full and the right nearly empty; by the end the right is full. The wound tape transfers at constant cross-section.
+- `OpenGL.rs` at the project root is a test specification, not renderer code. It pins the exact API: `cassette_spool_radii(progress)`, `wrap_angle_delta(a0, a1)`, `apply_left_spool_drag_rewind(progress, a0, a1)` and `CASSETTE_HUB_R` / `CASSETTE_TAPE_MAX_R` / `CASSETTE_TAPE_MIN_R`. Turning the left spool one full CCW turn rewinds 25% of the track.
+
+#### Implementation
+- The spec'd constants and functions now live in `src/ui/vinyl_renderer.rs` (module level, since the spec imports them as free items): spool radii sweep quarter-circle so `left^2 + right^2` is constant and both are equal at the midpoint; `wrap_angle_delta` returns the shortest signed delta across -PI/+PI; the rewind applies 25% per turn.
+- `OpenGL.rs`'s test was incorporated as `tests/cassette_spool_spec.rs`, so `cargo test` now enforces the behaviour.
+- The cassette view uses the spec every frame: the baked wound ring of the render is covered, then the live ring is drawn from the current spool radius (with grooves), the spinning flange sample and the photo hub (keyed hole intact) sit on top.
+- The left spool drag feeds `apply_left_spool_drag_rewind` (angle deltas from the drag), replacing the earlier ad-hoc six-turn mapping.
+- The mechanism was moved 10 px left so the right spool no longer crowds the media controls.
+
+#### Known rough edges
+- The cover disc over the baked tape is a flat dark fill, so the spool interior is flatter than the photo.
