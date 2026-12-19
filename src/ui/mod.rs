@@ -6,8 +6,17 @@ pub mod video_player_view; pub mod vinyl_appearance_view; pub mod vinyl_now_play
 pub mod vinyl_renderer; pub mod ytm_view;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum PlayerLayout { Vinyl, Poster }
-impl PlayerLayout { pub fn toggle(self) -> Self { match self { Self::Vinyl => Self::Poster, Self::Poster => Self::Vinyl } } }
+pub enum PlayerLayout { Vinyl, Poster, Cassette }
+impl PlayerLayout {
+    /// Cycles Vinyl -> Poster -> Cassette -> Vinyl.
+    pub fn toggle(self) -> Self {
+        match self {
+            Self::Vinyl => Self::Poster,
+            Self::Poster => Self::Cassette,
+            Self::Cassette => Self::Vinyl,
+        }
+    }
+}
 
 /// v1.08b: circular glass icon button shared by the nav header and the
 /// Explore carousels, so every ‹ › / refresh control looks identical.

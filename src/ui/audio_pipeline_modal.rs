@@ -15,7 +15,7 @@ pub fn show_audio_pipeline_modal(ctx: &egui::Context, open: &mut bool, snap: &Pi
         .fixed_size(Vec2::new(450.0, 595.0))
         .frame(
             egui::Frame::window(&ctx.style())
-                .fill(Color32::from_rgb(24, 24, 26))
+                .fill(Color32::from_rgba_unmultiplied(24, 26, 30, 205))
                 .corner_radius(CornerRadius::same(22))
                 .stroke(Stroke::new(1.0, Color32::from_white_alpha(28)))
                 .inner_margin(Margin::same(20)),
@@ -47,7 +47,7 @@ pub fn show_audio_pipeline_modal(ctx: &egui::Context, open: &mut bool, snap: &Pi
             };
 
             egui::Frame::new()
-                .fill(Color32::from_rgb(34, 34, 38))
+                .fill(Color32::from_rgba_unmultiplied(46, 49, 55, 210))
                 .corner_radius(CornerRadius::same(16))
                 .stroke(Stroke::new(1.0, Color32::from_white_alpha(18)))
                 .inner_margin(Margin::same(16))

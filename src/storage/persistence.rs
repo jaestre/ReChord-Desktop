@@ -24,6 +24,8 @@ pub struct AppConfig {
     pub vinyl_color_mode_index: usize,
     pub vinyl_custom_color: [f32; 3],
     pub layout_is_poster: bool,
+    #[serde(default)]
+    pub layout_is_cassette: bool,
     pub lyrics_offset_ms: i32,
     #[serde(default = "default_true")]
     pub romanize_cjk_lyrics: bool,
@@ -91,7 +93,7 @@ impl Default for AppConfig {
             active_device_id: None, prefer_exclusive_usb: true, release_exclusive_on_pause: true,
             per_dac_volume: HashMap::new(), dac_lead_in_silence_ms: 400, vinyl_full_disc_mode: true,
             vinyl_finish_index: 12, vinyl_color_mode_index: 0, vinyl_custom_color: [0.35, 0.24, 0.72],
-            layout_is_poster: false, lyrics_offset_ms: 0, romanize_cjk_lyrics: true,
+            layout_is_poster: false, layout_is_cassette: false, lyrics_offset_ms: 0, romanize_cjk_lyrics: true,
             library_sort_mode: LibrarySortMode::TitleAsc, listen_together_enabled: true,
             accounts_v09_reset_done: false, accounts_v093_reset_done: false, prefinal_v096_reset_done: false,
             prefinal_v097_reset_done: false, clean_state_build: 0, listen_together_port: 48731,
