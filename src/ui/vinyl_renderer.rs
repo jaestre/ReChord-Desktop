@@ -5,9 +5,10 @@ use eframe::egui_glow;
 use eframe::glow::{self, HasContext};
 use egui::{Color32, Pos2, Rect, Stroke, Ui, Vec2};
 
-/// Photographic tonearm asset (`assets/quality/Tonearm.png`, 1024x1536) with
-/// the gimbal pivot at ~(819, 250) and the stylus tip at ~(392, 1478).
-const TONEARM_PNG: &[u8] = include_bytes!("../../assets/quality/Tonearm.png");
+/// Flat top-down tonearm asset (`assets/quality/tonearm_flat.png`, 1360x765 -
+/// half of the 2720x1530 source) with the gimbal pivot at (686.5, 160) and
+/// the stylus tip at (689, 726.5).
+const TONEARM_PNG: &[u8] = include_bytes!("../../assets/quality/tonearm_flat.png");
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum VinylColorMode {
@@ -132,8 +133,10 @@ impl VinylEngine {
     pub const STYLUS_CANTILEVER: f32 = 0.030;
 
     /// Exact solved angles (accounting for J-bend + cantilever):
-    /// - Parked (paused/stopped): `86.23°` -> stylus rests cleanly off-disc at `1.080 R`.
-    pub const TONEARM_PARK_DEG: f32 = 86.23;
+    /// - Parked (paused/stopped): `74.0°` -> the whole arm clears the disc
+    ///   (closest opaque pixel at `1.020 R`), stylus off to the side at
+    ///   `(1.203 R, 0.575 R)` (~`1.333 R` from centre), clear of the rail.
+    pub const TONEARM_PARK_DEG: f32 = 74.0;
     /// - Track start (`0:00`): `92.55°` -> stylus drops RIGHT on the very outer edge at `0.945 R`!
     pub const TONEARM_OUTER_DEG: f32 = 92.55;
     /// - Track end (`100%`): `116.31°` -> sweeps to inner run-out groove at `0.425 R` (outside `0.37 R` label).
@@ -255,10 +258,10 @@ impl VinylEngine {
         let (wx, wy) = Self::stylus_disc_coords_normalized(self.tonearm_angle_deg);
         let stylus = Pos2::new(disc_center.x + wx * r, disc_center.y + wy * r);
 
-        const IMG_W: f32 = 1024.0;
-        const IMG_H: f32 = 1536.0;
-        let pivot_img = Pos2::new(819.0, 250.0);
-        let stylus_img = Pos2::new(392.0, 1478.0);
+        const IMG_W: f32 = 1360.0;
+        const IMG_H: f32 = 765.0;
+        let pivot_img = Pos2::new(686.5, 160.0);
+        let stylus_img = Pos2::new(689.0, 726.5);
 
         let img_v = stylus_img - pivot_img;
         let world_v = stylus - pivot;
@@ -702,4 +705,38 @@ unsafe fn compile_shader(gl: &glow::Context, kind: u32, src: &str) -> glow::Shad
         gl.get_shader_info_log(shader)
     );
     shader
+}
+
+/// Shortest signed angle from `a0` to `a1`, wrapping cleanly across -PI/+PI.
+pub fn wrap_angle_delta(a0: f32, a1: f32) -> f32 {
+    let mut d = a1 - a0;
+    while d > std::f32::consts::PI { d -= TAU; }
+    while d < -std::f32::consts::PI { d += TAU; }
+    d
+}
+
+/// Rewinds the track when the left spool is spun by hand: one full
+/// counter-clockwise turn = 25% of the track. Returns `(new_progress, delta)`.
+pub fn apply_left_spool_drag_rewind(progress: f32, a0: f32, a1: f32) -> (f32, f32) {
+    let d = wrap_angle_delta(a0, a1);
+    ((progress + d / TAU * 0.25).clamp(0.0, 1.0), d)
+}
+
+/// Cassette spool geometry, in units of the spool's flange radius.
+pub const CASSETTE_HUB_R: f32 = 0.34;
+pub const CASSETTE_TAPE_MAX_R: f32 = 0.62;
+pub const CASSETTE_TAPE_MIN_R: f32 = 0.36;
+
+/// Wound-tape radii `(left, right)` for a track progress. Tape volume is
+/// conserved (`left^2 + right^2` is constant), so the left spool empties
+/// exactly as the right one fills - the behaviour shown in Spool.gif.
+pub fn cassette_spool_radii(progress: f32) -> (f32, f32) {
+    let p = progress.clamp(0.0, 1.0);
+    let t = p * std::f32::consts::FRAC_PI_2;
+    let (s, c) = t.sin_cos();
+    let (mx, mn) = (CASSETTE_TAPE_MAX_R, CASSETTE_TAPE_MIN_R);
+    (
+        (mx * mx * c * c + mn * mn * s * s).sqrt(),
+        (mx * mx * s * s + mn * mn * c * c).sqrt(),
+    )
 }

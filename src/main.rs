@@ -59,11 +59,13 @@ use rechord_pc::ui::vinyl_renderer::{
 use rechord_pc::ui::{AppTab, NavHeader, PlayerLayout};
 use rechord_pc::video::VideoPlaybackEngine;
 
-/// v1.08b nav artwork: the library glyph sheet and the explorer scope.
-/// `glyphs/library.png` is the official Media Library icon (three rounded
-/// squares; the sheet carries it at several sizes and the loader keeps the
-/// largest band).
-const LIBRARY_NAV_PNG: &[u8] = include_bytes!("../assets/icon/glyphs/library.png");
+/// v1.08b nav artwork: the official crate glyph sheet (`assets/icon/libary.png`)
+/// extracted to `glyphs/library_crate_{master_512,64,32}.png`. The side rail
+/// uses the 64px UI-button glyph and the mobile tab bar the 32px toolbar glyph;
+/// both carry their own alpha so the loader keeps the crate intact and tints it
+/// with the active/inactive nav colour.
+const LIBRARY_NAV_PNG: &[u8] = include_bytes!("../assets/icon/glyphs/library_crate_64.png");
+const LIBRARY_TOOLBAR_PNG: &[u8] = include_bytes!("../assets/icon/glyphs/library_crate_32.png");
 const EXPLORE_NAV_PNG: &[u8] = include_bytes!("../assets/icon/explorer.png");
 
 fn load_window_icon() -> std::sync::Arc<egui::IconData> {
@@ -908,7 +910,7 @@ impl ReChordApp {
  let fg = if sel { egui::Color32::WHITE } else { egui::Color32::from_rgb(148, 163, 196) };
  let icon_pos = egui::Pos2::new(rect.center().x, rect.center().y - 9.0);
  let custom_icon = match tab {
- AppTab::Library => rechord_pc::ui::icons::icon_image_texture(ui.ctx(), "nav_library_png", LIBRARY_NAV_PNG, [0, 0, 0]).map(|t| (t, fg)),
+ AppTab::Library => rechord_pc::ui::icons::icon_image_texture(ui.ctx(), "nav_library_png_mobile", LIBRARY_TOOLBAR_PNG, [0, 0, 0]).map(|t| (t, fg)),
  AppTab::Explore => rechord_pc::ui::icons::icon_image_texture(ui.ctx(), "nav_explore_png", EXPLORE_NAV_PNG, [0, 0, 0]).map(|t| (t, fg)),
  _ => None,
  };

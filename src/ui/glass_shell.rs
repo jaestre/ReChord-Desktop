@@ -163,16 +163,42 @@ pub fn paint_vinyl(
 
 /// A soft two-tone gradient tile used for covers without downloaded artwork.
 pub fn paint_gradient_cover(p: &Painter, rect: Rect, letter: &str, a: Color32, b: Color32) {
+    paint_gradient_cover_radius(p, rect, letter, a, b, 14);
+}
+
+/// Same gradient tile with an explicit corner radius. `0` gives a crisp square
+/// sleeve so a record painted behind it can never peek around rounded corners,
+/// and each band only rounds its true outer corners (no mid-cover notches).
+pub fn paint_gradient_cover_radius(
+    p: &Painter,
+    rect: Rect,
+    letter: &str,
+    a: Color32,
+    b: Color32,
+    radius: u8,
+) {
     let mid = Color32::from_rgba_unmultiplied(
         ((a.r() as u16 + b.r() as u16) / 2) as u8,
         ((a.g() as u16 + b.g() as u16) / 2) as u8,
         ((a.b() as u16 + b.b() as u16) / 2) as u8,
         255,
     );
-    p.rect_filled(rect, CornerRadius::same(14), a);
+    let top_r = CornerRadius {
+        nw: radius,
+        ne: radius,
+        sw: 0,
+        se: 0,
+    };
+    let bot_r = CornerRadius {
+        nw: 0,
+        ne: 0,
+        sw: radius,
+        se: radius,
+    };
+    p.rect_filled(rect, CornerRadius::same(radius), a);
     p.rect_filled(
         Rect::from_min_max(rect.min, Pos2::new(rect.max.x, rect.min.y + rect.height() * 0.55)),
-        CornerRadius::same(14),
+        top_r,
         mid,
     );
     p.rect_filled(
@@ -180,7 +206,7 @@ pub fn paint_gradient_cover(p: &Painter, rect: Rect, letter: &str, a: Color32, b
             Pos2::new(rect.min.x, rect.min.y + rect.height() * 0.45),
             rect.max,
         ),
-        CornerRadius::same(14),
+        bot_r,
         b,
     );
     p.text(
@@ -266,11 +292,12 @@ pub fn paint_sleeve(
     let disc_r = side * 0.5;
     let disc_c = Pos2::new(sleeve.right() - disc_r / 3.0, sleeve.center().y);
     paint_photo_record(p, disc_c, disc_r, None);
-    // Sleeve.
+    // Sleeve: square in both cases so it fully covers the record behind it
+    // (a rounded gradient cover used to expose the record at its corners).
     if let Some(tex) = cover {
         p.image(tex, sleeve, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
     } else {
-        paint_gradient_cover(p, sleeve, letter, a, b);
+        paint_gradient_cover_radius(p, sleeve, letter, a, b, 0);
     }
 }
 

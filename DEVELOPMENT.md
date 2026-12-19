@@ -2066,3 +2066,15 @@ Source: C:\Users\JAESTER\Downloads\Compressed\Tidal Project 3.13\HOW_IT_WORKS.md
 
 
 - **v1.08b UI round 6 (2026-12-19, no cold reset):** cassette spools shrunk 30% (radius 28% of the hero) and re-centred symmetrically around the stage. The spool mechanism now uses the photographic `flanges.png` (embedded as a 1024x576 derived copy, clipped to each spool via a textured fan, ~51% alpha) over the vinyl shader song face, so the album art and all 16 finishes show through the transparent flange; hub UV centres measured at (674,576) and (1981,650) of 2720x1530. Painted hub screws and the tape path stay on top.
+
+
+- **v1.08b UI round 7 (2026-12-19, no cold reset):** cassette mode now draws the complete `flanges.png` render once (rounded card, fitted to the hero) instead of clipping it per spool, so both spools, the tape path, rollers, head and keyed hub holes are preserved. The album-art ring is an annulus over each flange with identical radii (source px converted through the drawn scale), spinning with the platter angle. No more painted hub plug over the centre hole. Repo upload intentionally skipped until the user signs off.
+
+
+- **v1.08b UI round 8 (2026-12-19, no cold reset):** cassette mode draws the flanges render as supplied (own alpha, no card, no white rings) at 80% of the hero fit. Each spool carries a rotating photo sample (soft outer edge) spun from the platter angle, and dragging the left spool seeks the track (six turns = full track), mirroring the tonearm drag. Wound-tape animation remains impossible from a flat render and is documented. No repo upload.
+
+
+- **v1.08b UI round 9 (2026-12-19, no cold reset):** the user supplied flat top-down tonearm and flanges renders. Re-measured geometry: tonearm pivot (1373,320), stylus (1378,1453) of 2720x1530, embedded as a half-size derived `tonearm_flat.png`; flange hubs (745,747) and (1934,745) with a 470px flange radius, and `flanges_mechanism.png` regenerated. The rigid-body tonearm mapping and the spool spin/seek fans were re-pointed at the new numbers. No repo upload.
+
+
+- **v1.08b UI round 10 (2026-12-19, no cold reset):** implemented the OpenGL.rs spool spec in `vinyl_renderer` (`cassette_spool_radii`, `wrap_angle_delta`, `apply_left_spool_drag_rewind`, hub/tape constants) and added the spec as `tests/cassette_spool_spec.rs`. The cassette view draws the live wound-tape radii (left empties, right fills, conserved area - matches Spool.gif), the left spool drag rewinds 25% per turn, and the mechanism moved 10 px left clear of the media controls.
