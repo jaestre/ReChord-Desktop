@@ -1,0 +1,200 @@
+use eframe::glow;
+use egui::{Align2, Color32, CornerRadius, FontId, Margin, Pos2, Rect, Sense, Stroke, Ui, Vec2};
+
+use crate::ui::theme::AdaptivePalette;
+use crate::ui::vinyl_renderer::{VinylColorMode, VinylEngine, VinylFinish};
+
+/// 1:1 desktop port of the `Vinyl.zip` Vinyl Appearance customization view:
+/// - Large live spinning preview card with rigid pivoting tonearm
+/// - 3-segment color mode pill (`Black | Match album art | Custom`) + RGB swatch picker
+/// - 3-column grid of ALL 16 record finishes with live GPU preview thumbnails
+pub fn show_vinyl_appearance_modal(
+    ctx: &egui::Context,
+    open: &mut bool,
+    vinyl: &mut VinylEngine,
+    palette: &AdaptivePalette,
+    album_gl_tex: Option<glow::Texture>,
+) {
+    if !*open {
+        return;
+    }
+
+    let album_cols = [
+        palette.vinyl_primary,
+        palette.vinyl_secondary,
+        palette.vinyl_highlight,
+    ];
+
+    egui::Window::new("Vinyl appearance")
+        .title_bar(false)
+        .collapsible(false)
+        .resizable(false)
+        .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
+        .fixed_size(Vec2::new(470.0, 680.0))
+        .frame(
+            egui::Frame::window(&ctx.style())
+                .fill(Color32::from_rgb(14, 14, 16))
+                .corner_radius(CornerRadius::same(24))
+                .stroke(Stroke::new(1.0, Color32::from_white_alpha(26)))
+                .inner_margin(Margin::same(20)),
+        )
+        .show(ctx, |ui| {
+            // Header
+            ui.horizontal(|ui| {
+                ui.label(
+                    egui::RichText::new("Vinyl appearance")
+                        .size(22.0)
+                        .strong()
+                        .color(Color32::WHITE),
+                );
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui
+                        .add(
+                            egui::Button::new(egui::RichText::new("Done").size(13.0).strong())
+                                .corner_radius(CornerRadius::same(14)),
+                        )
+                        .clicked()
+                    {
+                        *open = false;
+                    }
+                });
+            });
+
+            ui.add_space(12.0);
+
+            // 1. Live Turntable Preview Card
+            egui::Frame::new()
+                .fill(Color32::from_rgb(38, 32, 34))
+                .corner_radius(CornerRadius::same(20))
+                .stroke(Stroke::new(1.0, Color32::from_white_alpha(20)))
+                .show(ui, |ui| {
+                    let (preview_rect, _) =
+                        ui.allocate_exact_size(Vec2::new(430.0, 224.0), Sense::hover());
+                    let disc_r = 92.0;
+                    let disc_center = Pos2::new(preview_rect.center().x - 16.0, preview_rect.center().y);
+                    let disc_rect = Rect::from_center_size(disc_center, Vec2::splat(disc_r * 2.0));
+                    vinyl.paint_disc_in_rect(ui, disc_rect, None, None, album_cols, album_gl_tex);
+                    vinyl.paint_rigid_tonearm(ui.painter(), disc_center, disc_r);
+                });
+
+            ui.add_space(14.0);
+
+            // 2. 3-Segment Color Mode Selector: Black | Match album art | Custom
+            egui::Frame::new()
+                .fill(Color32::from_rgb(24, 24, 28))
+                .corner_radius(CornerRadius::same(14))
+                .inner_margin(Margin::same(4))
+                .show(ui, |ui| {
+                    ui.columns(3, |cols| {
+                        for (idx, mode) in VinylColorMode::ALL.iter().enumerate() {
+                            let selected = vinyl.color_mode == *mode;
+                            let btn = egui::Button::new(
+                                egui::RichText::new(mode.label())
+                                    .size(13.0)
+                                    .strong()
+                                    .color(if selected {
+                                        Color32::WHITE
+                                    } else {
+                                        Color32::from_gray(155)
+                                    }),
+                            )
+                            .fill(if selected {
+                                Color32::from_rgb(44, 44, 52)
+                            } else {
+                                Color32::TRANSPARENT
+                            })
+                            .corner_radius(CornerRadius::same(10));
+
+                            if cols[idx]
+                                .add_sized(Vec2::new(cols[idx].available_width(), 32.0), btn)
+                                .clicked()
+                            {
+                                vinyl.color_mode = *mode;
+                            }
+                        }
+                    });
+                });
+
+            if vinyl.color_mode == VinylColorMode::Custom {
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    ui.label(egui::RichText::new("Custom vinyl press color:").size(12.5).color(Color32::from_gray(190)));
+                    ui.color_edit_button_rgb(&mut vinyl.custom_color);
+                });
+            }
+
+            ui.add_space(14.0);
+            ui.label(
+                egui::RichText::new("Record finish (16 styles)")
+                    .size(15.0)
+                    .strong()
+                    .color(Color32::WHITE),
+            );
+            ui.add_space(8.0);
+
+            // 3. Scrollable 3-Column Grid of All 16 Finishes from Vinyl.zip
+            egui::ScrollArea::vertical()
+                .max_height(280.0)
+                .show(ui, |ui| {
+                    let card_w = 132.0;
+                    let card_h = 112.0;
+                    for row in VinylFinish::ALL.chunks(3) {
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 10.0;
+                            for &finish in row {
+                                let selected = vinyl.finish == finish;
+                                let (rect, resp) =
+                                    ui.allocate_exact_size(Vec2::new(card_w, card_h), Sense::click());
+
+                                let stroke = if selected {
+                                    Stroke::new(2.0, Color32::WHITE)
+                                } else if resp.hovered() {
+                                    Stroke::new(1.0, Color32::from_white_alpha(80))
+                                } else {
+                                    Stroke::new(1.0, Color32::from_white_alpha(20))
+                                };
+
+                                ui.painter().rect_filled(
+                                    rect,
+                                    CornerRadius::same(16),
+                                    Color32::from_rgb(24, 24, 28),
+                                );
+                                ui.painter().rect_stroke(
+                                    rect,
+                                    CornerRadius::same(16),
+                                    stroke,
+                                    egui::StrokeKind::Inside,
+                                );
+
+                                // Live GPU thumbnail of this exact finish
+                                let thumb_rect = Rect::from_center_size(
+                                    Pos2::new(rect.center().x, rect.top() + 44.0),
+                                    Vec2::splat(64.0),
+                                );
+                                vinyl.paint_disc_in_rect(
+                                    ui,
+                                    thumb_rect,
+                                    Some(finish),
+                                    Some(0.45),
+                                    album_cols,
+                                    album_gl_tex,
+                                );
+
+                                ui.painter().text(
+                                    Pos2::new(rect.center().x, rect.bottom() - 18.0),
+                                    Align2::CENTER_CENTER,
+                                    finish.label(),
+                                    FontId::proportional(12.5),
+                                    Color32::WHITE,
+                                );
+
+                                if resp.clicked() {
+                                    vinyl.finish = finish;
+                                }
+                            }
+                        });
+                        ui.add_space(10.0);
+                    }
+                });
+        });
+}

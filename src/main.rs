@@ -60,7 +60,10 @@ use rechord_pc::ui::{AppTab, NavHeader, PlayerLayout};
 use rechord_pc::video::VideoPlaybackEngine;
 
 /// v1.08b nav artwork: the illustrated library crate and the explorer scope.
-const LIBRARY_NAV_PNG: &[u8] = include_bytes!("../assets/icon/records_library.png");
+/// `records_library_icon.png` is the line-art redraw that matches the other
+/// nav glyphs and is the official Media Library icon; the original coloured
+/// artwork is kept beside it.
+const LIBRARY_NAV_PNG: &[u8] = include_bytes!("../assets/icon/records_library_icon.png");
 const EXPLORE_NAV_PNG: &[u8] = include_bytes!("../assets/icon/explorer.png");
 
 fn load_window_icon() -> std::sync::Arc<egui::IconData> {
@@ -795,7 +798,7 @@ impl ReChordApp {
  let fg = if sel { egui::Color32::from_rgb(244, 247, 255) } else { egui::Color32::from_rgb(148, 163, 196) };
  let icon_pos = egui::Pos2::new(rect.left() + 20.0, rect.center().y);
  let custom_icon = match tab {
- AppTab::Library => rechord_pc::ui::icons::icon_image_texture(ui.ctx(), "nav_library_png", LIBRARY_NAV_PNG, [255, 255, 255]).map(|t| (t, egui::Color32::WHITE)),
+ AppTab::Library => rechord_pc::ui::icons::icon_image_texture(ui.ctx(), "nav_library_png", LIBRARY_NAV_PNG, [0, 0, 0]).map(|t| (t, fg)),
  AppTab::Explore => rechord_pc::ui::icons::icon_image_texture(ui.ctx(), "nav_explore_png", EXPLORE_NAV_PNG, [0, 0, 0]).map(|t| (t, fg)),
  _ => None,
  };
@@ -903,7 +906,7 @@ impl ReChordApp {
  let fg = if sel { egui::Color32::WHITE } else { egui::Color32::from_rgb(148, 163, 196) };
  let icon_pos = egui::Pos2::new(rect.center().x, rect.center().y - 9.0);
  let custom_icon = match tab {
- AppTab::Library => rechord_pc::ui::icons::icon_image_texture(ui.ctx(), "nav_library_png", LIBRARY_NAV_PNG, [255, 255, 255]).map(|t| (t, egui::Color32::WHITE)),
+ AppTab::Library => rechord_pc::ui::icons::icon_image_texture(ui.ctx(), "nav_library_png", LIBRARY_NAV_PNG, [0, 0, 0]).map(|t| (t, fg)),
  AppTab::Explore => rechord_pc::ui::icons::icon_image_texture(ui.ctx(), "nav_explore_png", EXPLORE_NAV_PNG, [0, 0, 0]).map(|t| (t, fg)),
  _ => None,
  };

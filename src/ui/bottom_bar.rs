@@ -100,7 +100,7 @@ pub fn show_persistent_bottom_bar(
     // CENTER: transport + progress
     // ---------------------------------------------------------------------
     let center_x = full.center().x;
-    let ctrl_y = full.top() + 26.0;
+    let ctrl_y = full.top() + 27.0;
     let repeat_icon = IconKind::from_repeat_mode(repeat_mode);
     let controls = [
         (-104.0_f32, IconKind::Shuffle, if shuffle { "Shuffle: ON" } else { "Shuffle: OFF" }, shuffle),
@@ -111,11 +111,11 @@ pub fn show_persistent_bottom_bar(
     ];
     for (idx, (dx, icon, tip, active)) in controls.iter().enumerate() {
         let pos = Pos2::new(center_x + dx, ctrl_y);
-        let r = Rect::from_center_size(pos, Vec2::splat(if idx == 2 { 44.0 } else { 30.0 }));
+        let r = Rect::from_center_size(pos, Vec2::splat(if idx == 2 { 32.0 } else { 30.0 }));
         let resp = ui.interact(r, ui.id().with(("bar_ctrl", idx)), Sense::click()).on_hover_text(*tip);
         if idx == 2 {
-            painter.circle_filled(pos, 22.0, Color32::WHITE);
-            draw_icon(&painter, *icon, pos, if is_playing { 10.0 } else { 11.5 }, Color32::from_rgb(14, 18, 30));
+            painter.circle_filled(pos, 16.0, Color32::WHITE);
+            draw_icon(&painter, *icon, pos, if is_playing { 8.5 } else { 9.5 }, Color32::from_rgb(14, 18, 30));
         } else {
             if resp.hovered() { painter.circle_filled(pos, 15.0, Color32::from_white_alpha(12)); }
             draw_icon(&painter, *icon, pos, 9.0, if *active { orange } else { Color32::from_gray(175) });

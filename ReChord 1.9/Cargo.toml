@@ -1,0 +1,42 @@
+[package]
+name = "rechord-pc"
+version = "1.9.0"
+edition = "2021"
+description = "ReChord PC v1.9 - Bit-Perfect Audiophile Windows Desktop Player with WASAPI Exclusive USB DAC engine, 64-bit Peace PEQ with DAC-aware AutoEQ tuning, Windows DPAPI vault, Exact Language/Version-Verified Lossless TIDAL Add-on, Classic/Mobile UI switching, YouTube Music homescreen import with per-shelf toggles, Video Radio in the Play Queue with pre-buffered video playback, Smart Playlists, Visible UI 100-Song Non-Repeat Smart Shuffle, On-Demand Add-on Priority Ordering & Switches, Context-Aware Play Queue Library Button, Fast Cached YouTube Music Video Search & 50-Video Radio Auto-Queue, Synced Lyrics, and BitChord-Conformant Listen Together"
+
+[lib]
+name = "rechord_pc"
+path = "src/lib.rs"
+
+[[bin]]
+name = "rechord"
+path = "src/main.rs"
+
+[dependencies]
+eframe = { version = "0.31", features = ["glow"] }
+egui = "0.31"
+symphonia = { version = "0.5", features = ["all"] }
+crossbeam-channel = "0.5"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+dirs = "6"
+walkdir = "2"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "gif"] }
+rfd = "0.15"
+ureq = { version = "2", features = ["json"] }
+discord-rich-presence = "=1.1.0"
+aes-gcm = "0.10"
+rusqlite = { version = "0.32", features = ["bundled"] }
+tungstenite = { version = "0.24", features = ["native-tls"] }
+
+[target.'cfg(windows)'.dependencies]
+wasapi = "=0.27.0"
+windows-sys = { version = "0.59", features = ["Win32_Security_Cryptography", "Win32_Foundation"] }
+windows = { version = "0.59", features = ["Foundation", "Foundation_Collections", "Media_SpeechSynthesis", "Media_SpeechRecognition", "Media_Playback", "Media_Core", "Storage_Streams"] }
+
+[features]
+# Spoken feedback for voice commands (build 1.07b). Off = 1.07a.
+tts = []
+
+[build-dependencies]
+winresource = "0.1"
