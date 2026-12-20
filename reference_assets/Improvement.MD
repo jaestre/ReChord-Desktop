@@ -443,3 +443,17 @@ This section records the complete process that took the UI from the old 1.08b gl
 - **Dropdown corners:** `menu_corner_radius` raised from 6 to 12 so popups show no squared edges.
 - **Home = YouTube Music home:** `fetch_ytm_home_sections` (FEmusic_home) feeds the Home tab 1:1 - every shelf in feed order with 150 px cards, per-shelf ‹ › paging, thumbnails via the shared cover cache, and click-to-play; local shelves show until it loads or if it fails (with Retry).
 - **Spec harness fix:** `gpu_memory_budget_spec` bounded `paint_composite` with the next `fn destroy(` after it (the renderer-wide destroy sits above it and made the slice panic).
+
+### 5.38 v1.11 black-screen fix merge (2026-12-20, no cold reset, not uploaded)
+
+- The follow-up `ReChord-Desktop-main` tree fixes v1.11 only showing a black screen and brings several feature changes.
+- It comes from an older lineage, so a plain copy would have reverted the last round's UI fixes. The seven affected files (main.rs, ui/mod.rs, overflow_menu.rs, poster_layout.rs, settings_view.rs, theme.rs, vinyl_now_playing.rs) were 3-way merged with `git merge-file` against the previous merge base - zero conflicts, both change sets intact.
+- Rebuilt as `ReChord PC v1.11` (no cold reset). The push to the repo is held until the rebuilt app is verified. `cargo test --all-targets` PASS (30 tests).
+
+### 5.39 v1.11 black screen: FBO left bound by the glass optimizer (2026-12-20, no cold reset)
+
+- **Symptom:** the v1.11 window opened (title bar visible) but its content was flat black; the process stayed responsive and idle.
+- **Reproduction:** launching the build and capturing the desktop showed the black window; setting `glass_ui_enabled=false` made the whole UI render, isolating it to the glass pipeline.
+- **Bisection:** temporary env switches skipped the ambient blit, the composites and the blur FBO passes one at a time - the window stayed black even with all of them off, proving the issue was GL state, not any single draw.
+- **Root cause:** the optimization merge moved FBO creation into `ensure_tier0_fbos` / `ensure_tier1_fbos`, which run OUTSIDE the `FboPassGuard`. `create_fbo_target` binds the new framebuffer and nothing unbound it, so every later egui primitive (text, images, panels) rendered into the 384x216 offscreen texture and the window only ever showed the clear colour.
+- **Fix:** rebind the default framebuffer right after FBO creation in both ensure functions. Verified by relaunching and recapturing the window: the setup page and the Home shell render correctly with glass enabled. All debug switches removed afterwards.
