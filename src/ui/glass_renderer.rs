@@ -796,6 +796,9 @@ impl GlassGlState {
             self.tier0_raw = Some(create_fbo_target(gl, rw, rh));
             self.tier0_half = Some(create_fbo_target(gl, (rw / 2).max(4), (rh / 2).max(4)));
             self.tier0_blur = Some(create_fbo_target(gl, rw, rh));
+            // create_fbo_target leaves its FBO bound: rebind the screen or the
+            // whole UI would paint into the offscreen texture (black window).
+            gl.bind_framebuffer(glow::FRAMEBUFFER, None);
         }
         self.tier0_key = None;
         self.tier0_blur_dirty = true;
@@ -813,6 +816,8 @@ impl GlassGlState {
             }
             self.tier1.push(create_fbo_target(gl, w0, h0));
             self.tier1.push(create_fbo_target(gl, (w0 / 2).max(4), (h0 / 2).max(4)));
+            // Same rebind rule as tier 0: never leave an FBO bound.
+            gl.bind_framebuffer(glow::FRAMEBUFFER, None);
         }
         self.tier1_dims = (w0, h0);
     }
