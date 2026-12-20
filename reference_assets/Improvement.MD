@@ -482,6 +482,14 @@ This section records the complete process that took the UI from the old 1.08b gl
 
 - The remaining "P lands on M" offset was the row pitch: egui's `show_rows` lays rows out with pitch `row_h + item_spacing.y`, but the jump offset used `row * row_h`. Every jump therefore landed short by `row x spacing` pixels - negligible for early groups (A fell into the symbols block) and several groups early for later ones (P fell on M). The jump now multiplies by the same pitch the ScrollArea uses.
 
+### 5.47 Persistent image cache (2026-12-21, no cold reset)
+
+**IMMUTABLE RULE: once an artist, album or song has a cached image, IT IS NEVER RE-SYNCED.** The cache is pulled up as-is; entries are only ever created when they do not already exist. When two providers disagree (an early-career photo vs an older one), the first cached image wins and nothing overwrites it.
+
+- **Analysis:** album covers had no disk cache - embedded art / artwork URLs were re-read on every launch - and the in-memory texture map evicted in arbitrary `HashMap` order at a 140 cap while the Albums grid re-requested every missing cover each frame. That is an endless load/evict loop: constant flicker and a cache that never completes (cards stuck on the default letter cover). Artist photos were disk-cached but evicted at 100 in arbitrary order - the stutter.
+- **Persistent cache:** `cache/art/<kind>/<slug>_<hash>.img`, sorted by image kind and shared where the intent matches: `album` (Albums, Songs, Videos, Recently Added, Recently Played, Most Played - a song's image is its album art), `artist` (Artists, Album Artists - one photo per artist reused by every album), `playlist` (Playlists). Genres / Years / Folders draw generated tiles and need no art.
+- **Eviction:** deterministic FIFO instead of arbitrary order, caps raised to 512 album covers / 256 artist photos, and the Albums grid pins the album keys currently on screen so a visible cover can never be evicted and re-requested.
+
 ### 5.43 60 FPS glass clock and the first-letter song index (2026-12-20, no cold reset)
 
 - **60 FPS glass clock:** from the merged `ReChord-Desktop-v1.12` tree - the glass shader animation is locked to a fixed 60 Hz clock (`16,666,667 ns`), with 30 FPS unfocused, 4 FPS on static tabs and 0 FPS idle, reducing glass-mode GPU spikes and crashes.

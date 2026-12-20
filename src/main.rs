@@ -350,6 +350,12 @@ struct ReChordApp {
  album_cover_tex: Option<egui::TextureHandle>,
  library_cover_tex: std::collections::HashMap<String, egui::TextureHandle>,
  artist_photo_tex: std::collections::HashMap<String, egui::TextureHandle>,
+ /// FIFO insertion order for the two texture maps above (deterministic,
+ /// least-recently-loaded first), plus the album keys on screen last frame
+ /// so a visible cover is never evicted (no flicker loop).
+ library_cover_order: std::collections::VecDeque<String>,
+ artist_photo_order: std::collections::VecDeque<String>,
+ cover_pinned: std::collections::HashSet<String>,
  album_cover_key: String,
  cover_pending: std::collections::HashSet<String>,
  cover_failed: std::collections::HashSet<String>,
@@ -565,6 +571,9 @@ impl ReChordApp {
  album_cover_tex: None,
  library_cover_tex: std::collections::HashMap::new(),
  artist_photo_tex: std::collections::HashMap::new(),
+ library_cover_order: std::collections::VecDeque::new(),
+ artist_photo_order: std::collections::VecDeque::new(),
+ cover_pinned: std::collections::HashSet::new(),
  album_cover_key: String::new(),
  cover_pending: std::collections::HashSet::new(),
  cover_failed: std::collections::HashSet::new(),
@@ -1686,6 +1695,26 @@ impl ReChordApp {
  data_root_dir().join("cache").join("artists").join(format!("{slug}_{:08x}.img", h.finish() as u32))
  }
 
+ /// Persistent art cache, one file per entity, sorted by image kind:
+ /// `cache/art/<kind>/<slug>_<hash>.img`.
+ /// Kinds follow the 12 library categories and are shared where the intent is
+ /// the same: `album` serves Albums / Songs / Videos / Recently Added /
+ /// Recently Played / Most Played (a song's image IS its album art), `artist`
+ /// serves Artists and Album Artists (one photo per artist, reused by every
+ /// album), `playlist` serves Playlists. Genres / Years / Folders draw
+ /// generated tiles and need no art.
+ ///
+ /// IMMUTABLE RULE: once an entry exists it is the source of truth. It is
+ /// never re-synced or replaced - a cache entry is only ever created when it
+ /// does not exist yet, even if two providers would disagree about the photo.
+ fn art_cache_path(kind: &str, key: &str) -> PathBuf {
+ use std::hash::{Hash, Hasher};
+ let mut h = std::collections::hash_map::DefaultHasher::new();
+ key.trim().to_lowercase().hash(&mut h);
+ let slug: String = key.trim().to_lowercase().chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '_' }).take(40).collect();
+ data_root_dir().join("cache").join("art").join(kind).join(format!("{slug}_{:08x}.img", h.finish() as u32))
+ }
+
  /// v1.06.02: pulls an artist's YouTube Music photo and caches it as a texture.
  /// Identity is `artist_key`, so spelling variants share one photo; a photo
  /// that is already cached is never queried or replaced again.
@@ -1730,15 +1759,20 @@ impl ReChordApp {
  if self.library_cover_tex.contains_key(&album_key) || self.cover_pending.contains(&key) || self.cover_failed.contains(&key) {
  return;
  }
+ let cache_file = Self::art_cache_path("album", &album_key);
  let path_opt = track.file_path.as_ref().map(PathBuf::from);
  let url_opt = track.cover_url.clone().map(|u| upgrade_artwork_url(&u)).filter(|u| !u.is_empty());
- if path_opt.is_none() && url_opt.is_none() {
+ if path_opt.is_none() && url_opt.is_none() && !cache_file.exists() {
  return;
  }
  self.cover_pending.insert(key.clone());
  let tx = self.bg_tx.clone();
  thread::spawn(move || {
- let raw = path_opt
+ // The persisted image is the source of truth: if it exists it is used
+ // as-is and never re-extracted or re-downloaded.
+ let cached = std::fs::read(&cache_file).ok().filter(|b| !b.is_empty());
+ let raw = cached.or_else(|| {
+ path_opt
  .as_deref()
  .and_then(extract_cover_art_bytes)
  .or_else(|| {
@@ -1748,9 +1782,15 @@ impl ReChordApp {
  std::io::Read::read_to_end(&mut resp.into_reader(), &mut buf).ok()?;
  Some(buf)
  })
+ })
  });
  let result = (|| -> Result<(u32, u32, Vec<u8>), String> {
  let bytes = raw.ok_or("no cover art")?;
+ // Persist immediately so this entity is never fetched again.
+ if !cache_file.exists() {
+ if let Some(dir) = cache_file.parent() { let _ = std::fs::create_dir_all(dir); }
+ let _ = std::fs::write(&cache_file, &bytes);
+ }
  let img = image::load_from_memory(&bytes).map_err(|e| e.to_string())?.thumbnail(192, 192);
  let rgba = img.to_rgba8();
  Ok((rgba.width(), rgba.height(), rgba.into_raw()))
@@ -3660,19 +3700,35 @@ impl ReChordApp {
  }
  self.explore_ui.card_textures.insert(title.to_string(), tex);
  } else if let Some(album_key) = key.strip_prefix("libcover:") {
- if self.library_cover_tex.len() >= 140 {
- if let Some(evict_k) = self.library_cover_tex.keys().next().cloned() {
- self.library_cover_tex.remove(&evict_k);
+ if !self.library_cover_tex.contains_key(album_key) {
+ // Bounded texture cache: evict the oldest cover that is NOT on
+ // screen right now, so a visible cover never blinks out and gets
+ // re-requested (the old arbitrary-cap eviction looped forever).
+ const CAP: usize = 512;
+ if self.library_cover_tex.len() >= CAP {
+ for _ in 0..self.library_cover_order.len() {
+ let Some(cand) = self.library_cover_order.pop_front() else { break };
+ if !self.cover_pinned.contains(&cand) {
+ self.library_cover_tex.remove(&cand);
+ break;
+ }
+ self.library_cover_order.push_back(cand);
  }
  }
+ if self.library_cover_tex.len() < CAP {
+ self.library_cover_order.push_back(album_key.to_string());
  self.library_cover_tex.insert(album_key.to_string(), tex);
+ }
+ }
  } else if let Some(artist) = key.strip_prefix("artistphoto:") {
+ // Freeze rule: a cached artist photo is never replaced.
  if !self.artist_photo_tex.contains_key(artist) {
- if self.artist_photo_tex.len() >= 100 {
- if let Some(evict_k) = self.artist_photo_tex.keys().next().cloned() {
- self.artist_photo_tex.remove(&evict_k);
+ const CAP: usize = 256;
+ while self.artist_photo_tex.len() >= CAP {
+ let Some(cand) = self.artist_photo_order.pop_front() else { break };
+ self.artist_photo_tex.remove(&cand);
  }
- }
+ self.artist_photo_order.push_back(artist.to_string());
  self.artist_photo_tex.insert(artist.to_string(), tex);
  }
  }
@@ -5022,6 +5078,8 @@ impl eframe::App for ReChordApp {
  );
  if nav.back { self.go_back(); }
  if nav.forward { self.go_forward(); }
+ // On-screen album covers, pinned so eviction never blinks them out.
+ self.cover_pinned = lib_act.pinned_covers.iter().cloned().collect();
  if lib_act.sort_mode_changed.is_some() {
  self.persist_config();
  }

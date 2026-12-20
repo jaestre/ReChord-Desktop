@@ -151,6 +151,9 @@ pub struct LibraryActions {
     pub playlist_rename: Option<(String, String)>, pub playlist_delete: Option<String>,
     pub download_track: Option<TrackEntry>,
     pub cover_requests: Vec<(String, TrackEntry)>,
+    /// Album keys whose covers are on screen right now - their textures are
+    /// pinned in memory so they never blink out and re-request.
+    pub pinned_covers: Vec<String>,
     pub queue_tracks: Vec<TrackEntry>,
     pub play_album_shuffled: Option<Vec<TrackEntry>>,
     pub artist_photo_requests: Vec<String>,
@@ -911,6 +914,10 @@ fn show_album_grid(ui: &mut Ui, albums: &[AlbumGroup], ui_state: &mut LibraryUiS
                     let p = ui.painter();
                     crate::ui::glass_shell::paint_glass_painter(p, rect, 10.0, crate::ui::glass_renderer::GlassTier::Card, resp.hovered());
                     let sleeve = Rect::from_min_size(rect.min + Vec2::new(12.0, 12.0), Vec2::splat(sleeve_side));
+                    // On-screen covers are pinned so eviction can never blink them.
+                    if rect.intersects(ui.clip_rect()) {
+                        actions.pinned_covers.push(g.cover_key());
+                    }
                     let cover = covers.get(&g.cover_key()).map(|t| t.id());
                     if cover.is_none() {
                         if let Some(tr) = g.cover_track() {
