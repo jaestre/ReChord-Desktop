@@ -85,8 +85,9 @@ pub fn layout_menu(
     picked
 }
 
-/// Extended Switch-layout dropdown including both Cassette modes
-/// (`Cassette · Spools` and `Cassette · Full Art`) directly in Now Playing.
+/// Extended Switch-layout dropdown: the three playback faces (Vinyl, Poster,
+/// Cassette) with the Cassette face modes - Spools (partial art) and Full Art -
+/// nested underneath Cassette.
 pub fn layout_menu_with_cassette_mode(
     ui: &egui::Ui,
     popup_id: egui::Id,
@@ -108,13 +109,12 @@ pub fn layout_menu_with_cassette_mode(
         |ui| {
             crate::ui::glass_shell::show_modal_glass_body(ui, 12, egui::Margin::same(6), |ui| {
                 ui.set_min_width(172.0);
-                for (label, lay, full_opt) in [
-                    ("Vinyl", PlayerLayout::Vinyl, None),
-                    ("Poster", PlayerLayout::Poster, None),
-                    ("Cassette · Spools", PlayerLayout::Cassette, Some(false)),
-                    ("Cassette · Full Art", PlayerLayout::Cassette, Some(true)),
+                for (label, lay) in [
+                    ("Vinyl", PlayerLayout::Vinyl),
+                    ("Poster", PlayerLayout::Poster),
+                    ("Cassette", PlayerLayout::Cassette),
                 ] {
-                    let active = current == lay && full_opt.map_or(true, |fa| fa == cassette_full_art);
+                    let active = current == lay;
                     let (r, rsp) = ui.allocate_exact_size(
                         egui::Vec2::new(ui.available_width(), 30.0),
                         egui::Sense::click(),
@@ -141,7 +141,40 @@ pub fn layout_menu_with_cassette_mode(
                         p.circle_filled(egui::Pos2::new(r.right() - 12.0, r.center().y), 3.0, accent);
                     }
                     if rsp.clicked() {
-                        picked = Some((lay, full_opt));
+                        picked = Some((lay, None));
+                    }
+                    // Nest the two cassette face modes under Cassette.
+                    if lay == PlayerLayout::Cassette {
+                        for (fa, sub) in [(false, "Spools (partial art)"), (true, "Full Art")] {
+                            let sub_active = current == PlayerLayout::Cassette && cassette_full_art == fa;
+                            let (sr, ssp) = ui.allocate_exact_size(
+                                egui::Vec2::new(ui.available_width(), 24.0),
+                                egui::Sense::click(),
+                            );
+                            let p = ui.painter();
+                            let text_r = sr.shrink2(egui::vec2(18.0, 0.0));
+                            if sub_active || ssp.hovered() {
+                                p.rect_filled(
+                                    text_r,
+                                    egui::CornerRadius::same(6),
+                                    if sub_active { accent.gamma_multiply(0.20) } else { fill.gamma_multiply(1.32) },
+                                );
+                            }
+                            p.text(
+                                egui::Pos2::new(text_r.left() + 8.0, sr.center().y),
+                                egui::Align2::LEFT_CENTER,
+                                sub,
+                                egui::FontId::proportional(11.5),
+                                if sub_active { accent } else { egui::Color32::from_gray(190) },
+                            );
+                            if sub_active {
+                                p.circle_filled(egui::Pos2::new(text_r.right() - 10.0, sr.center().y), 2.5, accent);
+                            }
+                            if ssp.clicked() {
+                                picked = Some((PlayerLayout::Cassette, Some(fa)));
+                            }
+                        }
+                        ui.add_space(2.0);
                     }
                 }
             });

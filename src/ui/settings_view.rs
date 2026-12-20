@@ -133,6 +133,10 @@ pub fn show_settings_view(
             ui.add_space(4.0);
             ui.horizontal(|ui| {
                 ui.label(egui::RichText::new("Cassette art mode:").size(12.5).color(Color32::from_gray(190)));
+                // Same accent as the Customize Vinyl modal (the global
+                // selection colour is the orange brand tint).
+                ui.visuals_mut().selection.bg_fill = palette.accent.gamma_multiply(0.30);
+                ui.visuals_mut().selection.stroke = egui::Stroke::new(1.0, palette.accent);
                 if ui.selectable_label(!config.cassette_full_art, "Visible spools (partial art)").clicked() && config.cassette_full_art {
                     config.cassette_full_art = false;
                     actions.config_changed = true;

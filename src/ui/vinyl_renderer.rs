@@ -509,6 +509,15 @@ pub fn upload_rgba_to_gl_texture(
 struct VinylGlShader {
     program: glow::Program,
     vao: glow::VertexArray,
+    u_angle: Option<glow::UniformLocation>,
+    u_finish: Option<glow::UniformLocation>,
+    u_mode: Option<glow::UniformLocation>,
+    u_tape_r: Option<glow::UniformLocation>,
+    u_col0: Option<glow::UniformLocation>,
+    u_col1: Option<glow::UniformLocation>,
+    u_col2: Option<glow::UniformLocation>,
+    u_album_tex: Option<glow::UniformLocation>,
+    u_has_tex: Option<glow::UniformLocation>,
 }
 
 const VERT_SRC: &str = r#"#version 330 core
@@ -837,10 +846,23 @@ impl VinylGlShader {
             gl.delete_shader(vs);
             gl.delete_shader(fs);
             let vao = gl.create_vertex_array().expect("GL VAO");
-            Self { program, vao }
+            Self {
+                program,
+                vao,
+                u_angle: gl.get_uniform_location(program, "u_angle"),
+                u_finish: gl.get_uniform_location(program, "u_finish"),
+                u_mode: gl.get_uniform_location(program, "u_mode"),
+                u_tape_r: gl.get_uniform_location(program, "u_tape_r"),
+                u_col0: gl.get_uniform_location(program, "u_col0"),
+                u_col1: gl.get_uniform_location(program, "u_col1"),
+                u_col2: gl.get_uniform_location(program, "u_col2"),
+                u_album_tex: gl.get_uniform_location(program, "u_album_tex"),
+                u_has_tex: gl.get_uniform_location(program, "u_has_tex"),
+            }
         }
     }
 
+    /// Zero-stall vinyl/cassette draw: uses cached uniform locations & zero `glGetIntegerv` queries!
     #[allow(clippy::too_many_arguments)]
     fn paint(
         &self,
@@ -853,52 +875,37 @@ impl VinylGlShader {
         album_tex: Option<glow::Texture>,
     ) {
         unsafe {
-            let prev_prog =
-                std::num::NonZeroU32::new(gl.get_parameter_i32(glow::CURRENT_PROGRAM) as u32)
-                    .map(glow::NativeProgram);
-            let prev_active_tex = gl.get_parameter_i32(glow::ACTIVE_TEXTURE) as u32;
-            gl.active_texture(glow::TEXTURE0);
-            let prev_tex0 =
-                std::num::NonZeroU32::new(gl.get_parameter_i32(glow::TEXTURE_BINDING_2D) as u32)
-                    .map(glow::NativeTexture);
-            let prev_blend = gl.is_enabled(glow::BLEND);
-            let prev_src_rgb = gl.get_parameter_i32(glow::BLEND_SRC_RGB) as u32;
-            let prev_dst_rgb = gl.get_parameter_i32(glow::BLEND_DST_RGB) as u32;
-            let prev_src_a = gl.get_parameter_i32(glow::BLEND_SRC_ALPHA) as u32;
-            let prev_dst_a = gl.get_parameter_i32(glow::BLEND_DST_ALPHA) as u32;
-
             gl.use_program(Some(self.program));
             gl.enable(glow::BLEND);
             gl.blend_func(glow::SRC_ALPHA, glow::ONE_MINUS_SRC_ALPHA);
 
-            let loc = |name: &str| gl.get_uniform_location(self.program, name);
-            gl.uniform_1_f32(loc("u_angle").as_ref(), angle);
-            gl.uniform_1_i32(loc("u_finish").as_ref(), finish_id);
-            gl.uniform_1_i32(loc("u_mode").as_ref(), mode);
-            gl.uniform_1_f32(loc("u_tape_r").as_ref(), tape_r);
-            gl.uniform_3_f32_slice(loc("u_col0").as_ref(), &colors[0]);
-            gl.uniform_3_f32_slice(loc("u_col1").as_ref(), &colors[1]);
-            gl.uniform_3_f32_slice(loc("u_col2").as_ref(), &colors[2]);
+            gl.uniform_1_f32(self.u_angle.as_ref(), angle);
+            gl.uniform_1_i32(self.u_finish.as_ref(), finish_id);
+            gl.uniform_1_i32(self.u_mode.as_ref(), mode);
+            gl.uniform_1_f32(self.u_tape_r.as_ref(), tape_r);
+            gl.uniform_3_f32_slice(self.u_col0.as_ref(), &colors[0]);
+            gl.uniform_3_f32_slice(self.u_col1.as_ref(), &colors[1]);
+            gl.uniform_3_f32_slice(self.u_col2.as_ref(), &colors[2]);
 
+            gl.active_texture(glow::TEXTURE0);
             if let Some(tex) = album_tex {
                 gl.bind_texture(glow::TEXTURE_2D, Some(tex));
-                gl.uniform_1_i32(loc("u_album_tex").as_ref(), 0);
-                gl.uniform_1_i32(loc("u_has_tex").as_ref(), 1);
+                gl.uniform_1_i32(self.u_album_tex.as_ref(), 0);
+                gl.uniform_1_i32(self.u_has_tex.as_ref(), 1);
             } else {
-                gl.uniform_1_i32(loc("u_has_tex").as_ref(), 0);
+                gl.uniform_1_i32(self.u_has_tex.as_ref(), 0);
             }
 
             gl.bind_vertex_array(Some(self.vao));
             gl.draw_arrays(glow::TRIANGLE_STRIP, 0, 4);
             gl.bind_vertex_array(None);
-
-            gl.bind_texture(glow::TEXTURE_2D, prev_tex0);
-            gl.active_texture(prev_active_tex);
-            gl.blend_func_separate(prev_src_rgb, prev_dst_rgb, prev_src_a, prev_dst_a);
-            if !prev_blend {
-                gl.disable(glow::BLEND);
-            }
-            gl.use_program(prev_prog);
+            gl.use_program(None);
+            gl.blend_func_separate(
+                glow::ONE,
+                glow::ONE_MINUS_SRC_ALPHA,
+                glow::ONE_MINUS_DST_ALPHA,
+                glow::ONE,
+            );
         }
     }
 }

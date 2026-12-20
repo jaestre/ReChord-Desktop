@@ -242,16 +242,19 @@ pub fn show_vinyl_appearance_modal(
                                     Pos2::new(rect.center().x, rect.top() + 44.0),
                                     Vec2::splat(64.0),
                                 );
-                                vinyl.paint_cassette_reel_in_rect(
-                                    ui,
-                                    thumb_rect,
-                                    Some(finish),
-                                    0.45,
-                                    0.60,
-                                    vinyl.cassette_full_art,
-                                    album_cols,
-                                    album_gl_tex,
-                                );
+                                // Only run GPU shader for finish thumbnails visible inside the scroll viewport!
+                                if thumb_rect.intersects(ui.clip_rect()) {
+                                    vinyl.paint_cassette_reel_in_rect(
+                                        ui,
+                                        thumb_rect,
+                                        Some(finish),
+                                        0.45,
+                                        0.60,
+                                        vinyl.cassette_full_art,
+                                        album_cols,
+                                        album_gl_tex,
+                                    );
+                                }
 
                                 ui.painter().text(
                                     Pos2::new(rect.center().x, rect.bottom() - 18.0),

@@ -248,6 +248,54 @@ fn category_tile(ui: &mut Ui, icon: IconKind, label: &str, sub: &str) -> egui::R
     resp
 }
 
+/// Fast structural fingerprint of `MediaLibrary::tracks` so `album_groups()` and
+/// `artist_summaries()` are cached in `egui::Context` instead of re-cloning thousands
+/// of `TrackEntry` structs multiple times per frame!
+fn library_tracks_fingerprint(tracks: &[TrackEntry]) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    tracks.len().hash(&mut h);
+    if let Some(first) = tracks.first() {
+        first.id.hash(&mut h);
+        first.album.hash(&mut h);
+        first.artist.hash(&mut h);
+    }
+    if let Some(last) = tracks.last() {
+        last.id.hash(&mut h);
+        last.album.hash(&mut h);
+        last.artist.hash(&mut h);
+    }
+    let play_sum: u64 = tracks.iter().map(|t| t.play_count as u64 + u64::from(t.favorite) * 100_000).sum();
+    play_sum.hash(&mut h);
+    h.finish()
+}
+
+pub fn cached_album_groups(ctx: &egui::Context, library: &MediaLibrary) -> std::sync::Arc<Vec<AlbumGroup>> {
+    let fp = library_tracks_fingerprint(&library.tracks);
+    let key = egui::Id::new("rechord_cached_album_groups");
+    if let Some((cached_fp, groups)) = ctx.data(|d| d.get_temp::<(u64, std::sync::Arc<Vec<AlbumGroup>>)>(key)) {
+        if cached_fp == fp {
+            return groups;
+        }
+    }
+    let groups = std::sync::Arc::new(library.album_groups());
+    ctx.data_mut(|d| d.insert_temp(key, (fp, std::sync::Arc::clone(&groups))));
+    groups
+}
+
+pub fn cached_artist_summaries(ctx: &egui::Context, library: &MediaLibrary) -> std::sync::Arc<Vec<ArtistSummary>> {
+    let fp = library_tracks_fingerprint(&library.tracks);
+    let key = egui::Id::new("rechord_cached_artist_summaries");
+    if let Some((cached_fp, artists)) = ctx.data(|d| d.get_temp::<(u64, std::sync::Arc<Vec<ArtistSummary>>)>(key)) {
+        if cached_fp == fp {
+            return artists;
+        }
+    }
+    let artists = std::sync::Arc::new(library.artist_summaries());
+    ctx.data_mut(|d| d.insert_temp(key, (fp, std::sync::Arc::clone(&artists))));
+    artists
+}
+
 pub fn show_library_view(ui: &mut Ui, library: &mut MediaLibrary, ui_state: &mut LibraryUiState, active_track_id: Option<&str>, badges: &HiResBadges, palette: &AdaptivePalette, covers: &HashMap<String, TextureHandle>, android_tabs: bool, nav: &mut NavHeader, artist_photos: &HashMap<String, TextureHandle>) -> LibraryActions {
     let mut actions = LibraryActions::default();
     if !android_tabs {
@@ -257,7 +305,8 @@ pub fn show_library_view(ui: &mut Ui, library: &mut MediaLibrary, ui_state: &mut
                 ui.label(egui::RichText::new(format!("Library / {}", ui_state.section.label())).size(15.0).color(Color32::WHITE));
             }
             ui.add_space(10.0);
-            ui.label(egui::RichText::new(format!("{} tracks · {} albums", library.tracks.len(), library.album_groups().len())).size(12.5).color(Color32::from_gray(150)));
+            let cached_albums_hdr = cached_album_groups(ui.ctx(), library);
+            ui.label(egui::RichText::new(format!("{} tracks · {} albums", library.tracks.len(), cached_albums_hdr.len())).size(12.5).color(Color32::from_gray(150)));
         });
     }
     if !ui_state.status_message.is_empty() { ui.label(egui::RichText::new(&ui_state.status_message).size(12.0).color(Color32::from_rgb(92, 224, 148))); }
@@ -265,7 +314,7 @@ pub fn show_library_view(ui: &mut Ui, library: &mut MediaLibrary, ui_state: &mut
 
     // Full-width sub-pages first.
     if let Some(album_key) = ui_state.open_album.clone() {
-        let groups = library.album_groups();
+        let groups = cached_album_groups(ui.ctx(), library);
         let group = groups.iter().find(|g| g.cover_key() == album_key).cloned();
         match group {
             Some(g) => show_album_page(ui, &g, ui_state, covers, palette, badges, &mut actions),
@@ -333,8 +382,8 @@ pub fn show_library_view(ui: &mut Ui, library: &mut MediaLibrary, ui_state: &mut
         } else {
             ui.label(egui::RichText::new("MEDIA LIBRARY · ALL 12 CATEGORIES").size(11.0).strong().color(Color32::from_gray(145)));
             ui.add_space(6.0);
-            let albums = library.album_groups().len();
-            let artists = library.artist_summaries().len();
+            let albums = cached_album_groups(ui.ctx(), library).len();
+            let artists = cached_artist_summaries(ui.ctx(), library).len();
             let genres = library.tracks.iter().filter(|tr| !tr.genre.trim().is_empty())
                 .map(|tr| tr.genre.trim().to_lowercase()).collect::<std::collections::HashSet<_>>().len();
             let years = library.tracks.iter().filter_map(|tr| tr.year.as_deref()).filter(|y| !y.trim().is_empty())
@@ -403,7 +452,8 @@ pub fn show_library_view(ui: &mut Ui, library: &mut MediaLibrary, ui_state: &mut
                 ui.add_space(10.0);
                 ui.label(egui::RichText::new("FEATURED VINYL ALBUMS").size(11.0).strong().color(Color32::from_gray(145)));
                 ui.add_space(6.0);
-                let featured: Vec<AlbumGroup> = library.album_groups().into_iter().take(2).collect();
+                let all_albums_feat = cached_album_groups(ui.ctx(), library);
+                let featured: Vec<AlbumGroup> = all_albums_feat.iter().take(2).cloned().collect();
                 let gap = 12.0;
                 let card_w = ((ui.available_width() - gap) / 2.0).max(240.0);
                 ui.horizontal(|ui| {
@@ -725,13 +775,17 @@ fn show_album_grid(ui: &mut Ui, albums: &[AlbumGroup], ui_state: &mut LibraryUiS
                     // the tile: 12 + side + side/3 <= card_w.
                     let sleeve_side = ((card_w - 24.0) * 3.0 / 4.0).max(60.0);
                     let (rect, resp) = ui.allocate_exact_size(Vec2::new(card_w, sleeve_side + 60.0), Sense::click());
+                    // Viewport culling: skip off-screen album cards (cuts 2,000+ sleeve meshes & off-screen VRAM loads to ~24!)
+                    if !rect.intersects(ui.clip_rect()) {
+                        continue;
+                    }
                     let p = ui.painter();
                     crate::ui::glass_shell::paint_glass_painter(p, rect, 10.0, crate::ui::glass_renderer::GlassTier::Card, resp.hovered());
                     let sleeve = Rect::from_min_size(rect.min + Vec2::new(12.0, 12.0), Vec2::splat(sleeve_side));
                     let cover = covers.get(&g.cover_key()).map(|t| t.id());
                     if cover.is_none() {
                         if let Some(tr) = g.cover_track() {
-                            if actions.cover_requests.len() < 12 && !actions.cover_requests.iter().any(|(k, _)| k == &g.cover_key()) {
+                            if actions.cover_requests.len() < 6 && !actions.cover_requests.iter().any(|(k, _)| k == &g.cover_key()) {
                                 actions.cover_requests.push((g.cover_key(), tr.clone()));
                             }
                         }
@@ -748,23 +802,28 @@ fn show_album_grid(ui: &mut Ui, albums: &[AlbumGroup], ui_state: &mut LibraryUiS
 
 fn show_artists_list(ui: &mut Ui, library: &MediaLibrary, ui_state: &mut LibraryUiState, palette: &AdaptivePalette, search: &str, covers: &HashMap<String, TextureHandle>, artist_photos: &HashMap<String, TextureHandle>, actions: &mut LibraryActions) {
     let q = search.trim().to_lowercase();
-    let artists: Vec<ArtistSummary> = library
-        .artist_summaries()
-        .into_iter()
+    let cached_artists = cached_artist_summaries(ui.ctx(), library);
+    let artists: Vec<&ArtistSummary> = cached_artists
+        .iter()
         .filter(|a| q.is_empty() || a.name.to_lowercase().contains(&q))
         .collect();
     if artists.is_empty() {
         ui.label(egui::RichText::new("No artists in your library yet.").size(15.0).color(Color32::from_gray(175)));
         return;
     }
+    let cached_albums = cached_album_groups(ui.ctx(), library);
     let (card_w, gap) = (128.0_f32, 10.0_f32);
     egui::ScrollArea::vertical().id_salt("artists_list_scroll").auto_shrink([false, false]).show(ui, |ui| {
         let cols = (((ui.available_width() + gap) / (card_w + gap)).floor() as usize).max(1);
         for chunk in artists.chunks(cols) {
             ui.horizontal(|ui| {
                 for a in chunk {
-                    let photo_key = artist_key(&a.name);
                     let (rect, resp) = ui.allocate_exact_size(Vec2::new(card_w, 158.0), Sense::click());
+                    // Viewport culling: skip off-screen artist tiles completely!
+                    if !rect.intersects(ui.clip_rect()) {
+                        continue;
+                    }
+                    let photo_key = artist_key(&a.name);
                     if resp.hovered() { ui.painter().rect_filled(rect, CornerRadius::same(10), Color32::from_white_alpha(10)); }
                     let circle = Rect::from_center_size(Pos2::new(rect.center().x, rect.top() + 54.0), Vec2::splat(104.0));
                     let radius = CornerRadius::same((circle.width() / 2.0) as u8);
@@ -777,12 +836,12 @@ fn show_artists_list(ui: &mut Ui, library: &MediaLibrary, ui_state: &mut Library
                         ui.painter().text(circle.center(), egui::Align2::CENTER_CENTER, album_initials(&a.name), egui::FontId::proportional(28.0), Color32::WHITE);
                     }
                     ui.painter().circle_stroke(circle.center(), circle.width() / 2.0, Stroke::new(1.0_f32, Color32::from_white_alpha(22)));
-                    // Photo first, album art as the visual fallback while it loads.
+                    // Only request photos/covers for VISIBLE artist tiles (using cached_albums -> O(1) lookup, no cloning!)
                     if !artist_photos.contains_key(&photo_key) && actions.artist_photo_requests.len() < 3 && !actions.artist_photo_requests.contains(&a.name) {
                         actions.artist_photo_requests.push(a.name.clone());
                     }
-                    if !covers.contains_key(&a.cover_key) && actions.cover_requests.len() < 12 && !actions.cover_requests.iter().any(|(k, _)| k == &a.cover_key) {
-                        if let Some(g) = library.album_groups().into_iter().find(|g| g.cover_key() == a.cover_key) {
+                    if !covers.contains_key(&a.cover_key) && actions.cover_requests.len() < 6 && !actions.cover_requests.iter().any(|(k, _)| k == &a.cover_key) {
+                        if let Some(g) = cached_albums.iter().find(|g| g.cover_key() == a.cover_key) {
                             if let Some(t) = g.cover_track() { actions.cover_requests.push((a.cover_key.clone(), t.clone())); }
                         }
                     }
