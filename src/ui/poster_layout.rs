@@ -239,7 +239,7 @@ pub fn show_poster_now_playing(
                 1 => actions.toggle_shuffle = true,
                 2 => actions.cycle_repeat = true,
                 3 => actions.open_audio_output = true,
-                4 => actions.open_overflow_menu = true,
+                4 => { actions.open_overflow_menu = true; actions.overflow_anchor = Some(r.right_top()); }
                 _ => {}
             }
         }

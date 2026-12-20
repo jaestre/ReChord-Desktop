@@ -21,19 +21,31 @@ pub struct OverflowMenuActions {
 }
 
 /// 1:1 desktop port of the Android frosted-glass right-side `...` context menu (Source 3).
-pub fn show_overflow_menu(ctx: &egui::Context, open: &mut bool) -> OverflowMenuActions {
+/// When `anchor` holds the More Options button's screen position, the dialog
+/// opens right next to it; otherwise it falls back to the right edge.
+pub fn show_overflow_menu(ctx: &egui::Context, open: &mut bool, anchor: Option<egui::Pos2>) -> OverflowMenuActions {
     let mut actions = OverflowMenuActions::default();
     if !*open {
         return actions;
     }
 
-    egui::Window::new("Track Options")
+    let mut window = egui::Window::new("Track Options")
         .order(egui::Order::Foreground)
         .title_bar(false)
         .collapsible(false)
         .resizable(false)
-        .anchor(Align2::RIGHT_CENTER, Vec2::new(-18.0, 0.0))
-        .fixed_size(Vec2::new(280.0, 560.0))
+        .fixed_size(Vec2::new(280.0, 560.0));
+    window = if let Some(a) = anchor {
+        let screen = ctx.screen_rect();
+        let pos = egui::pos2(
+            (a.x + 8.0).min(screen.right() - 296.0).max(screen.left() + 8.0),
+            (a.y - 40.0).clamp(screen.top() + 8.0, (screen.bottom() - 568.0).max(screen.top() + 8.0)),
+        );
+        window.fixed_pos(pos).pivot(Align2::LEFT_TOP)
+    } else {
+        window.anchor(Align2::RIGHT_CENTER, Vec2::new(-18.0, 0.0))
+    };
+    window
         .frame(
             egui::Frame::window(&ctx.style())
                 .fill(Color32::TRANSPARENT)

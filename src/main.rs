@@ -23,8 +23,8 @@ use rechord_pc::integrations::tidal::{
  tidal_base_url, tidal_download_to, tidal_download_to_policy, tidal_search, tidal_search_interactive, TidalSearchItem,
 };
 use rechord_pc::integrations::youtube_music::{
- cache_track_audio_locally, download_video_mp4, fetch_image_bytes, fetch_ytm_avatar_url, fetch_recommendation_items, fetch_video_recommendation_items, prebuffer_video_stream, resolve_video_stream_url, search_youtube_music_artist_photo, search_youtube_music_songs, search_youtube_music_videos,
- YtmSearchItem,
+ cache_track_audio_locally, download_video_mp4, fetch_image_bytes, fetch_ytm_avatar_url, fetch_recommendation_items, fetch_video_recommendation_items, fetch_ytm_home_sections, prebuffer_video_stream, resolve_video_stream_url, search_youtube_music_artist_photo, search_youtube_music_songs, search_youtube_music_videos,
+ YtmHomeSection, YtmSearchItem,
 };
 use rechord_pc::library::{artist_key, extract_cover_art_bytes, primary_artist_name, upgrade_artwork_url, MediaKind, MediaLibrary, TrackEntry};
 use rechord_pc::lyrics::{resolve_lyrics, LyricsTimingCache, SyncedLyrics};
@@ -101,6 +101,8 @@ fn main() -> eframe::Result<()> {
  .with_inner_size([1440.0 + 10.0 * 3.78, 900.0])
  .with_min_inner_size([1024.0, 720.0]),
  renderer: eframe::Renderer::Glow,
+ vsync: true,
+ multisampling: 0,
  ..Default::default()
  };
 
@@ -150,7 +152,7 @@ enum BgTaskResult {
  width: u32,
  height: u32,
  rgba: Vec<u8>,
- rgb: Vec<u8>,
+ palette: AdaptivePalette,
  },
  YtmSearchDone {
  target: SearchTarget,
@@ -164,6 +166,8 @@ enum BgTaskResult {
  },
  SpotifyImported(Result<(String, Vec<(String, String, String)>), String>),
  ExploreFeaturedLoaded(Result<Vec<YtmSearchItem>, String>),
+ /// Home: the user's YouTube Music home feed shelves.
+ YtmHomeSectionsLoaded(Result<Vec<YtmHomeSection>, String>),
  CoverDownloaded {
  key: String,
  result: Result<(u32, u32, Vec<u8>), String>,
@@ -288,6 +292,13 @@ struct ReChordApp {
  peq_ui: PeqUiState,
  /// Home: first visible card of the Recommended strip (Explore-style arrows).
  home_rec_offset: usize,
+ /// Home: the user's YouTube Music home feed (1:1 contents), with per-shelf
+ /// carousel offsets, loading state and status text.
+ home_ytm_sections: Vec<YtmHomeSection>,
+ home_ytm_offsets: Vec<usize>,
+ home_ytm_loading: bool,
+ home_ytm_loaded: bool,
+ home_ytm_status: String,
 
  shared_peq: SharedPeqConfig,
  player: PlayerController,
@@ -321,6 +332,8 @@ struct ReChordApp {
  elapsed_anim_secs: f32,
 
  show_overflow: bool,
+ /// Screen position of the More Options button that opened the dialog.
+ overflow_anchor: Option<egui::Pos2>,
  show_audio_output: bool,
  show_pipeline: bool,
  show_vinyl_appearance: bool,
@@ -503,6 +516,11 @@ impl ReChordApp {
  scan_elapsed: 0.0,
  peq_ui: PeqUiState::default(),
  home_rec_offset: 0,
+ home_ytm_sections: Vec::new(),
+ home_ytm_offsets: Vec::new(),
+ home_ytm_loading: false,
+ home_ytm_loaded: false,
+ home_ytm_status: String::new(),
  shared_peq,
  player,
  video_engine: VideoPlaybackEngine::new(),
@@ -528,6 +546,7 @@ impl ReChordApp {
  spatial_audio: false,
  elapsed_anim_secs: 0.0,
  show_overflow: false,
+ overflow_anchor: None,
  show_audio_output: false,
  show_pipeline: false,
  show_vinyl_appearance: false,
@@ -1064,8 +1083,8 @@ impl ReChordApp {
  /// recently played (matches Screenshots/sandbox_classic_01_home).
  fn show_home_tab(&mut self, ui: &mut egui::Ui, nav: &mut NavHeader) {
  let _ = nav;
- let albums = self.library.album_groups();
- let artists = self.library.artist_summaries();
+ let albums = rechord_pc::ui::library_view::cached_album_groups(ui.ctx(), &self.library);
+ let artists = rechord_pc::ui::library_view::cached_artist_summaries(ui.ctx(), &self.library);
  let mut recent: Vec<TrackEntry> = self.library.tracks.iter().filter(|t| t.last_played_epoch_secs > 0).cloned().collect();
  recent.sort_by(|a, b| b.last_played_epoch_secs.cmp(&a.last_played_epoch_secs));
  recent.truncate(12);
@@ -1093,6 +1112,14 @@ impl ReChordApp {
  let member_since = month_year_from_epoch(since_epoch.unwrap_or_else(now_epoch_secs_ui));
 
  let (mut cover_req, mut open_album, mut play_list, mut queue_tracks): (Vec<(String, TrackEntry)>, Option<String>, Option<(Vec<TrackEntry>, bool)>, Option<Vec<TrackEntry>>) = (Vec::new(), None, None, None);
+ let mut ytm_cover_req: Vec<(String, String)> = Vec::new();
+ let mut home_play: Option<YtmSearchItem> = None;
+
+ // Populate Home from the user's YouTube Music account (the same shelves as
+ // the YTM home page) as soon as the tab opens.
+ if !self.home_ytm_loaded && !self.home_ytm_loading {
+ self.spawn_home_ytm_feed();
+ }
 
  let brand_id = self.rechord_icon_texture(ui.ctx()).id();
  self.page_header(ui, "Home", true);
@@ -1103,6 +1130,65 @@ impl ReChordApp {
  );
  egui::ScrollArea::vertical().id_salt("v19_home_scroll").auto_shrink([false, false]).scroll_bar_rect(sb_edge).show(ui, |ui| {
  let covers = &self.library_cover_tex;
+ // Your YouTube Music home, mirrored 1:1 (every shelf, in feed order);
+ // the local shelves below only show until it loads or when it fails.
+ if !self.home_ytm_sections.is_empty() {
+ let n_fit = (((ui.available_width() + 12.0) / (150.0 + 12.0)).floor() as usize).max(1);
+ for si in 0..self.home_ytm_sections.len() {
+ let total = self.home_ytm_sections[si].items.len();
+ let max_off = total.saturating_sub(n_fit);
+ if self.home_ytm_offsets.len() <= si { self.home_ytm_offsets.push(0); }
+ let off = self.home_ytm_offsets[si].min(max_off);
+ self.home_ytm_offsets[si] = off;
+ ui.horizontal(|ui| {
+ ui.label(egui::RichText::new(self.home_ytm_sections[si].title.to_uppercase()).size(11.5).strong().color(egui::Color32::from_gray(150)));
+ if max_off > 0 {
+ ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+ if rec_nav_btn(ui, "›") { self.home_ytm_offsets[si] = if off < max_off { off + 1 } else { 0 }; }
+ ui.add_space(4.0);
+ if rec_nav_btn(ui, "‹") { self.home_ytm_offsets[si] = if off > 0 { off - 1 } else { max_off }; }
+ });
+ }
+ });
+ ui.add_space(6.0);
+ ui.horizontal(|ui| {
+ ui.spacing_mut().item_spacing.x = 12.0;
+ for it in self.home_ytm_sections[si].items.iter().skip(off).take(n_fit) {
+ let (rect, resp) = ui.allocate_exact_size(egui::Vec2::new(150.0, 190.0), egui::Sense::click());
+ let thumb = egui::Rect::from_min_size(rect.min, egui::Vec2::splat(150.0));
+ let p = ui.painter();
+ if let Some(tex) = self.explore_ui.card_textures.get(&it.video_id) {
+ p.image(tex.id(), thumb, egui::Rect::from_min_max(egui::Pos2::ZERO, egui::Pos2::new(1.0, 1.0)), egui::Color32::WHITE);
+ } else {
+ p.rect_filled(thumb, egui::CornerRadius::same(10), OBSIDIAN_CARD_ALT);
+ p.text(thumb.center(), egui::Align2::CENTER_CENTER, "▶", egui::FontId::proportional(22.0), egui::Color32::from_white_alpha(140));
+ if let Some(url) = &it.thumbnail_url {
+ let key = format!("feat:{}", it.video_id);
+ if ytm_cover_req.len() < 16 && !ytm_cover_req.iter().any(|(k, _)| k == &key) {
+ ytm_cover_req.push((key, url.clone()));
+ }
+ }
+ }
+ if resp.hovered() {
+ p.rect_stroke(thumb, egui::CornerRadius::same(10), egui::Stroke::new(1.5, self.palette.accent), egui::StrokeKind::Inside);
+ }
+ p.text(egui::Pos2::new(rect.left(), thumb.bottom() + 5.0), egui::Align2::LEFT_TOP, truncate_to_width(&p, &it.title, egui::FontId::proportional(12.5), 148.0), egui::FontId::proportional(12.5), egui::Color32::WHITE);
+ p.text(egui::Pos2::new(rect.left(), thumb.bottom() + 22.0), egui::Align2::LEFT_TOP, truncate_to_width(&p, &it.artist, egui::FontId::proportional(10.5), 148.0), egui::FontId::proportional(10.5), egui::Color32::from_gray(150));
+ if resp.clicked() { home_play = Some(it.clone()); }
+ }
+ });
+ ui.add_space(14.0);
+ }
+ return;
+ }
+ if self.home_ytm_loading || !self.home_ytm_status.is_empty() {
+ ui.label(egui::RichText::new(&self.home_ytm_status).size(12.0).color(egui::Color32::from_gray(165)));
+ if !self.home_ytm_loading && ui.small_button("Retry").clicked() {
+ self.home_ytm_loaded = false;
+ self.home_ytm_status.clear();
+ }
+ ui.add_space(10.0);
+ }
  // The listening-experience stat cards were removed (no purpose): the
  // shelf goes straight to the recommendation hero.
  let _ = (listened_min, &top_song, &top_artist, &top_album, &user_name, &member_since, brand_id);
@@ -1265,6 +1351,8 @@ impl ReChordApp {
  }
  });
  for (key, track) in cover_req { self.spawn_library_cover_load(key, &track); }
+ for (key, url) in ytm_cover_req { self.spawn_cover_download(key, url); }
+ if let Some(item) = home_play { self.spawn_play_ytm_item(item); }
  if let Some(k) = open_album { self.library_ui.open_section(LibrarySection::Albums); self.library_ui.open_album_page(k); self.navigate_to(AppTab::Library); }
  if let Some(tracks) = queue_tracks { for tr in tracks { self.player.enqueue_back(tr); } }
  if let Some((tracks, shuffle)) = play_list {
@@ -1529,7 +1617,7 @@ impl ReChordApp {
  bytes
  }
  };
- let img = image::load_from_memory(&bytes).map_err(|e| e.to_string())?.thumbnail(256, 256);
+ let img = image::load_from_memory(&bytes).map_err(|e| e.to_string())?.thumbnail(160, 160);
  let rgba = img.to_rgba8();
  Ok((rgba.width(), rgba.height(), rgba.into_raw()))
  })();
@@ -1565,7 +1653,7 @@ impl ReChordApp {
  });
  let result = (|| -> Result<(u32, u32, Vec<u8>), String> {
  let bytes = raw.ok_or("no cover art")?;
- let img = image::load_from_memory(&bytes).map_err(|e| e.to_string())?.thumbnail(512, 512);
+ let img = image::load_from_memory(&bytes).map_err(|e| e.to_string())?.thumbnail(192, 192);
  let rgba = img.to_rgba8();
  Ok((rgba.width(), rgba.height(), rgba.into_raw()))
  })();
@@ -1573,8 +1661,21 @@ impl ReChordApp {
  });
  }
 
- /// Watches the browser cookie store after the user opens the YouTube sign-in
- /// page: the account is linked the moment the login lands (there is no
+ /// Pulls the user's YouTube Music home feed (the same shelves the YTM home
+ /// page shows) so Home can mirror its contents 1:1.
+ fn spawn_home_ytm_feed(&mut self) {
+ if self.home_ytm_loading { return; }
+ self.home_ytm_loading = true;
+ self.home_ytm_status = "Loading your YouTube Music home\u{2026}".into();
+ let tx = self.bg_tx.clone();
+ let cookie = self.vault.ytm_cookie_header.clone();
+ thread::spawn(move || {
+ let res = fetch_ytm_home_sections(&cookie);
+ let _ = tx.send(BgTaskResult::YtmHomeSectionsLoaded(res));
+ });
+ }
+
+ /// Watches the browser cookie store after the user opens the YouTube sign-in /// page: the account is linked the moment the login lands (there is no
  /// "Finish linking" button any more). `CookieExtractDone` then closes the
  /// setup gate and opens Settings to set up the Media Library. Gives up after
  /// ten minutes; only one watcher runs at a time.
@@ -1641,8 +1742,10 @@ impl ReChordApp {
  let mut bytes = Vec::new();
  std::io::Read::read_to_end(&mut reader, &mut bytes).map_err(|e| e.to_string())?;
  let img = image::load_from_memory(&bytes).map_err(|e| e.to_string())?;
- let processed = if is_card_thumb && (img.width() > 320 || img.height() > 320) {
- img.thumbnail(320, 320)
+ let processed = if is_card_thumb && (img.width() > 192 || img.height() > 192) {
+ img.thumbnail(192, 192)
+ } else if img.width() > 640 || img.height() > 640 {
+ img.thumbnail(640, 640)
  } else {
  img
  };
@@ -2392,20 +2495,21 @@ impl ReChordApp {
 
  if let Some(bytes) = raw_bytes {
  if let Ok(img) = image::load_from_memory(&bytes) {
- // Fit the artwork to the disc: crop the largest centred square so
- // non-square YouTube thumbnails are never stretched, then keep up
- // to 2048 px so a maximised player on a 65-inch TV stays sharp.
+ // Crop centred square and cap to 1024x1024 (4 MB vs 16 MB at 2048px — 4x less
+ // RAM & VRAM while staying crisp up to 4K TVs). Compute palette on worker thread
+ // from a tiny 64x64 sample so zero extra multi-megabyte RGB buffer crosses channels.
  let img = center_square(img);
- let resized = img.thumbnail(2048, 2048);
+ let pal_rgb = img.thumbnail(64, 64).to_rgb8();
+ let palette = AdaptivePalette::from_rgb_pixels(pal_rgb.as_raw());
+ let resized = img.thumbnail(1024, 1024);
  let rgba_img = resized.to_rgba8();
- let rgb_img = resized.to_rgb8();
  let (w, h) = rgba_img.dimensions();
  let _ = tx.send(BgTaskResult::CoverArtLoaded {
  track_id: tid,
  width: w,
  height: h,
  rgba: rgba_img.into_raw(),
- rgb: rgb_img.into_raw(),
+ palette,
  });
  }
  }
@@ -2662,10 +2766,10 @@ impl ReChordApp {
  width,
  height,
  rgba,
- rgb,
+ palette,
  } => {
  if self.loaded_art_track_id.as_deref() == Some(track_id.as_str()) {
- self.base_palette = AdaptivePalette::from_rgb_pixels(&rgb);
+ self.base_palette = palette;
  self.refresh_palette();
  if let Some(gl) = frame.gl() {
  self.album_gl_tex = Some(upload_rgba_to_gl_texture(
@@ -2709,14 +2813,29 @@ impl ReChordApp {
  self.album_cover_tex = Some(tex);
  }
  } else if let Some(title) = key.strip_prefix("feat:") {
+ if self.explore_ui.card_textures.len() >= 80 {
+ if let Some(evict_k) = self.explore_ui.card_textures.keys().next().cloned() {
+ self.explore_ui.card_textures.remove(&evict_k);
+ }
+ }
  self.explore_ui
  .card_textures
  .insert(title.to_string(), tex);
  } else if let Some(album_key) = key.strip_prefix("libcover:") {
+ if self.library_cover_tex.len() >= 140 {
+ if let Some(evict_k) = self.library_cover_tex.keys().next().cloned() {
+ self.library_cover_tex.remove(&evict_k);
+ }
+ }
  self.library_cover_tex.insert(album_key.to_string(), tex);
  } else if let Some(artist) = key.strip_prefix("artistphoto:") {
- // Freeze rule: never replace a photo that has already been placed.
+ // Freeze rule: never replace a photo that has already been placed, capped to 100 textures.
  if !self.artist_photo_tex.contains_key(artist) {
+ if self.artist_photo_tex.len() >= 100 {
+ if let Some(evict_k) = self.artist_photo_tex.keys().next().cloned() {
+ self.artist_photo_tex.remove(&evict_k);
+ }
+ }
  self.artist_photo_tex.insert(artist.to_string(), tex);
  }
  }
@@ -3221,6 +3340,22 @@ impl ReChordApp {
  }
  }
  }
+ BgTaskResult::YtmHomeSectionsLoaded(res) => {
+ self.home_ytm_loading = false;
+ self.home_ytm_loaded = true;
+ match res {
+ Ok(sections) => {
+ self.home_ytm_offsets = vec![0; sections.len()];
+ self.home_ytm_sections = sections;
+ self.home_ytm_status = if self.home_ytm_sections.is_empty() {
+ "Your YouTube Music home returned no shelves.".into()
+ } else {
+ String::new()
+ };
+ }
+ Err(e) => self.home_ytm_status = format!("Could not load your YouTube Music home: {e}"),
+ }
+ }
  BgTaskResult::StreamedTrackReady(res) => {
  self.explore_ui.caching_video_id = None;
  self.search_ui.caching_video_id = None;
@@ -3667,12 +3802,25 @@ impl eframe::App for ReChordApp {
  .update_physics(dt, self.player.is_playing, progress_01);
  }
 
- if self.player.is_playing
- || self.video_engine.is_playing
- || self.vinyl.angular_velocity > 0.01
+ // Adaptive GPU-safe frame pacing:
+ // - Minimized window: 0 FPS (zero GPU wakeups!).
+ // - Idle / paused: 0 FPS (purely event-driven, 0% idle GPU).
+ // - Playing on Now Playing / Video / Appearance modal: capped at 60 FPS focused (30 FPS unfocused)
+ //   instead of uncapped `request_repaint()` so high-Hz monitors or VSync-off drivers never cause GPU spikes!
+ // - Playing on Home / Library / EQ / Explore / Settings: 4 FPS (250 ms) for clock/scrubber ticks only.
+ let is_minimized = ctx.input(|i| i.viewport().minimized.unwrap_or(false));
+ let is_focused = ctx.input(|i| i.viewport().focused.unwrap_or(true));
+ if !is_minimized {
+ let needs_smooth_anim = self.video_engine.is_playing
  || self.show_vinyl_appearance
- {
- ctx.request_repaint();
+ || (self.active_tab == AppTab::NowPlaying
+ && (self.player.is_playing || self.vinyl.angular_velocity > 0.01));
+ if needs_smooth_anim {
+ let interval_ms = if is_focused { 16 } else { 33 };
+ ctx.request_repaint_after(std::time::Duration::from_millis(interval_ms));
+ } else if self.player.is_playing {
+ ctx.request_repaint_after(std::time::Duration::from_millis(250));
+ }
  }
 
  let snap_clone = {
@@ -3742,7 +3890,7 @@ impl eframe::App for ReChordApp {
  self.config.glass_blur_intensity,
  );
  let bg_painter = ctx.layer_painter(egui::LayerId::background());
- if self.config.glass_ui_enabled {
+ if self.config.glass_ui_enabled && !is_minimized {
  let backdrop_tex = self.album_gl_tex.or(self.ambient_fallback_gl_tex);
  let cols = [
  self.palette.vinyl_primary,
@@ -3763,9 +3911,6 @@ impl eframe::App for ReChordApp {
  0,
  self.config.glass_blur_intensity,
  );
- if !self.player.is_playing {
- ctx.request_repaint_after(std::time::Duration::from_millis(33));
- }
  } else {
  paint_app_backdrop(&bg_painter, ctx.screen_rect());
  }
@@ -4635,6 +4780,9 @@ impl eframe::App for ReChordApp {
  }
  if actions.open_overflow_menu {
  self.show_overflow = !self.show_overflow;
+ if let Some(a) = actions.overflow_anchor {
+ self.overflow_anchor = Some(a);
+ }
  }
  if actions.toggle_lyrics_drawer {
  self.show_lyrics_drawer = !self.show_lyrics_drawer;
@@ -5191,7 +5339,10 @@ impl eframe::App for ReChordApp {
  // =====================================================================
  // MODALS & OVERLAYS
  // =====================================================================
- let menu_act = show_overflow_menu(ctx, &mut self.show_overflow);
+ let menu_act = show_overflow_menu(ctx, &mut self.show_overflow, self.overflow_anchor);
+ if !self.show_overflow {
+ self.overflow_anchor = None;
+ }
  if menu_act.open_now_playing_layout {
  self.layout = self.layout.toggle();
  self.persist_config();
@@ -5388,7 +5539,7 @@ impl eframe::App for ReChordApp {
  if self.library_scanning {
  self.scan_elapsed += ctx.input(|i| i.stable_dt);
  draw_library_scan_modal(ctx, self.scan_elapsed, "Loading your Media Library...");
- ctx.request_repaint();
+ ctx.request_repaint_after(std::time::Duration::from_millis(33));
  } else {
  self.scan_elapsed = 0.0;
  }

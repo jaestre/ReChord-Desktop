@@ -433,3 +433,13 @@ This section records the complete process that took the UI from the old 1.08b gl
 - **Photorealistic playback (Settings > Appearance, Vinyl Appearance modal; `photorealistic_playback`, serde default false):** switches to the photographic tonearm (`tonearm_flat.png`) and the photographic `flanges_mechanism.png` cassette deck.
 - Both config fields are serde-defaulted, so an existing v1.10 profile upgrades with no cold reset.
 - New specs: `tests/playback_faces_spec.rs` and `tests/portable_storage_spec.rs`.
+
+### 5.37 v1.11 optimization merge and UI round (2026-12-20, no cold reset, not released)
+
+- **Merge:** the updated `ReChord-Desktop-main` tree (crash/optimization fixes) was merged; saved-source timestamps were re-touched so Cargo actually recompiled.
+- **Playback options:** the Switch-layout menu lists only Vinyl, Poster and Cassette; the cassette face modes (Spools - partial art, Full Art) are nested as indented sub-rows under Cassette.
+- **Track Options position:** the `...` dialog now opens beside its button (`overflow_anchor` from the rail button rect), clamped to the screen; the right-edge anchor is only the fallback.
+- **Cassette art chip:** uses the app accent (like Customize Vinyl) instead of the orange brand selection tint.
+- **Dropdown corners:** `menu_corner_radius` raised from 6 to 12 so popups show no squared edges.
+- **Home = YouTube Music home:** `fetch_ytm_home_sections` (FEmusic_home) feeds the Home tab 1:1 - every shelf in feed order with 150 px cards, per-shelf ‹ › paging, thumbnails via the shared cover cache, and click-to-play; local shelves show until it loads or if it fails (with Retry).
+- **Spec harness fix:** `gpu_memory_budget_spec` bounded `paint_composite` with the next `fn destroy(` after it (the renderer-wide destroy sits above it and made the slice panic).

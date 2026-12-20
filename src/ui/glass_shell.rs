@@ -121,7 +121,50 @@ pub fn paint_glass_painter_tinted(
     hovered: bool,
     custom_tint: Option<[f32; 3]>,
 ) {
+    // Viewport clip-cull: never emit GPU draw commands for off-screen ScrollArea cards!
+    if !rect.expand(4.0).intersects(p.clip_rect()) {
+        return;
+    }
     if let Some(g) = active_glass(p.ctx()) {
+        // Dense inner cards (Card / ModalCard) sit directly on top of the real OpenGL
+        // blurred StageContainer or Modal surface. Drawing them as batched translucent
+        // frosted surfaces lets the live Dual-Kawase backdrop shine through with ZERO
+        // extra OpenGL PaintCallback flushes (cutting 30-100 callbacks/frame down to 0!).
+        if matches!(tier, GlassTier::Card | GlassTier::ModalCard) {
+            let r_u8 = radius.round().clamp(0.0, 255.0) as u8;
+            let (fill, rim) = if let Some(rgb) = custom_tint {
+                (
+                    Color32::from_rgba_unmultiplied(
+                        (rgb[0] * 255.0).clamp(0.0, 255.0) as u8,
+                        (rgb[1] * 255.0).clamp(0.0, 255.0) as u8,
+                        (rgb[2] * 255.0).clamp(0.0, 255.0) as u8,
+                        if hovered { 132 } else { 102 },
+                    ),
+                    Color32::from_rgba_unmultiplied(186, 214, 255, if hovered { 88 } else { 44 }),
+                )
+            } else if matches!(tier, GlassTier::ModalCard) {
+                (
+                    if hovered {
+                        Color32::from_rgba_unmultiplied(36, 52, 88, 128)
+                    } else {
+                        Color32::from_rgba_unmultiplied(24, 36, 66, 108)
+                    },
+                    Color32::from_rgba_unmultiplied(178, 206, 252, if hovered { 80 } else { 38 }),
+                )
+            } else {
+                (
+                    if hovered {
+                        Color32::from_rgba_unmultiplied(32, 48, 84, 126)
+                    } else {
+                        Color32::from_rgba_unmultiplied(20, 32, 60, 96)
+                    },
+                    Color32::from_rgba_unmultiplied(172, 202, 250, if hovered { 78 } else { 36 }),
+                )
+            };
+            p.rect_filled(rect, CornerRadius::same(r_u8), fill);
+            p.rect_stroke(rect, CornerRadius::same(r_u8), Stroke::new(1.0, rim), egui::StrokeKind::Inside);
+            return;
+        }
         let mat = tier.material(hovered, custom_tint);
         if g.renderer.is_tier_ready(mat.tier_index) {
             p.add(g.renderer.glass_shape(p.ctx().screen_rect(), rect, radius, mat));
@@ -152,6 +195,9 @@ pub fn paint_glass_circle(
     accent: Color32,
 ) {
     let rect = Rect::from_center_size(center, Vec2::splat(radius * 2.0));
+    if !rect.expand(4.0).intersects(p.clip_rect()) {
+        return;
+    }
     let custom = if active {
         Some([
             accent.r() as f32 / 255.0 * 0.55,
@@ -161,8 +207,9 @@ pub fn paint_glass_circle(
     } else {
         None
     };
+    // Sample Tier 0 (cached ambient blur) directly — rail/nav circles never overlap the vinyl!
     let mut mat = GlassTier::FloatingChrome.material(hovered || active, custom);
-    mat.tier_index = 1;
+    mat.tier_index = 0;
     if let Some(g) = active_glass(p.ctx()) {
         if g.renderer.is_tier_ready(0) {
             p.add(g.renderer.glass_shape(p.ctx().screen_rect(), rect, radius, mat));
@@ -217,11 +264,26 @@ pub fn show_glass_frame<R>(
     }
     let resp = frame.show(ui, add_contents);
     if let Some(g) = glass_opt {
-        let mat = tier.material(false, None);
-        let shape = g
-            .renderer
-            .glass_shape(ui.ctx().screen_rect(), resp.response.rect, radius as f32, mat);
-        ui.painter().set(bg_idx, shape);
+        let r = resp.response.rect;
+        if r.expand(4.0).intersects(ui.clip_rect()) {
+            if matches!(tier, GlassTier::Card | GlassTier::ModalCard) {
+                let fill = if matches!(tier, GlassTier::ModalCard) {
+                    Color32::from_rgba_unmultiplied(24, 36, 66, 108)
+                } else {
+                    Color32::from_rgba_unmultiplied(20, 32, 60, 96)
+                };
+                let rim = stroke_override.unwrap_or_else(|| Stroke::new(1.0, Color32::from_rgba_unmultiplied(172, 202, 250, 36)));
+                ui.painter().set(
+                    bg_idx,
+                    egui::Shape::rect_filled(r, CornerRadius::same(radius), fill),
+                );
+                ui.painter().rect_stroke(r, CornerRadius::same(radius), rim, egui::StrokeKind::Inside);
+            } else {
+                let mat = tier.material(false, None);
+                let shape = g.renderer.glass_shape(ui.ctx().screen_rect(), r, radius as f32, mat);
+                ui.painter().set(bg_idx, shape);
+            }
+        }
     }
     resp
 }

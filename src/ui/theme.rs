@@ -159,15 +159,14 @@ impl AdaptivePalette {
 
 
 pub fn install_multiscript_fonts(ctx: &egui::Context) {
+    // Essential low-RAM multiscript set (Latin/Arabic/Hebrew/Thai/Indic/Korean/CJK/Symbols)
+    // without loading 17 overlapping system TTFs into egui's font atlas.
     const CANDIDATES: &[(&str, &str, u32)] = &[
-        ("ReChord Noto Sans", "NotoSans-Regular.ttf", 0), ("ReChord Noto Hebrew", "NotoSansHebrew-Regular.ttf", 0),
-        ("ReChord Noto Arabic", "NotoSansArabic-Regular.ttf", 0), ("ReChord Noto Armenian", "NotoSansArmenian-Regular.ttf", 0),
-        ("ReChord Noto Georgian", "NotoSansGeorgian-Regular.ttf", 0), ("ReChord Tahoma", "tahoma.ttf", 0),
-        ("ReChord Leelawadee", "LeelawUI.ttf", 0), ("ReChord Noto Lao", "NotoSansLao-Regular.ttf", 0),
-        ("ReChord Myanmar Text", "mmrtext.ttf", 0), ("ReChord Nirmala UI", "Nirmala.ttf", 0),
-        ("ReChord Malgun Gothic", "malgun.ttf", 0), ("ReChord Microsoft YaHei", "msyh.ttc", 0),
-        ("ReChord BIZ UDGothic", "BIZ-UDGothicR.ttc", 0), ("ReChord Ebrima", "ebrima.ttf", 0),
-        ("ReChord Nyala", "nyala.ttf", 0), ("ReChord Khmer UI", "KhmerUI.ttf", 0), ("ReChord Segoe UI Symbol", "seguisym.ttf", 0),
+        ("ReChord Tahoma", "tahoma.ttf", 0),
+        ("ReChord Malgun Gothic", "malgun.ttf", 0),
+        ("ReChord Microsoft YaHei", "msyh.ttc", 0),
+        ("ReChord Nirmala UI", "Nirmala.ttf", 0),
+        ("ReChord Segoe UI Symbol", "seguisym.ttf", 0),
     ];
     let font_dir = std::env::var("WINDIR").map(std::path::PathBuf::from).unwrap_or_else(|_| std::path::PathBuf::from(r"C:\Windows")).join("Fonts");
     let mut fonts = egui::FontDefinitions::default();
@@ -192,6 +191,8 @@ pub fn apply_rechord_theme(ctx: &egui::Context) {
     visuals.panel_fill = Color32::TRANSPARENT;
     visuals.window_fill = OBSIDIAN_CARD;
     visuals.window_corner_radius = CornerRadius::same(20);
+    // Dropdown / popup menus share the rounded glass language (was 6).
+    visuals.menu_corner_radius = CornerRadius::same(12);
     visuals.window_stroke = Stroke::new(1.0, OBSIDIAN_BORDER);
     visuals.extreme_bg_color = Color32::from_rgb(8, 12, 24);
     visuals.faint_bg_color = OBSIDIAN_CARD_ALT;

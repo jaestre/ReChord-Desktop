@@ -26,6 +26,8 @@ pub struct NowPlayingActions {
     pub toggle_shuffle: bool,
     pub cycle_repeat: bool,
     pub open_overflow_menu: bool,
+    /// Where the More Options button sits, so the dialog opens beside it.
+    pub overflow_anchor: Option<egui::Pos2>,
     pub toggle_lyrics_drawer: bool,
     pub open_audio_output: bool,
     pub open_audio_pipeline: bool,
@@ -184,7 +186,6 @@ pub fn show_vinyl_now_playing(
         (IconKind::SlidersEq, "Parametric EQ (Peace GUI)"),
     ];
 
-    crate::ui::glass_shell::capture_live_glass_tier(ui.painter());
     for (idx, (icon, tooltip)) in rail_buttons.iter().enumerate() {
         let cy = rail_top + idx as f32 * (btn_diam + btn_gap) + btn_diam * 0.5;
         let btn_rect = Rect::from_center_size(Pos2::new(rail_x, cy), Vec2::splat(btn_diam));
@@ -206,7 +207,7 @@ pub fn show_vinyl_now_playing(
         if resp.clicked() {
             match idx {
                 0 => {}
-                1 => actions.open_overflow_menu = true,
+                1 => { actions.open_overflow_menu = true; actions.overflow_anchor = Some(btn_rect.right_top()); }
                 2 => actions.toggle_like = true,
                 3 => actions.prev_track = true,
                 4 => actions.toggle_play = true,
