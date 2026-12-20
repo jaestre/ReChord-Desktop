@@ -135,28 +135,79 @@ pub fn sha1_hex(input: &[u8]) -> String {
     format!("{h0:08x}{h1:08x}{h2:08x}{h3:08x}{h4:08x}")
 }
 
+pub const WEB_REMIX_CLIENT_VERSION: &str = "1.20250101.01.00";
+pub const WEB_REMIX_CLIENT_ID: &str = "67";
+
+fn ytm_visitor_data_slot() -> &'static RwLock<Option<String>> {
+    static VISITOR: OnceLock<RwLock<Option<String>>> = OnceLock::new();
+    VISITOR.get_or_init(|| RwLock::new(None))
+}
+
+/// Clears cached InnerTube `visitorData` whenever the linked YouTube Music account changes.
+pub fn reset_ytm_visitor_data() {
+    if let Ok(mut slot) = ytm_visitor_data_slot().write() {
+        *slot = None;
+    }
+}
+
 pub fn build_sapisidhash_header(cookie_header: &str, origin: &str) -> Option<String> {
-    // Prefer the __Secure-3P cookie for the SAPISIDHASH: it is the one scoped
-    // to cross-site auth on *.youtube.com, which music.youtube.com validates.
-    let (mut sapisid, mut secure_3p): (Option<&str>, Option<&str>) = (None, None);
+    // Match ReChord Android `Innertube.kt` (`SAPISID_NAMES`): check `__Secure-3PAPISID`,
+    // `SAPISID`, AND `__Secure-1PAPISID` so modern Chrome/Edge cookie jars without legacy
+    // `SAPISID` still sign authenticated `FEmusic_home` requests properly!
+    let (mut sapisid, mut secure_3p, mut secure_1p): (Option<&str>, Option<&str>, Option<&str>) =
+        (None, None, None);
     for part in cookie_header.split(';') {
         if let Some((k, v)) = part.trim().split_once('=') {
             let (key, val) = (k.trim(), v.trim());
-            if val.is_empty() { continue; }
-            if key == "__Secure-3PAPISID" { secure_3p = Some(val); }
-            if key == "SAPISID" { sapisid = Some(val); }
+            if val.is_empty() {
+                continue;
+            }
+            if key == "__Secure-3PAPISID" {
+                secure_3p = Some(val);
+            } else if key == "SAPISID" {
+                sapisid = Some(val);
+            } else if key == "__Secure-1PAPISID" {
+                secure_1p = Some(val);
+            }
         }
     }
-    let sid = secure_3p.or(sapisid)?; let ts = now_secs();
-    Some(format!("SAPISIDHASH {ts}_{}", sha1_hex(format!("{ts} {sid} {origin}").as_bytes())))
+    let sid = secure_3p.or(sapisid).or(secure_1p)?;
+    let ts = now_secs();
+    let hash = sha1_hex(format!("{ts} {sid} {origin}").as_bytes());
+    Some(format!("SAPISIDHASH {ts}_{hash}"))
 }
 
 fn ytm_agent() -> &'static ureq::Agent {
     static AGENT: OnceLock<ureq::Agent> = OnceLock::new();
-    AGENT.get_or_init(|| ureq::AgentBuilder::new().timeout_connect(Duration::from_secs(5)).timeout_read(Duration::from_secs(10)).build())
+    AGENT.get_or_init(|| {
+        ureq::AgentBuilder::new()
+            .timeout_connect(Duration::from_secs(5))
+            .timeout_read(Duration::from_secs(10))
+            .build()
+    })
 }
 
-fn ytm_context() -> Value { json!({ "client": { "clientName": "WEB_REMIX", "clientVersion": "1.20250101.01.00", "hl": "en", "gl": "US" } }) }
+fn ytm_context() -> Value {
+    let visitor = ytm_visitor_data_slot()
+        .read()
+        .ok()
+        .and_then(|g| g.clone());
+    let mut client = serde_json::Map::new();
+    client.insert("clientName".into(), Value::String("WEB_REMIX".into()));
+    client.insert("clientVersion".into(), Value::String(WEB_REMIX_CLIENT_VERSION.into()));
+    client.insert("hl".into(), Value::String("en".into()));
+    client.insert("gl".into(), Value::String("US".into()));
+    if let Some(v) = visitor {
+        if !v.is_empty() {
+            client.insert("visitorData".into(), Value::String(v));
+        }
+    }
+    json!({
+        "client": Value::Object(client),
+        "user": { "lockedSafetyMode": false },
+        "request": { "useSsl": true }
+    })
+}
 
 /// v1.08b: the signed-in YouTube Music account avatar, for the profile chip.
 pub fn fetch_ytm_avatar_url(cookie_header: &str) -> Option<String> {
@@ -214,13 +265,59 @@ pub fn fetch_image_bytes(url: &str) -> Option<Vec<u8>> {
 
 fn post_innertube(endpoint: &str, body: Value, cookie_header: &str) -> Result<Value, String> {
     let origin = "https://music.youtube.com";
-    let mut req = ytm_agent().post(endpoint).set("Content-Type", "application/json").set("Origin", origin).set("X-Origin", origin).set("Referer", "https://music.youtube.com/").set("X-Goog-AuthUser", "0").set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36");
-    if !cookie_header.trim().is_empty() {
-        let cookie_header = essential_ytm_cookies(cookie_header);
-        req = req.set("Cookie", cookie_header.as_str());
-        if let Some(auth) = build_sapisidhash_header(&cookie_header, origin) { req = req.set("Authorization", &auth); }
+    let mut req = ytm_agent()
+        .post(endpoint)
+        .set("Content-Type", "application/json")
+        .set("Accept-Language", "en-US,en;q=0.9")
+        .set("Origin", origin)
+        .set("X-Origin", origin)
+        .set("Referer", "https://music.youtube.com/")
+        .set("X-YouTube-Client-Name", WEB_REMIX_CLIENT_ID)
+        .set("X-YouTube-Client-Version", WEB_REMIX_CLIENT_VERSION)
+        .set(
+            "User-Agent",
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+        );
+
+    if let Some(vis) = ytm_visitor_data_slot().read().ok().and_then(|g| g.clone()) {
+        if !vis.is_empty() {
+            req = req.set("X-Goog-Visitor-Id", &vis);
+        }
     }
-    req.send_json(body).map_err(|e| format!("YTM request failed: {e}"))?.into_json().map_err(|e| format!("YTM JSON parse failed: {e}"))
+    if !cookie_header.trim().is_empty() {
+        let cleaned = essential_ytm_cookies(cookie_header);
+        req = req
+            .set("Cookie", cleaned.as_str())
+            .set("X-Goog-AuthUser", "0");
+        if let Some(auth) = build_sapisidhash_header(&cleaned, origin) {
+            req = req.set("Authorization", &auth);
+        }
+    }
+    let resp_json: Value = req
+        .send_json(body)
+        .map_err(|e| format!("YTM request failed: {e}"))?
+        .into_json()
+        .map_err(|e| format!("YTM JSON parse failed: {e}"))?;
+
+    // Persist session `visitorData` if we don't have one yet (matches Android `Innertube.kt:1360-1362`)
+    let need_vis = ytm_visitor_data_slot()
+        .read()
+        .map(|g| g.is_none())
+        .unwrap_or(false);
+    if need_vis {
+        if let Some(vd) = resp_json
+            .pointer("/responseContext/visitorData")
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.is_empty())
+        {
+            if let Ok(mut slot) = ytm_visitor_data_slot().write() {
+                if slot.is_none() {
+                    *slot = Some(vd.to_string());
+                }
+            }
+        }
+    }
+    Ok(resp_json)
 }
 
 pub fn search_youtube_music_songs(query: &str, cookie_header: &str) -> Result<Vec<YtmSearchItem>, String> {
@@ -346,48 +443,341 @@ pub fn fetch_browse_shelf(browse_id: &str, cookie_header: &str) -> Result<Vec<Yt
     Ok(items)
 }
 
-/// One shelf of the YouTube Music home screen.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum YtmShelfLayout {
+    #[default]
+    Card,
+    List4Row,
+    VideoWide,
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct YtmHomeSection {
     pub title: String,
+    pub strapline: String,
+    pub layout: YtmShelfLayout,
     pub items: Vec<YtmSearchItem>,
 }
 
-/// The YouTube Music home screen as titled shelves (Listen again, Song mixes,
-/// Albums for you...). The caller decides which shelves to show.
+pub fn extract_innertube_continuation(root: &Value) -> Option<String> {
+    match root {
+        Value::Object(map) => {
+            if let Some(cir) = map.get("continuationItemRenderer") {
+                if let Some(tok) = cir
+                    .pointer("/continuationEndpoint/continuationCommand/token")
+                    .and_then(|v| v.as_str())
+                    .filter(|s| !s.is_empty())
+                {
+                    return Some(tok.to_string());
+                }
+                if let Some(cmds) = cir
+                    .pointer("/continuationEndpoint/commandExecutorCommand/commands")
+                    .and_then(|v| v.as_array())
+                {
+                    for cmd in cmds {
+                        if let Some(tok) = cmd
+                            .pointer("/continuationCommand/token")
+                            .and_then(|v| v.as_str())
+                            .filter(|s| !s.is_empty())
+                        {
+                            return Some(tok.to_string());
+                        }
+                    }
+                }
+            }
+            if let Some(ncd) = map.get("nextContinuationData") {
+                if let Some(tok) = ncd
+                    .get("continuation")
+                    .and_then(|v| v.as_str())
+                    .filter(|s| !s.is_empty())
+                {
+                    return Some(tok.to_string());
+                }
+            }
+            for val in map.values() {
+                if let Some(found) = extract_innertube_continuation(val) {
+                    return Some(found);
+                }
+            }
+            None
+        }
+        Value::Array(arr) => arr.iter().find_map(extract_innertube_continuation),
+        _ => None,
+    }
+}
+
+pub fn parse_ytm_home_page_json(root: &Value) -> (Vec<YtmHomeSection>, Option<String>) {
+    let mut sections = Vec::new();
+    collect_home_shelves(root, &mut sections);
+    (sections, extract_innertube_continuation(root))
+}
+
 pub fn fetch_ytm_home_sections(cookie_header: &str) -> Result<Vec<YtmHomeSection>, String> {
+    let url = "https://music.youtube.com/youtubei/v1/browse?prettyPrint=false";
     let body = json!({ "context": ytm_context(), "browseId": "FEmusic_home" });
-    let val = post_innertube("https://music.youtube.com/youtubei/v1/browse?prettyPrint=false", body.clone(), cookie_header)
-        .or_else(|e| if !cookie_header.trim().is_empty() { post_innertube("https://music.youtube.com/youtubei/v1/browse?prettyPrint=false", body, "") } else { Err(e) })?;
-    let mut sections: Vec<YtmHomeSection> = Vec::new();
-    collect_home_shelves(&val, &mut sections);
-    // Drop empty or duplicated shelves, keep the feed order.
-    let mut seen: HashSet<String> = HashSet::new();
-    sections.retain(|s| !s.items.is_empty() && seen.insert(s.title.to_lowercase()));
-    for s in &mut sections { s.items.truncate(20); }
-    Ok(sections)
+    let (first_val, eff_cookie) = match post_innertube(url, body.clone(), cookie_header) {
+        Ok(v) => (v, cookie_header),
+        Err(e) if !cookie_header.trim().is_empty() => (post_innertube(url, body, "")?, ""),
+        Err(e) => return Err(e),
+    };
+
+    let (mut sections, mut next_tok) = parse_ytm_home_page_json(&first_val);
+    let mut visited_tokens: HashSet<String> = HashSet::new();
+
+    for _ in 0..4 {
+        let Some(tok) = next_tok.take() else { break };
+        if !visited_tokens.insert(tok.clone()) {
+            break;
+        }
+        let enc_tok = crate::addons::url_encode_simple(&tok);
+        let cont_url = format!(
+            "https://music.youtube.com/youtubei/v1/browse?ctoken={enc_tok}&continuation={enc_tok}&type=next&prettyPrint=false"
+        );
+        let cont_body = json!({ "context": ytm_context(), "continuation": tok });
+        let Ok(cont_val) = post_innertube(&cont_url, cont_body, eff_cookie) else {
+            break;
+        };
+        let (more_shelves, tok2) = parse_ytm_home_page_json(&cont_val);
+        if more_shelves.is_empty() && tok2.is_none() {
+            break;
+        }
+        sections.extend(more_shelves);
+        next_tok = tok2;
+    }
+
+    let has_new_rel = sections
+        .iter()
+        .any(|s| s.title.to_ascii_lowercase().contains("new release"));
+    if !has_new_rel {
+        if let Ok(nr_items) = fetch_new_releases(eff_cookie) {
+            if !nr_items.is_empty() {
+                sections.push(YtmHomeSection {
+                    title: "New releases".into(),
+                    strapline: String::new(),
+                    layout: YtmShelfLayout::Card,
+                    items: nr_items,
+                });
+            }
+        }
+    }
+
+    let mut merged: Vec<YtmHomeSection> = Vec::new();
+    for mut sec in sections {
+        if sec.items.is_empty() {
+            continue;
+        }
+        sec.items.truncate(24);
+        if let Some(ex) = merged
+            .iter_mut()
+            .find(|e| e.title.eq_ignore_ascii_case(&sec.title))
+        {
+            for it in sec.items {
+                if !ex
+                    .items
+                    .iter()
+                    .any(|x| x.video_id == it.video_id && x.title == it.title)
+                {
+                    ex.items.push(it);
+                }
+            }
+            ex.items.truncate(24);
+        } else {
+            merged.push(sec);
+        }
+    }
+    Ok(merged)
+}
+
+fn join_runs_text(runs_opt: Option<&Value>) -> String {
+    runs_opt
+        .and_then(|v| v.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|r| r.get("text").and_then(|t| t.as_str()))
+                .collect::<String>()
+        })
+        .unwrap_or_default()
+        .trim()
+        .to_string()
 }
 
 fn collect_home_shelves(v: &Value, out: &mut Vec<YtmHomeSection>) {
     match v {
         Value::Object(map) => {
             if let Some(shelf) = map.get("musicCarouselShelfRenderer") {
-                let title = shelf
-                    .pointer("/header/musicCarouselShelfBasicHeaderRenderer/title/runs/0/text")
-                    .or_else(|| shelf.pointer("/header/musicCarouselShelfBasicHeaderRenderer/title/simpleText"))
-                    .and_then(|t| t.as_str())
-                    .unwrap_or("");
+                let hdr = shelf.pointer("/header/musicCarouselShelfBasicHeaderRenderer");
+                let title = hdr
+                    .and_then(|h| {
+                        let r = join_runs_text(h.pointer("/title/runs"));
+                        if !r.is_empty() {
+                            Some(r)
+                        } else {
+                            h.pointer("/title/simpleText")
+                                .and_then(|t| t.as_str())
+                                .map(str::to_string)
+                        }
+                    })
+                    .unwrap_or_default();
+                let strapline = hdr
+                    .map(|h| join_runs_text(h.pointer("/strapline/runs")))
+                    .unwrap_or_default();
+
+                if !title.is_empty() {
+                    let mut two_row_items = Vec::new();
+                    let mut list_items = Vec::new();
+                    let tl = title.to_ascii_lowercase();
+                    let force_vid = tl.contains("video") || tl.contains("listen together");
+                    collect_two_row_renderers(shelf, &mut two_row_items);
+                    collect_music_renderers(shelf, &mut list_items, force_vid);
+
+                    let from_list = two_row_items.is_empty() && !list_items.is_empty();
+                    let mut items = two_row_items;
+                    for li in list_items {
+                        if !items.iter().any(|x| x.video_id == li.video_id) {
+                            items.push(li);
+                        }
+                    }
+                    if force_vid {
+                        for it in &mut items {
+                            it.is_video = true;
+                        }
+                    }
+                    if !items.is_empty() {
+                        let vid_cnt = items.iter().filter(|i| i.is_video).count();
+                        let layout = if from_list
+                            || tl.contains("song mixes")
+                            || tl.contains("quick picks")
+                            || tl == "songs"
+                        {
+                            YtmShelfLayout::List4Row
+                        } else if force_vid
+                            || strapline.to_ascii_lowercase().contains("station")
+                            || (items.len() >= 2 && vid_cnt * 2 >= items.len())
+                        {
+                            YtmShelfLayout::VideoWide
+                        } else {
+                            YtmShelfLayout::Card
+                        };
+                        out.push(YtmHomeSection {
+                            title,
+                            strapline,
+                            layout,
+                            items,
+                        });
+                    }
+                }
+                return;
+            }
+            if let Some(shelf) = map.get("musicShelfRenderer") {
+                let r = join_runs_text(shelf.pointer("/title/runs"));
+                let title = if !r.is_empty() {
+                    r
+                } else {
+                    shelf
+                        .pointer("/title/simpleText")
+                        .and_then(|t| t.as_str())
+                        .unwrap_or("")
+                        .to_string()
+                };
                 if !title.is_empty() {
                     let mut items = Vec::new();
                     collect_music_renderers(shelf, &mut items, false);
-                    out.push(YtmHomeSection { title: title.to_string(), items });
+                    collect_two_row_renderers(shelf, &mut items);
+                    if !items.is_empty() {
+                        out.push(YtmHomeSection {
+                            title,
+                            strapline: String::new(),
+                            layout: YtmShelfLayout::List4Row,
+                            items,
+                        });
+                    }
                 }
+                return;
             }
-            for v in map.values() { collect_home_shelves(v, out); }
+            for val in map.values() {
+                collect_home_shelves(val, out);
+            }
         }
-        Value::Array(arr) => for v in arr { collect_home_shelves(v, out); },
+        Value::Array(arr) => {
+            for val in arr {
+                collect_home_shelves(val, out);
+            }
+        }
         _ => {}
     }
+}
+
+pub fn resolve_ytm_collection_tracks(
+    video_id_token: &str,
+    title: &str,
+    artist: &str,
+    cookie_header: &str,
+) -> Vec<YtmSearchItem> {
+    if let Some(pid) = video_id_token.strip_prefix("playlist:") {
+        let pid_clean = pid.strip_prefix("VL").unwrap_or(pid);
+        if let Ok(val) = post_innertube(
+            "https://music.youtube.com/youtubei/v1/next?prettyPrint=false",
+            json!({
+                "context": ytm_context(),
+                "playlistId": pid_clean,
+                "isAudioOnly": true,
+                "enablePersistentPlaylistPanel": true
+            }),
+            cookie_header,
+        ) {
+            let mut items = Vec::new();
+            collect_playlist_panel_renderers(&val, &mut items, false);
+            collect_music_renderers(&val, &mut items, false);
+            if !items.is_empty() {
+                return items;
+            }
+        }
+        let browse_id = if pid.starts_with("VL") { pid.to_string() } else { format!("VL{pid}") };
+        if let Ok(items) = fetch_browse_shelf(&browse_id, cookie_header) {
+            let playable: Vec<YtmSearchItem> = items
+                .into_iter()
+                .filter(|i| !i.video_id.starts_with("browse:") && !i.video_id.starts_with("playlist:"))
+                .collect();
+            if !playable.is_empty() {
+                return playable;
+            }
+        }
+    } else if let Some(bid) = video_id_token.strip_prefix("browse:") {
+        if (bid.starts_with("MPRE") || bid.starts_with("VL") || bid.starts_with("FEmusic"))
+            && !bid.contains(' ')
+        {
+            if let Ok(val) = post_innertube(
+                "https://music.youtube.com/youtubei/v1/browse?prettyPrint=false",
+                json!({ "context": ytm_context(), "browseId": bid }),
+                cookie_header,
+            ) {
+                let mut items = Vec::new();
+                collect_music_renderers(&val, &mut items, false);
+                collect_playlist_panel_renderers(&val, &mut items, false);
+                for it in &mut items {
+                    if it.artist == "YouTube Music" && !artist.trim().is_empty() {
+                        it.artist = artist.to_string();
+                    }
+                    if it.album == "YouTube Music" && !title.trim().is_empty() {
+                        it.album = title.to_string();
+                    }
+                }
+                if !items.is_empty() {
+                    return items;
+                }
+            }
+        }
+    }
+
+    let q = if !artist.trim().is_empty()
+        && !artist.eq_ignore_ascii_case("YouTube Music")
+        && !artist.starts_with("Mix")
+    {
+        format!("{title} {artist}")
+    } else {
+        title.to_string()
+    };
+    search_youtube_music_songs(&q, cookie_header).unwrap_or_default()
 }
 
 pub fn fetch_new_releases(cookie_header: &str) -> Result<Vec<YtmSearchItem>, String> {
@@ -526,12 +916,99 @@ fn collect_two_row_renderers(val: &Value, out: &mut Vec<YtmSearchItem>) {
 }
 
 fn parse_two_row_item(item: &Value) -> Option<YtmSearchItem> {
-    let title: String = item.pointer("/title/runs")?.as_array()?.iter().filter_map(|r| r.get("text").and_then(|t| t.as_str())).collect();
-    if title.trim().is_empty() { return None; }
-    let video_id = item.pointer("/navigationEndpoint/watchEndpoint/videoId").or_else(|| item.pointer("/thumbnailOverlay/musicItemThumbnailOverlayRenderer/content/musicPlayButtonRenderer/playNavigationEndpoint/watchEndpoint/videoId")).and_then(|v| v.as_str()).unwrap_or("").to_string();
-    let artist = item.pointer("/subtitle/runs").and_then(|v| v.as_array()).and_then(|arr| arr.iter().filter_map(|r| r.get("text").and_then(|t| t.as_str())).find(|s| { let t = s.trim(); !t.is_empty() && t != "•" && t != "·" && t != "Single" && t != "Album" && t != "EP" })).unwrap_or("YouTube Music").to_string();
-    let thumbnail_url = item.pointer("/thumbnailRenderer/musicThumbnailRenderer/thumbnail/thumbnails").and_then(|t| t.as_array()).and_then(|a| a.last()).and_then(|t| t.get("url")).and_then(|u| u.as_str()).map(|s| s.to_string());
-    Some(YtmSearchItem { video_id: if video_id.is_empty() { format!("browse:{title}") } else { video_id }, title, artist, album: "Featured".into(), duration_str: "3:30".into(), duration_secs: 210.0, thumbnail_url, is_video: false })
+    let title = join_runs_text(item.pointer("/title/runs"));
+    if title.is_empty() {
+        return None;
+    }
+
+    let direct_vid = item
+        .pointer("/navigationEndpoint/watchEndpoint/videoId")
+        .or_else(|| {
+            item.pointer(
+                "/thumbnailOverlay/musicItemThumbnailOverlayRenderer/content/musicPlayButtonRenderer/playNavigationEndpoint/watchEndpoint/videoId",
+            )
+        })
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim();
+
+    let playlist_id = item
+        .pointer("/navigationEndpoint/watchPlaylistEndpoint/playlistId")
+        .or_else(|| {
+            item.pointer(
+                "/thumbnailOverlay/musicItemThumbnailOverlayRenderer/content/musicPlayButtonRenderer/playNavigationEndpoint/watchPlaylistEndpoint/playlistId",
+            )
+        })
+        .or_else(|| item.pointer("/navigationEndpoint/watchEndpoint/playlistId"))
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim();
+
+    let browse_id = item
+        .pointer("/navigationEndpoint/browseEndpoint/browseId")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim();
+
+    let resolved_id = if !direct_vid.is_empty() {
+        direct_vid.to_string()
+    } else if !playlist_id.is_empty() {
+        format!("playlist:{playlist_id}")
+    } else if !browse_id.is_empty() {
+        format!("browse:{browse_id}")
+    } else {
+        format!("browse:{title}")
+    };
+
+    let subtitle_full = join_runs_text(item.pointer("/subtitle/runs"));
+    let artist = if !subtitle_full.is_empty() {
+        subtitle_full.clone()
+    } else {
+        "YouTube Music".to_string()
+    };
+
+    let aspect = item.get("aspectRatio").and_then(|v| v.as_str()).unwrap_or("");
+    let mv_type = item
+        .pointer("/navigationEndpoint/watchEndpoint/watchEndpointMusicSupportedConfigs/watchEndpointMusicConfig/musicVideoType")
+        .or_else(|| item.pointer("/thumbnailOverlay/musicItemThumbnailOverlayRenderer/content/musicPlayButtonRenderer/playNavigationEndpoint/watchEndpoint/watchEndpointMusicSupportedConfigs/watchEndpointMusicConfig/musicVideoType"))
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
+
+    let thumbs = item
+        .pointer("/thumbnailRenderer/musicThumbnailRenderer/thumbnail/thumbnails")
+        .and_then(|t| t.as_array());
+    let wide_thumb = thumbs
+        .and_then(|a| a.last())
+        .map(|t| {
+            let w = t.get("width").and_then(|v| v.as_u64()).unwrap_or(1);
+            let h = t.get("height").and_then(|v| v.as_u64()).unwrap_or(1);
+            w > h + h / 4
+        })
+        .unwrap_or(false);
+    let is_video = aspect.contains("16_9")
+        || aspect.contains("RECTANGLE")
+        || mv_type.contains("OMV")
+        || mv_type.contains("UGC")
+        || wide_thumb
+        || subtitle_full.to_ascii_lowercase().contains("views")
+        || subtitle_full.to_ascii_lowercase().contains("watching");
+
+    let thumbnail_url = thumbs
+        .and_then(|a| a.last())
+        .and_then(|t| t.get("url"))
+        .and_then(|u| u.as_str())
+        .map(|s| s.to_string());
+
+    Some(YtmSearchItem {
+        video_id: resolved_id,
+        title,
+        artist,
+        album: if is_video { "YouTube Video".into() } else { "Featured".into() },
+        duration_str: "3:30".into(),
+        duration_secs: 210.0,
+        thumbnail_url,
+        is_video,
+    })
 }
 
 fn collect_music_renderers(val: &Value, out: &mut Vec<YtmSearchItem>, is_video: bool) {

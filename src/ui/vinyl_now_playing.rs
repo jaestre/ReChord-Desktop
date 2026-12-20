@@ -57,6 +57,7 @@ pub struct TrackDisplayMeta<'a> {
     pub volume_01: f32,
     pub full_disc_mode: bool,
     pub cassette_full_art: bool,
+    pub show_star_rating_bar: bool,
     pub listen_together_active: bool,
 }
 
@@ -276,38 +277,40 @@ pub fn show_vinyl_now_playing(
         palette.accent_soft.gamma_multiply(0.82),
     );
 
-    // Interactive 1-5 Star Rating Row
-    let star_y = meta_top + 74.0 * s;
-    for st in 1..=5_u8 {
-        let sx = content_left + (8.0 + (st - 1) as f32 * 22.0) * s;
-        let srect = Rect::from_center_size(Pos2::new(sx, star_y), Vec2::splat(20.0 * s));
-        let sresp = ui
-            .interact(srect, ui.id().with(("np_star", st)), Sense::click())
-            .on_hover_text(format!("Rate {st} / 5 stars"));
-        let filled = st <= meta.star_rating;
-        let col = if filled {
-            Color32::from_rgb(245, 200, 74)
-        } else {
-            Color32::from_gray(115)
-        };
-        draw_icon(
-            &painter,
-            if filled {
-                IconKind::StarFilled
+    // Desktop-only 1-5 Star Rating Row (hidden by default to match ReChord Android)
+    if meta.show_star_rating_bar {
+        let star_y = meta_top + 74.0 * s;
+        for st in 1..=5_u8 {
+            let sx = content_left + (8.0 + (st - 1) as f32 * 22.0) * s;
+            let srect = Rect::from_center_size(Pos2::new(sx, star_y), Vec2::splat(20.0 * s));
+            let sresp = ui
+                .interact(srect, ui.id().with(("np_star", st)), Sense::click())
+                .on_hover_text(format!("Rate {st} / 5 stars"));
+            let filled = st <= meta.star_rating;
+            let col = if filled {
+                Color32::from_rgb(245, 200, 74)
             } else {
-                IconKind::StarOutline
-            },
-            srect.center(),
-            8.5 * s,
-            col,
-        );
-        if sresp.clicked() {
-            actions.set_star_rating = Some(if meta.star_rating == st { 0 } else { st });
+                Color32::from_gray(115)
+            };
+            draw_icon(
+                &painter,
+                if filled {
+                    IconKind::StarFilled
+                } else {
+                    IconKind::StarOutline
+                },
+                srect.center(),
+                8.5 * s,
+                col,
+            );
+            if sresp.clicked() {
+                actions.set_star_rating = Some(if meta.star_rating == st { 0 } else { st });
+            }
         }
     }
 
     // Live Synced Lyric Preview
-    let lyric_y = meta_top + 92.0 * s;
+    let lyric_y = meta_top + (if meta.show_star_rating_bar { 92.0 } else { 76.0 }) * s;
     let lyric_rect = Rect::from_min_size(Pos2::new(content_left, lyric_y), Vec2::new(content_w, 22.0 * s));
     if ui
         .interact(lyric_rect, ui.id().with("np_lyric_preview"), Sense::click())

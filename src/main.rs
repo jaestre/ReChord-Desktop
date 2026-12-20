@@ -23,8 +23,8 @@ use rechord_pc::integrations::tidal::{
  tidal_base_url, tidal_download_to, tidal_download_to_policy, tidal_search, tidal_search_interactive, TidalSearchItem,
 };
 use rechord_pc::integrations::youtube_music::{
- cache_track_audio_locally, download_video_mp4, fetch_image_bytes, fetch_ytm_avatar_url, fetch_recommendation_items, fetch_video_recommendation_items, fetch_ytm_home_sections, prebuffer_video_stream, resolve_video_stream_url, search_youtube_music_artist_photo, search_youtube_music_songs, search_youtube_music_videos,
- YtmHomeSection, YtmSearchItem,
+ cache_track_audio_locally, download_video_mp4, fetch_image_bytes, fetch_ytm_avatar_url, fetch_recommendation_items, fetch_video_recommendation_items, fetch_ytm_home_sections, prebuffer_video_stream, resolve_video_stream_url, resolve_ytm_collection_tracks, search_youtube_music_artist_photo, search_youtube_music_songs, search_youtube_music_videos,
+ YtmHomeSection, YtmSearchItem, YtmShelfLayout,
 };
 use rechord_pc::library::{artist_key, extract_cover_art_bytes, primary_artist_name, upgrade_artwork_url, MediaKind, MediaLibrary, TrackEntry};
 use rechord_pc::lyrics::{resolve_lyrics, LyricsTimingCache, SyncedLyrics};
@@ -36,7 +36,7 @@ use rechord_pc::ui::audio_pipeline_modal::show_audio_pipeline_modal;
 use rechord_pc::ui::badges::{paint_source_quality, HiResBadges};
 use rechord_pc::ui::bottom_bar::show_persistent_bottom_bar;
 use rechord_pc::ui::glass_renderer::{GlassRenderer, GlassTier};
-use rechord_pc::ui::glass_shell::{install_glass_renderer, paint_circular_texture, paint_glass_card, paint_glass_circle, paint_glass_painter, paint_gradient_cover, paint_radial_wash, paint_sleeve, paint_vinyl, paint_wave_mark, truncate_to_width};
+use rechord_pc::ui::glass_shell::{install_glass_renderer_with_backdrop, paint_circular_texture, paint_glass_card, paint_glass_circle, paint_glass_painter, paint_gradient_cover, paint_radial_wash, paint_sleeve, paint_vinyl, paint_wave_mark, truncate_to_width};
 use rechord_pc::ui::explore_view::{show_explore_view, ExploreUiState};
 use rechord_pc::ui::icons::{draw_icon, IconKind};
 use rechord_pc::ui::library_view::{show_library_view, LibrarySection, LibraryUiState};
@@ -50,7 +50,7 @@ use rechord_pc::ui::right_drawer::{show_lyrics_panel, show_queue_panel, RightDra
 use rechord_pc::ui::search_view::{show_search_view, SearchUiState};
 use rechord_pc::ui::settings_view::{show_settings_view, SettingsUiState};
 use rechord_pc::ui::setup_view::{show_setup_page, SetupUiState};
-use rechord_pc::ui::theme::{apply_rechord_theme, install_multiscript_fonts, mix_color, paint_app_backdrop, paint_vertical_backdrop, AdaptivePalette, OBSIDIAN_BORDER, OBSIDIAN_CANVAS, OBSIDIAN_CARD, OBSIDIAN_CARD_ALT, OBSIDIAN_MEDIABAR, OBSIDIAN_RAIL, RECHORD_ORANGE};
+use rechord_pc::ui::theme::{apply_rechord_theme, install_multiscript_fonts, mix_color, paint_tidal_matte_backdrop, paint_vertical_backdrop, AdaptivePalette, OBSIDIAN_BORDER, OBSIDIAN_CANVAS, OBSIDIAN_CARD, OBSIDIAN_CARD_ALT, OBSIDIAN_MEDIABAR, OBSIDIAN_RAIL, RECHORD_ORANGE};
 use rechord_pc::ui::video_player_view::show_video_player_stage;
 use rechord_pc::ui::vinyl_appearance_view::show_vinyl_appearance_modal;
 use rechord_pc::ui::vinyl_now_playing::{show_vinyl_now_playing, TrackDisplayMeta};
@@ -65,8 +65,11 @@ use rechord_pc::video::VideoPlaybackEngine;
 /// uses the 64px UI-button glyph and the mobile tab bar the 32px toolbar glyph;
 /// both carry their own alpha so the loader keeps the crate intact and tints it
 /// with the active/inactive nav colour.
+#[allow(dead_code)]
 const LIBRARY_NAV_PNG: &[u8] = include_bytes!("../assets/icon/glyphs/library_crate_64.png");
+#[allow(dead_code)]
 const LIBRARY_TOOLBAR_PNG: &[u8] = include_bytes!("../assets/icon/glyphs/library_crate_32.png");
+#[allow(dead_code)]
 const EXPLORE_NAV_PNG: &[u8] = include_bytes!("../assets/icon/explorer.png");
 
 fn load_window_icon() -> std::sync::Arc<egui::IconData> {
@@ -299,6 +302,8 @@ struct ReChordApp {
  home_ytm_loading: bool,
  home_ytm_loaded: bool,
  home_ytm_status: String,
+ listening_history: rechord_pc::ui::replay_experience::ListeningHistoryStore,
+ replay_modal: rechord_pc::ui::replay_experience::ReplayModalState,
 
  shared_peq: SharedPeqConfig,
  player: PlayerController,
@@ -348,6 +353,7 @@ struct ReChordApp {
  album_cover_key: String,
  cover_pending: std::collections::HashSet<String>,
  cover_failed: std::collections::HashSet<String>,
+ pending_cover_uploads: std::collections::VecDeque<(String, u32, u32, Vec<u8>)>,
  last_host_publish_check: Instant,
  last_guest_seek: Instant,
  pending_play_all_tail: Vec<YtmSearchItem>,
@@ -482,6 +488,7 @@ impl ReChordApp {
  &config.listen_together_device_id,
  );
 
+ let listening_history = rechord_pc::ui::replay_experience::ListeningHistoryStore::load_or_seed(&library);
  let mut library_ui = LibraryUiState::default();
  library_ui.sort_mode = config.library_sort_mode;
 
@@ -521,6 +528,8 @@ impl ReChordApp {
  home_ytm_loading: false,
  home_ytm_loaded: false,
  home_ytm_status: String::new(),
+ listening_history,
+ replay_modal: rechord_pc::ui::replay_experience::ReplayModalState::default(),
  shared_peq,
  player,
  video_engine: VideoPlaybackEngine::new(),
@@ -559,6 +568,7 @@ impl ReChordApp {
  album_cover_key: String::new(),
  cover_pending: std::collections::HashSet::new(),
  cover_failed: std::collections::HashSet::new(),
+ pending_cover_uploads: std::collections::VecDeque::new(),
  last_host_publish_check: Instant::now(),
  last_guest_seek: Instant::now(),
  pending_play_all_tail: Vec::new(),
@@ -839,18 +849,7 @@ impl ReChordApp {
  }
  let fg = if sel { egui::Color32::from_rgb(244, 247, 255) } else { egui::Color32::from_rgb(148, 163, 196) };
  let icon_pos = egui::Pos2::new(rect.left() + 20.0, rect.center().y);
- let custom_icon = match tab {
- AppTab::Library => rechord_pc::ui::icons::icon_image_texture(ui.ctx(), "nav_library_png", LIBRARY_NAV_PNG, [0, 0, 0]).map(|t| (t, fg)),
- AppTab::Explore => rechord_pc::ui::icons::icon_image_texture(ui.ctx(), "nav_explore_png", EXPLORE_NAV_PNG, [0, 0, 0]).map(|t| (t, fg)),
- _ => None,
- };
- if let Some((tex, tint)) = custom_icon {
- let sz = tex.size_vec2();
- let fit = sz * (22.0 / sz.max_elem());
- ui.painter().image(tex.id(), egui::Rect::from_center_size(icon_pos, fit), egui::Rect::from_min_max(egui::Pos2::ZERO, egui::Pos2::new(1.0, 1.0)), tint);
- } else {
- draw_icon(ui.painter(), icon, icon_pos, 10.0, fg);
- }
+ draw_icon(ui.painter(), icon, icon_pos, 10.5, fg);
  ui.painter().text(egui::Pos2::new(rect.left() + 43.0, rect.center().y), egui::Align2::LEFT_CENTER, label,
  egui::FontId::proportional(15.5), fg);
  if resp.clicked() { clicked = Some(tab); }
@@ -947,18 +946,7 @@ impl ReChordApp {
  }
  let fg = if sel { egui::Color32::WHITE } else { egui::Color32::from_rgb(148, 163, 196) };
  let icon_pos = egui::Pos2::new(rect.center().x, rect.center().y - 9.0);
- let custom_icon = match tab {
- AppTab::Library => rechord_pc::ui::icons::icon_image_texture(ui.ctx(), "nav_library_png_mobile", LIBRARY_TOOLBAR_PNG, [0, 0, 0]).map(|t| (t, fg)),
- AppTab::Explore => rechord_pc::ui::icons::icon_image_texture(ui.ctx(), "nav_explore_png", EXPLORE_NAV_PNG, [0, 0, 0]).map(|t| (t, fg)),
- _ => None,
- };
- if let Some((tex, tint)) = custom_icon {
- let sz = tex.size_vec2();
- let fit = sz * (22.0 / sz.max_elem());
- ui.painter().image(tex.id(), egui::Rect::from_center_size(icon_pos, fit), egui::Rect::from_min_max(egui::Pos2::ZERO, egui::Pos2::new(1.0, 1.0)), tint);
- } else {
  draw_icon(ui.painter(), icon, icon_pos, 11.0, fg);
- }
  ui.painter().text(egui::Pos2::new(rect.center().x, rect.center().y + 9.0), egui::Align2::CENTER_CENTER, label, egui::FontId::proportional(10.5), fg);
  if resp.clicked() { clicked = Some(tab); }
  }
@@ -1079,49 +1067,53 @@ impl ReChordApp {
  ui.add_space(6.0);
  }
 
- /// v1.9 Home: listening-experience cards, the analytics recommendation and
- /// recently played (matches Screenshots/sandbox_classic_01_home).
+ /// Android 1:1 Home: Your Listening Experience wallet cards + REPLAY'26 pill,
+ /// Taste-Ranked Top Picks for You, full multi-page YouTube Music Home shelves
+ /// (Forgotten favorites, Song mixes 3x4 grid, Listen together, Music videos,
+ /// New releases), and Recently Played.
  fn show_home_tab(&mut self, ui: &mut egui::Ui, nav: &mut NavHeader) {
  let _ = nav;
  let albums = rechord_pc::ui::library_view::cached_album_groups(ui.ctx(), &self.library);
- let artists = rechord_pc::ui::library_view::cached_artist_summaries(ui.ctx(), &self.library);
- let mut recent: Vec<TrackEntry> = self.library.tracks.iter().filter(|t| t.last_played_epoch_secs > 0).cloned().collect();
- recent.sort_by(|a, b| b.last_played_epoch_secs.cmp(&a.last_played_epoch_secs));
- recent.truncate(12);
- let favorites: Vec<TrackEntry> = self.library.tracks.iter().filter(|t| t.favorite).cloned().collect();
+ let replay_summary = rechord_pc::ui::replay_experience::cached_replay_summary(
+ ui.ctx(),
+ &self.library,
+ &self.listening_history,
+ &self.config.listen_together_nickname,
+ );
+ let recent_sig = (self.library.tracks.len(), self.listening_history.events.len(), replay_summary.total_plays);
+ let recent_cache_id = egui::Id::new("rechord_home_cached_recents");
+ let recent_arc: std::sync::Arc<Vec<TrackEntry>> = if let Some((sig, arc)) = ui
+ .ctx()
+ .data(|d| d.get_temp::<((usize, usize, u32), std::sync::Arc<Vec<TrackEntry>>)>(recent_cache_id))
+ .filter(|(sig, _)| *sig == recent_sig)
+ {
+ arc
+ } else {
+ let mut v: Vec<TrackEntry> = self
+ .library
+ .tracks
+ .iter()
+ .filter(|t| t.last_played_epoch_secs > 0)
+ .cloned()
+ .collect();
+ v.sort_by(|a, b| b.last_played_epoch_secs.cmp(&a.last_played_epoch_secs));
+ v.truncate(12);
+ let arc = std::sync::Arc::new(v);
+ ui.ctx().data_mut(|d| d.insert_temp(recent_cache_id, (recent_sig, std::sync::Arc::clone(&arc))));
+ arc
+ };
+ let recent: &[TrackEntry] = &recent_arc;
+ let favorites: Vec<TrackEntry> = Vec::new();
 
- let mut plays_by_artist: std::collections::BTreeMap<String, u32> = std::collections::BTreeMap::new();
- let mut plays_by_album: std::collections::BTreeMap<String, u32> = std::collections::BTreeMap::new();
- let mut plays_by_song: std::collections::BTreeMap<String, u32> = std::collections::BTreeMap::new();
- let (mut total_plays, mut total_secs) = (0u32, 0f64);
- for t in &self.library.tracks {
- let pc = t.play_count;
- total_plays += pc;
- total_secs += t.duration_secs * pc as f64;
- if pc > 0 {
- *plays_by_artist.entry(primary_artist_name(&t.artist).to_string()).or_insert(0) += pc;
- if !t.album.trim().is_empty() { *plays_by_album.entry(t.album.clone()).or_insert(0) += pc; }
- *plays_by_song.entry(format!("{} · {}", t.title, primary_artist_name(&t.artist))).or_insert(0) += pc;
- }
- }
- let best_of = |m: &std::collections::BTreeMap<String, u32>| m.iter().max_by(|a, b| a.1.cmp(b.1).then_with(|| b.0.cmp(a.0))).map(|(k, _)| k.clone()).unwrap_or_else(|| "Nothing yet".into());
- let (top_artist, top_album, top_song) = (best_of(&plays_by_artist), best_of(&plays_by_album), best_of(&plays_by_song));
- let listened_min = (total_secs / 60.0).round() as u64;
- let user_name = std::env::var("USERNAME").unwrap_or_else(|_| "listener".into()).to_uppercase();
- let since_epoch = self.library.tracks.iter().map(|t| t.added_epoch_secs).filter(|e| *e > 0).min();
- let member_since = month_year_from_epoch(since_epoch.unwrap_or_else(now_epoch_secs_ui));
-
- let (mut cover_req, mut open_album, mut play_list, mut queue_tracks): (Vec<(String, TrackEntry)>, Option<String>, Option<(Vec<TrackEntry>, bool)>, Option<Vec<TrackEntry>>) = (Vec::new(), None, None, None);
+ let (mut cover_req, open_album, mut play_list, mut queue_tracks): (Vec<(String, TrackEntry)>, Option<String>, Option<(Vec<TrackEntry>, bool)>, Option<Vec<TrackEntry>>) = (Vec::new(), None, None, None);
  let mut ytm_cover_req: Vec<(String, String)> = Vec::new();
  let mut home_play: Option<YtmSearchItem> = None;
+ let mut home_play_all: Option<Vec<YtmSearchItem>> = None;
 
- // Populate Home from the user's YouTube Music account (the same shelves as
- // the YTM home page) as soon as the tab opens.
  if !self.home_ytm_loaded && !self.home_ytm_loading {
  self.spawn_home_ytm_feed();
  }
 
- let brand_id = self.rechord_icon_texture(ui.ctx()).id();
  self.page_header(ui, "Home", true);
 
  let sb_edge = egui::Rect::from_min_max(
@@ -1130,38 +1122,146 @@ impl ReChordApp {
  );
  egui::ScrollArea::vertical().id_salt("v19_home_scroll").auto_shrink([false, false]).scroll_bar_rect(sb_edge).show(ui, |ui| {
  let covers = &self.library_cover_tex;
- // Your YouTube Music home, mirrored 1:1 (every shelf, in feed order);
- // the local shelves below only show until it loads or when it fails.
- if !self.home_ytm_sections.is_empty() {
- let n_fit = (((ui.available_width() + 12.0) / (150.0 + 12.0)).floor() as usize).max(1);
- for si in 0..self.home_ytm_sections.len() {
- let total = self.home_ytm_sections[si].items.len();
- let max_off = total.saturating_sub(n_fit);
- if self.home_ytm_offsets.len() <= si { self.home_ytm_offsets.push(0); }
- let off = self.home_ytm_offsets[si].min(max_off);
- self.home_ytm_offsets[si] = off;
+
+ // 1. YOUR LISTENING EXPERIENCE (4 Wallet-Proportioned Cards + REPLAY'26 ▶ Pill)
+ if let Some(slide) = rechord_pc::ui::replay_experience::show_listening_experience_shelf(
+ ui,
+ &replay_summary,
+ &self.palette,
+ true,
+ ) {
+ self.replay_modal.open = true;
+ self.replay_modal.active_slide = slide;
+ }
+ ui.add_space(16.0);
+
+ // 2. TOP PICKS FOR YOU (Taste-Ranked Local & Hybrid Affinity Engine)
+ let top_picks = rechord_pc::ui::replay_experience::compute_top_picks(&self.library, &albums, &replay_summary);
+ if !top_picks.is_empty() {
+ let mut rp_act = rechord_pc::ui::replay_experience::ReplayUiActions::default();
+ rechord_pc::ui::replay_experience::show_top_picks_shelf(
+ ui,
+ &top_picks,
+ &mut self.home_rec_offset,
+ covers,
+ &self.palette,
+ &mut rp_act,
+ );
+ for req in rp_act.cover_requests {
+ if cover_req.len() < 12 && !cover_req.iter().any(|(k, _)| k == &req.0) {
+ cover_req.push(req);
+ }
+ }
+ if let Some(pl) = rp_act.play_tracks { play_list = Some(pl); }
+ if let Some(qt) = rp_act.queue_tracks { queue_tracks = Some(qt); }
+ ui.add_space(18.0);
+ }
+
+ // 3. YOUTUBE MUSIC HOME FEED (Forgotten favorites, Song mixes 3x4 grid,
+ //    Listen together, Music videos for you, New releases, Listen again...)
+ if self.home_ytm_loading || !self.home_ytm_status.is_empty() {
  ui.horizontal(|ui| {
- ui.label(egui::RichText::new(self.home_ytm_sections[si].title.to_uppercase()).size(11.5).strong().color(egui::Color32::from_gray(150)));
- if max_off > 0 {
- ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
- if rec_nav_btn(ui, "›") { self.home_ytm_offsets[si] = if off < max_off { off + 1 } else { 0 }; }
- ui.add_space(4.0);
- if rec_nav_btn(ui, "‹") { self.home_ytm_offsets[si] = if off > 0 { off - 1 } else { max_off }; }
- });
+ ui.label(egui::RichText::new(&self.home_ytm_status).size(12.0).color(egui::Color32::from_gray(165)));
+ if !self.home_ytm_loading && ui.small_button("Refresh feed").clicked() {
+ self.home_ytm_loaded = false;
+ self.home_ytm_status.clear();
  }
  });
- ui.add_space(6.0);
+ ui.add_space(10.0);
+ }
+
+ for si in 0..self.home_ytm_sections.len() {
+ let layout = self.home_ytm_sections[si].layout;
+ let total = self.home_ytm_sections[si].items.len();
+ if total == 0 { continue; }
+ if self.home_ytm_offsets.len() <= si { self.home_ytm_offsets.push(0); }
+
+ let avail_w = ui.available_width().max(320.0);
+ let step_items = match layout {
+ YtmShelfLayout::List4Row => {
+ let cols = ((avail_w / 320.0).floor() as usize).clamp(1, 3);
+ cols * 4
+ }
+ YtmShelfLayout::VideoWide => (((avail_w + 14.0) / (248.0 + 14.0)).floor() as usize).max(1),
+ YtmShelfLayout::Card => (((avail_w + 14.0) / (156.0 + 14.0)).floor() as usize).max(1),
+ };
+ let max_off = total.saturating_sub(step_items);
+ let off = self.home_ytm_offsets[si].min(max_off);
+ self.home_ytm_offsets[si] = off;
+
+ if !self.home_ytm_sections[si].strapline.is_empty() {
+ ui.label(
+ egui::RichText::new(self.home_ytm_sections[si].strapline.to_uppercase())
+ .size(10.0)
+ .strong()
+ .color(egui::Color32::from_gray(135)),
+ );
+ }
  ui.horizontal(|ui| {
- ui.spacing_mut().item_spacing.x = 12.0;
- for it in self.home_ytm_sections[si].items.iter().skip(off).take(n_fit) {
- let (rect, resp) = ui.allocate_exact_size(egui::Vec2::new(150.0, 190.0), egui::Sense::click());
- let thumb = egui::Rect::from_min_size(rect.min, egui::Vec2::splat(150.0));
+ ui.label(
+ egui::RichText::new(&self.home_ytm_sections[si].title)
+ .size(20.0)
+ .strong()
+ .color(egui::Color32::WHITE),
+ );
+ ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+ if max_off > 0 {
+ if rec_nav_btn(ui, "›") {
+ self.home_ytm_offsets[si] = if off + 1 <= max_off { (off + step_items.max(1)).min(max_off) } else { 0 };
+ }
+ ui.add_space(4.0);
+ if rec_nav_btn(ui, "‹") {
+ self.home_ytm_offsets[si] = if off > 0 { off.saturating_sub(step_items.max(1)) } else { max_off };
+ }
+ ui.add_space(6.0);
+ }
+ if matches!(layout, YtmShelfLayout::List4Row | YtmShelfLayout::VideoWide) {
+ if ui
+ .add(
+ egui::Button::new(egui::RichText::new("Play all").size(11.5).strong().color(egui::Color32::WHITE))
+ .corner_radius(egui::CornerRadius::same(14)),
+ )
+ .clicked()
+ {
+ home_play_all = Some(self.home_ytm_sections[si].items.clone());
+ }
+ }
+ });
+ });
+ ui.add_space(8.0);
+
+ match layout {
+ YtmShelfLayout::List4Row => {
+ // 3-column × 4-row Song mixes grid matching YouTube Music & ReChord Android!
+ let cols = ((avail_w / 320.0).floor() as usize).clamp(1, 3);
+ let col_gap = 16.0;
+ let col_w = ((avail_w - col_gap * (cols as f32 - 1.0)) / cols as f32).max(200.0);
+ let slice: Vec<YtmSearchItem> = self.home_ytm_sections[si]
+ .items
+ .iter()
+ .skip(off)
+ .take(cols * 4)
+ .cloned()
+ .collect();
+ ui.horizontal(|ui| {
+ ui.spacing_mut().item_spacing.x = col_gap;
+ for col_idx in 0..cols {
+ ui.vertical(|ui| {
+ ui.spacing_mut().item_spacing.y = 8.0;
+ for row_idx in 0..4 {
+ let item_idx = col_idx * 4 + row_idx;
+ let Some(it) = slice.get(item_idx) else { break };
+ let (r_rect, r_resp) = ui.allocate_exact_size(egui::Vec2::new(col_w, 50.0), egui::Sense::click());
  let p = ui.painter();
+ if r_resp.hovered() {
+ p.rect_filled(r_rect, egui::CornerRadius::same(8), egui::Color32::from_white_alpha(12));
+ }
+ let th = egui::Rect::from_min_size(r_rect.min + egui::vec2(2.0, 2.0), egui::Vec2::splat(46.0));
  if let Some(tex) = self.explore_ui.card_textures.get(&it.video_id) {
- p.image(tex.id(), thumb, egui::Rect::from_min_max(egui::Pos2::ZERO, egui::Pos2::new(1.0, 1.0)), egui::Color32::WHITE);
+ p.image(tex.id(), th, egui::Rect::from_min_max(egui::Pos2::ZERO, egui::Pos2::new(1.0, 1.0)), egui::Color32::WHITE);
  } else {
- p.rect_filled(thumb, egui::CornerRadius::same(10), OBSIDIAN_CARD_ALT);
- p.text(thumb.center(), egui::Align2::CENTER_CENTER, "▶", egui::FontId::proportional(22.0), egui::Color32::from_white_alpha(140));
+ p.rect_filled(th, egui::CornerRadius::same(6), OBSIDIAN_CARD_ALT);
+ draw_icon(p, IconKind::MusicNote, th.center(), 8.0, egui::Color32::from_white_alpha(140));
  if let Some(url) = &it.thumbnail_url {
  let key = format!("feat:{}", it.video_id);
  if ytm_cover_req.len() < 16 && !ytm_cover_req.iter().any(|(k, _)| k == &key) {
@@ -1169,148 +1269,135 @@ impl ReChordApp {
  }
  }
  }
+ let tx = th.right() + 10.0;
+ let tw = (r_rect.right() - 6.0 - tx).max(32.0);
+ p.text(
+ egui::Pos2::new(tx, r_rect.top() + 7.0),
+ egui::Align2::LEFT_TOP,
+ truncate_to_width(p, &it.title, egui::FontId::proportional(13.0), tw),
+ egui::FontId::proportional(13.0),
+ egui::Color32::WHITE,
+ );
+ p.text(
+ egui::Pos2::new(tx, r_rect.top() + 26.0),
+ egui::Align2::LEFT_TOP,
+ truncate_to_width(p, &it.artist, egui::FontId::proportional(11.0), tw),
+ egui::FontId::proportional(11.0),
+ egui::Color32::from_gray(155),
+ );
+ if r_resp.clicked() {
+ home_play = Some(it.clone());
+ }
+ }
+ });
+ }
+ });
+ }
+ YtmShelfLayout::VideoWide => {
+ // 16:9 widescreen cards (Listen together stations & Music videos for you)
+ let (cw, ch) = (248.0_f32, 140.0_f32);
+ let is_station_shelf = self.home_ytm_sections[si].strapline.to_ascii_lowercase().contains("station")
+ || self.home_ytm_sections[si].title.to_ascii_lowercase().contains("listen together");
+ ui.horizontal(|ui| {
+ ui.spacing_mut().item_spacing.x = 14.0;
+ for it in self.home_ytm_sections[si].items.iter().skip(off).take(step_items) {
+ let (rect, resp) = ui.allocate_exact_size(egui::Vec2::new(cw, ch + 46.0), egui::Sense::click());
+ let thumb = egui::Rect::from_min_size(rect.min, egui::Vec2::new(cw, ch));
+ let p = ui.painter();
+ if let Some(tex) = self.explore_ui.card_textures.get(&it.video_id) {
+ p.image(tex.id(), thumb, egui::Rect::from_min_max(egui::Pos2::ZERO, egui::Pos2::new(1.0, 1.0)), egui::Color32::WHITE);
+ } else {
+ p.rect_filled(thumb, egui::CornerRadius::same(10), OBSIDIAN_CARD_ALT);
+ if let Some(url) = &it.thumbnail_url {
+ let key = format!("feat:{}", it.video_id);
+ if ytm_cover_req.len() < 16 && !ytm_cover_req.iter().any(|(k, _)| k == &key) {
+ ytm_cover_req.push((key, url.clone()));
+ }
+ }
+ }
+ // Centered play overlay glyph like YouTube Music video/station cards
+ p.circle_filled(thumb.center(), 18.0, egui::Color32::from_black_alpha(120));
+ draw_icon(p, IconKind::Play, thumb.center(), 8.0, egui::Color32::WHITE);
  if resp.hovered() {
  p.rect_stroke(thumb, egui::CornerRadius::same(10), egui::Stroke::new(1.5, self.palette.accent), egui::StrokeKind::Inside);
  }
- p.text(egui::Pos2::new(rect.left(), thumb.bottom() + 5.0), egui::Align2::LEFT_TOP, truncate_to_width(&p, &it.title, egui::FontId::proportional(12.5), 148.0), egui::FontId::proportional(12.5), egui::Color32::WHITE);
- p.text(egui::Pos2::new(rect.left(), thumb.bottom() + 22.0), egui::Align2::LEFT_TOP, truncate_to_width(&p, &it.artist, egui::FontId::proportional(10.5), 148.0), egui::FontId::proportional(10.5), egui::Color32::from_gray(150));
- if resp.clicked() { home_play = Some(it.clone()); }
+ p.text(
+ egui::Pos2::new(rect.left(), thumb.bottom() + 6.0),
+ egui::Align2::LEFT_TOP,
+ truncate_to_width(p, &it.title, egui::FontId::proportional(12.5), cw - 2.0),
+ egui::FontId::proportional(12.5),
+ egui::Color32::WHITE,
+ );
+ let mut sub_x = rect.left();
+ if is_station_shelf {
+ let badge_r = egui::Rect::from_min_size(egui::Pos2::new(sub_x, thumb.bottom() + 25.0), egui::Vec2::new(46.0, 14.0));
+ p.rect_filled(badge_r, egui::CornerRadius::same(3), egui::Color32::from_rgb(218, 28, 36));
+ p.text(badge_r.center(), egui::Align2::CENTER_CENTER, "STATION", egui::FontId::proportional(8.5), egui::Color32::WHITE);
+ sub_x += 52.0;
+ }
+ p.text(
+ egui::Pos2::new(sub_x, thumb.bottom() + 25.0),
+ egui::Align2::LEFT_TOP,
+ truncate_to_width(p, &it.artist, egui::FontId::proportional(11.0), (rect.right() - sub_x).max(24.0)),
+ egui::FontId::proportional(11.0),
+ egui::Color32::from_gray(155),
+ );
+ if resp.clicked() {
+ home_play = Some(it.clone());
+ }
  }
  });
- ui.add_space(14.0);
  }
- return;
- }
- if self.home_ytm_loading || !self.home_ytm_status.is_empty() {
- ui.label(egui::RichText::new(&self.home_ytm_status).size(12.0).color(egui::Color32::from_gray(165)));
- if !self.home_ytm_loading && ui.small_button("Retry").clicked() {
- self.home_ytm_loaded = false;
- self.home_ytm_status.clear();
- }
- ui.add_space(10.0);
- }
- // The listening-experience stat cards were removed (no purpose): the
- // shelf goes straight to the recommendation hero.
- let _ = (listened_min, &top_song, &top_artist, &top_album, &user_name, &member_since, brand_id);
-
- if let Some(g) = albums.first() {
- let avail_w = ui.available_width();
- let p = ui.painter().clone();
- // Snug hero: exactly as wide as its longest line of content (+2px).
- let tx_off = 186.0_f32;
- let title_galley = p.layout_no_wrap(g.name.clone(), egui::FontId::proportional(22.0), egui::Color32::WHITE);
- let title_w = title_galley.size().x;
- let album_plays = plays_by_album.get(&g.name).copied().unwrap_or(0);
- let chip_w = if total_plays > 0 { title_w + 12.0 + 160.0 } else { 0.0 };
- let sub_line = truncate_dock(&format!("{} · {}", g.artist, g.name), 70);
- let sub_w = p.layout_no_wrap(sub_line.clone(), egui::FontId::proportional(12.5), egui::Color32::from_gray(185)).size().x;
- let desc = if total_plays > 0 { format!("Recommended based on your {} plays across your library.", total_plays) } else { "Start listening and recommendations will tune to your taste.".to_string() };
- let desc_line = truncate_dock(&desc, 90);
- let desc_w = p.layout_no_wrap(desc_line.clone(), egui::FontId::proportional(11.5), egui::Color32::from_gray(150)).size().x;
- let buttons_w = 104.0 + 10.0 + 122.0;
- let has_badge = g.tracks.iter().any(|tr| tr.is_hi_res_audio());
- let badge_extra = if has_badge { 48.0 } else { 0.0 };
- let content_w = title_w.max(chip_w).max(sub_w).max(desc_w).max(buttons_w) + badge_extra;
- let hero_w = (tx_off + content_w + 2.0).min(avail_w);
- // Explore-style paged strip for the rest of the recommendations.
- let extras_left = hero_w + 12.0;
- let extras_w = (avail_w - extras_left).max(0.0);
- let more_len = albums.len() - 1;
- let fit = if more_len > 0 && extras_w > 150.0 {
- (((extras_w + 12.0) / (240.0 + 12.0)).floor() as usize).max(1).min(more_len)
- } else {
- 0
- };
- let max_off = more_len.saturating_sub(fit);
- if self.home_rec_offset > max_off { self.home_rec_offset = max_off; }
-
+ YtmShelfLayout::Card => {
+ // Square rounded cards (Forgotten favorites, New releases, Mixed for you, Albums)
+ let side = 156.0_f32;
  ui.horizontal(|ui| {
- ui.label(egui::RichText::new("RECOMMENDED FOR YOU · BASED ON ANALYTICS").size(11.5).strong().color(egui::Color32::from_gray(150)));
- if max_off > 0 {
- ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
- let next = rec_nav_btn(ui, "›");
- ui.add_space(4.0);
- let prev = rec_nav_btn(ui, "‹");
- if next { self.home_rec_offset = if self.home_rec_offset < max_off { self.home_rec_offset + 1 } else { 0 }; }
- if prev { self.home_rec_offset = if self.home_rec_offset > 0 { self.home_rec_offset - 1 } else { max_off }; }
+ ui.spacing_mut().item_spacing.x = 14.0;
+ for it in self.home_ytm_sections[si].items.iter().skip(off).take(step_items) {
+ let (rect, resp) = ui.allocate_exact_size(egui::Vec2::new(side, side + 44.0), egui::Sense::click());
+ let thumb = egui::Rect::from_min_size(rect.min, egui::Vec2::splat(side));
+ let p = ui.painter();
+ if let Some(tex) = self.explore_ui.card_textures.get(&it.video_id) {
+ p.image(tex.id(), thumb, egui::Rect::from_min_max(egui::Pos2::ZERO, egui::Pos2::new(1.0, 1.0)), egui::Color32::WHITE);
+ } else {
+ p.rect_filled(thumb, egui::CornerRadius::same(10), OBSIDIAN_CARD_ALT);
+ draw_icon(p, IconKind::Disc, thumb.center(), 14.0, egui::Color32::from_white_alpha(115));
+ if let Some(url) = &it.thumbnail_url {
+ let key = format!("feat:{}", it.video_id);
+ if ytm_cover_req.len() < 16 && !ytm_cover_req.iter().any(|(k, _)| k == &key) {
+ ytm_cover_req.push((key, url.clone()));
+ }
+ }
+ }
+ p.rect_stroke(
+ thumb,
+ egui::CornerRadius::same(10),
+ egui::Stroke::new(if resp.hovered() { 1.5 } else { 1.0 }, if resp.hovered() { self.palette.accent } else { egui::Color32::from_white_alpha(20) }),
+ egui::StrokeKind::Inside,
+ );
+ p.text(
+ egui::Pos2::new(rect.left(), thumb.bottom() + 6.0),
+ egui::Align2::LEFT_TOP,
+ truncate_to_width(p, &it.title, egui::FontId::proportional(12.5), side - 2.0),
+ egui::FontId::proportional(12.5),
+ egui::Color32::WHITE,
+ );
+ p.text(
+ egui::Pos2::new(rect.left(), thumb.bottom() + 24.0),
+ egui::Align2::LEFT_TOP,
+ truncate_to_width(p, &it.artist, egui::FontId::proportional(11.0), side - 2.0),
+ egui::FontId::proportional(11.0),
+ egui::Color32::from_gray(155),
+ );
+ if resp.clicked() {
+ home_play = Some(it.clone());
+ }
+ }
  });
  }
- });
- ui.add_space(6.0);
-
- let (row, _) = ui.allocate_exact_size(egui::Vec2::new(avail_w, 140.0), egui::Sense::hover());
- let hero = egui::Rect::from_min_size(row.min, egui::Vec2::new(hero_w, row.height()));
- paint_glass_painter(&p, hero, 10.0, GlassTier::Card, false);
- let sleeve = egui::Rect::from_center_size(egui::Pos2::new(hero.left() + 70.0, hero.center().y), egui::Vec2::splat(100.0));
- let sleeve_cover = covers.get(&g.cover_key()).map(|t| t.id());
- paint_sleeve(&p, sleeve, sleeve_cover, &g.name.chars().next().unwrap_or('R').to_string(), RECHORD_ORANGE, egui::Color32::from_rgb(90, 40, 120), &self.palette);
- if sleeve_cover.is_none() {
- if let Some(tr) = g.cover_track() { if cover_req.len() < 12 && !cover_req.iter().any(|(k, _)| k == &g.cover_key()) { cover_req.push((g.cover_key(), tr.clone())); } }
  }
- let tx = hero.left() + tx_off;
- p.galley(egui::Pos2::new(tx, hero.top() + 14.0), title_galley, egui::Color32::WHITE);
- if total_plays > 0 {
- let match_pct = (55.0 + 44.0 * album_plays as f32 / total_plays as f32).round() as u32;
- let chip = egui::Rect::from_min_size(egui::Pos2::new(tx + title_w + 12.0, hero.top() + 16.0), egui::Vec2::new(160.0, 22.0));
- p.rect_filled(chip, egui::CornerRadius::same(11), egui::Color32::from_rgb(24, 48, 36));
- p.rect_stroke(chip, egui::CornerRadius::same(11), egui::Stroke::new(1.0, egui::Color32::from_rgb(60, 130, 92)), egui::StrokeKind::Inside);
- p.text(chip.center(), egui::Align2::CENTER_CENTER, format!("{match_pct}% ANALYTICS VIBE MATCH"), egui::FontId::proportional(9.5), egui::Color32::from_rgb(140, 230, 170));
+ ui.add_space(20.0);
  }
- p.text(egui::Pos2::new(tx, hero.top() + 52.0), egui::Align2::LEFT_CENTER, sub_line, egui::FontId::proportional(12.5), egui::Color32::from_gray(185));
- p.text(egui::Pos2::new(tx, hero.top() + 72.0), egui::Align2::LEFT_CENTER, desc_line, egui::FontId::proportional(11.5), egui::Color32::from_gray(150));
- let play_r = egui::Rect::from_min_size(egui::Pos2::new(tx, hero.top() + 94.0), egui::Vec2::new(104.0, 30.0));
- let play_resp = ui.interact(play_r, ui.id().with("home_play_now"), egui::Sense::click());
- p.rect_filled(play_r, egui::CornerRadius::same(6), if play_resp.hovered() { egui::Color32::from_rgb(245, 108, 54) } else { RECHORD_ORANGE });
- p.text(play_r.center(), egui::Align2::CENTER_CENTER, "❚❚  Play Now", egui::FontId::proportional(12.0), egui::Color32::WHITE);
- let q_r = egui::Rect::from_min_size(egui::Pos2::new(play_r.right() + 10.0, hero.top() + 94.0), egui::Vec2::new(122.0, 30.0));
- let q_resp = ui.interact(q_r, ui.id().with("home_add_queue"), egui::Sense::click());
- paint_glass_painter(&p, q_r, 6.0, GlassTier::AccentPill, q_resp.hovered());
- p.text(q_r.center(), egui::Align2::CENTER_CENTER, "+  Add to Queue", egui::FontId::proportional(11.5), egui::Color32::from_gray(210));
- if play_resp.clicked() { play_list = Some((g.tracks.clone(), false)); }
- if q_resp.clicked() { queue_tracks = Some(g.tracks.clone()); }
- if has_badge {
- self.badges.put_audio_at(ui, egui::Rect::from_center_size(egui::Pos2::new(hero.right() - 36.0, hero.center().y), egui::Vec2::splat(38.0)));
- }
- // The strip: each card is the #1 format one notch down - sleeve left,
- // title, a 3px-smaller vibe bubble, artist and song count - paged by the
- // header arrows.
- if fit > 0 {
- let card_w = (extras_w - 12.0 * (fit as f32 - 1.0)) / fit as f32;
- for i in 0..fit {
- let idx = self.home_rec_offset + i;
- let Some(eg) = albums.get(idx + 1) else { break };
- let r = egui::Rect::from_min_size(egui::Pos2::new(row.left() + extras_left + i as f32 * (card_w + 12.0), row.top()), egui::Vec2::new(card_w, row.height()));
- let resp = ui.interact(r, ui.id().with(("home_rec_extra", idx)), egui::Sense::click());
- paint_glass_painter(&p, r, 10.0, GlassTier::Card, resp.hovered());
- let sl = egui::Rect::from_center_size(egui::Pos2::new(r.left() + 62.0, r.center().y), egui::Vec2::splat(100.0));
- let cov = covers.get(&eg.cover_key()).map(|t| t.id());
- if cov.is_none() {
- if let Some(tr) = eg.cover_track() { if cover_req.len() < 12 && !cover_req.iter().any(|(k, _)| k == &eg.cover_key()) { cover_req.push((eg.cover_key(), tr.clone())); } }
- }
- paint_sleeve(&p, sl, cov, &eg.name.chars().next().unwrap_or('R').to_string(), RECHORD_ORANGE.gamma_multiply(0.8), egui::Color32::from_rgb(70, 40, 130), &self.palette);
- // Text starts past the record sticking out of the sleeve, never over it.
- let ex = sl.right() + sl.width() / 3.0 + 8.0;
- let text_w = (r.right() - 8.0 - ex).max(24.0);
- let clip = p.with_clip_rect(egui::Rect::from_min_max(egui::Pos2::new(ex, r.top()), egui::Pos2::new(r.right() - 6.0, r.bottom())));
- // 2 points smaller than the #1 title: the strip's text column is narrower.
- let title_font = egui::FontId::proportional(13.5);
- clip.text(egui::Pos2::new(ex, r.top() + 13.0), egui::Align2::LEFT_TOP, truncate_to_width(&p, &eg.name, title_font, text_w), egui::FontId::proportional(13.5), egui::Color32::WHITE);
- // Vibe bubble: 3px shorter than the #1 chip (19 vs 22) so the feature keeps significance.
- let eg_plays = plays_by_album.get(&eg.name).copied().unwrap_or(0);
- let eg_pct = if total_plays > 0 { (55.0 + 44.0 * eg_plays as f32 / total_plays as f32).round() as u32 } else { 55 };
- let chip_label = format!("{eg_pct}% VIBE MATCH");
- let chip_w2 = (p.layout_no_wrap(chip_label.clone(), egui::FontId::proportional(8.5), egui::Color32::WHITE).size().x + 14.0).min(text_w);
- let chip = egui::Rect::from_min_size(egui::Pos2::new(ex, r.top() + 36.0), egui::Vec2::new(chip_w2, 19.0));
- p.rect_filled(chip, egui::CornerRadius::same(9), egui::Color32::from_rgb(24, 48, 36));
- p.rect_stroke(chip, egui::CornerRadius::same(9), egui::Stroke::new(1.0, egui::Color32::from_rgb(60, 130, 92)), egui::StrokeKind::Inside);
- clip.text(chip.center(), egui::Align2::CENTER_CENTER, chip_label, egui::FontId::proportional(8.5), egui::Color32::from_rgb(140, 230, 170));
- clip.text(egui::Pos2::new(ex, r.top() + 68.0), egui::Align2::LEFT_CENTER, truncate_to_width(&p, &eg.artist, egui::FontId::proportional(12.0), text_w), egui::FontId::proportional(12.0), egui::Color32::from_gray(185));
- clip.text(egui::Pos2::new(ex, r.top() + 88.0), egui::Align2::LEFT_CENTER, truncate_to_width(&p, &format!("{} songs", eg.tracks.len()), egui::FontId::proportional(10.5), text_w), egui::FontId::proportional(10.5), egui::Color32::from_gray(140));
- if resp.clicked() { play_list = Some((eg.tracks.clone(), false)); }
- }
- }
- }
- ui.add_space(16.0);
 
  ui.label(egui::RichText::new("RECENTLY PLAYED").size(11.5).strong().color(egui::Color32::from_gray(150)));
  ui.add_space(6.0);
@@ -1325,7 +1412,7 @@ impl ReChordApp {
  ui.horizontal(|ui| {
  ui.spacing_mut().item_spacing.x = gap;
  for tr in chunk {
- let sleeve_side = ((card_w - 24.0) * 3.0 / 4.0).max(60.0);
+ let sleeve_side = if self.config.unfolding_vinyl_sleeves { ((card_w - 24.0) * 3.0 / 4.0).max(60.0) } else { (card_w - 24.0).max(60.0) };
  let (card, resp) = ui.allocate_exact_size(egui::Vec2::new(card_w, sleeve_side + 60.0), egui::Sense::click());
  let p = ui.painter();
  paint_glass_painter(p, card, 10.0, GlassTier::Card, resp.hovered());
@@ -1352,6 +1439,17 @@ impl ReChordApp {
  });
  for (key, track) in cover_req { self.spawn_library_cover_load(key, &track); }
  for (key, url) in ytm_cover_req { self.spawn_cover_download(key, url); }
+ if let Some(batch) = home_play_all {
+ if let Some(first) = batch.first().cloned() {
+ self.pending_play_all_tail = batch
+ .into_iter()
+ .skip(1)
+ .filter(|i| !i.video_id.starts_with("browse:") && !i.video_id.starts_with("playlist:"))
+ .take(24)
+ .collect();
+ self.spawn_play_ytm_item(first);
+ }
+ }
  if let Some(item) = home_play { self.spawn_play_ytm_item(item); }
  if let Some(k) = open_album { self.library_ui.open_section(LibrarySection::Albums); self.library_ui.open_album_page(k); self.navigate_to(AppTab::Library); }
  if let Some(tracks) = queue_tracks { for tr in tracks { self.player.enqueue_back(tr); } }
@@ -1661,6 +1759,16 @@ impl ReChordApp {
  });
  }
 
+ /// Resets cached YouTube Music Home state & InnerTube `visitorData` whenever the
+ /// linked Google/YTM cookie changes so Home immediately syncs the personal feed.
+ fn invalidate_home_ytm_feed(&mut self) {
+ rechord_pc::integrations::youtube_music::reset_ytm_visitor_data();
+ self.home_ytm_loaded = false;
+ self.home_ytm_sections.clear();
+ self.home_ytm_offsets.clear();
+ self.home_ytm_status.clear();
+ }
+
  /// Pulls the user's YouTube Music home feed (the same shelves the YTM home
  /// page shows) so Home can mirror its contents 1:1.
  fn spawn_home_ytm_feed(&mut self) {
@@ -1719,6 +1827,9 @@ impl ReChordApp {
  self.album_cover_tex = None;
  }
  if self.cover_pending.contains(&key) || self.cover_failed.contains(&key) {
+ return;
+ }
+ if !key.starts_with("album:") && self.cover_pending.len() >= 8 {
  return;
  }
  self.cover_pending.insert(key.clone());
@@ -1898,38 +2009,35 @@ impl ReChordApp {
  if self.last_host_publish_check.elapsed() >= Duration::from_millis(200) {
  self.last_host_publish_check = Instant::now();
  if let Some(idx) = self.player.current_index {
- let mut queue = self.player.queue.clone();
  let pos = self.player.position_ms();
  let playing = self.player.is_playing;
- // Crossplay: the relay drops tracks whose videoId is empty
- // (its TrackFromWire returns nil), so a phone/BitChord guest
- // joining a PC host that is playing a local file sees an
- // empty room. Resolve a YouTube Music id for the host track
- // in the background (once per library track) and publish
- // with it; guests then stream the same song from YouTube.
- if let Some(track) = queue.get(idx).cloned() {
+ // Update resolved YouTube videoId in-place ONCE — zero 200ms full-queue deep clones!
+ let need_resolve = self.player.queue.get(idx).and_then(|track| {
  let has_vid = track
  .youtube_video_id
  .as_deref()
  .map(|v| !v.is_empty())
  .unwrap_or(false);
- if !has_vid {
- if let Some(vid) = self.host_resolved_vids.get(&track.id).cloned() {
- queue[idx].youtube_video_id = Some(vid);
- } else if !self.host_resolve_tried.contains(&track.id) {
- self.host_resolve_tried.insert(track.id.clone());
+ if has_vid {
+ None
+ } else {
+ Some((track.id.clone(), track.artist.clone(), track.title.clone()))
+ }
+ });
+ if let Some((track_id, artist, title)) = need_resolve {
+ if let Some(vid) = self.host_resolved_vids.get(&track_id).cloned() {
+ if let Some(slot) = self.player.queue.get_mut(idx) {
+ slot.youtube_video_id = Some(vid);
+ }
+ } else if !self.host_resolve_tried.contains(&track_id) {
+ self.host_resolve_tried.insert(track_id.clone());
  let tx = self.bg_tx.clone();
  let cookie = self.vault.ytm_cookie_header.clone();
- let q = format!("{} {}", track.artist, track.title);
- let track_id = track.id.clone();
+ let q = format!("{artist} {title}");
  thread::spawn(move || {
  let mut res = search_youtube_music_songs(&q, &cookie)
  .ok()
- .and_then(|mut v| {
- if v.is_empty() { None } else { Some(v.swap_remove(0).video_id) }
- });
- // A local file needs SOME YouTube id to be shared; widen the
- // query to full video search when the music search is empty.
+ .and_then(|mut v| if v.is_empty() { None } else { Some(v.swap_remove(0).video_id) });
  if res.is_none() {
  res = search_youtube_music_videos(&q, &cookie)
  .ok()
@@ -1942,9 +2050,8 @@ impl ReChordApp {
  });
  }
  }
- }
  self.listen_together
- .publish_host_playback(&queue, idx, playing, pos);
+ .publish_host_playback(&self.player.queue, idx, playing, pos);
  }
  }
  } else if matches!(self.listen_together.role, ListenRole::Joined { .. })
@@ -2409,6 +2516,7 @@ impl ReChordApp {
 
  fn on_track_started(&mut self, track: TrackEntry) {
  self.library.increment_play_count(&track.id);
+ self.listening_history.record_play(&track);
  let _ = self.library.save();
  self.sync_discord_presence();
 
@@ -2561,8 +2669,20 @@ impl ReChordApp {
  let tx = self.bg_tx.clone();
  let addons_snap = self.addons.clone();
  let vault_snap = self.vault.clone();
+ let cookie_snap = self.vault.ytm_cookie_header.clone();
  let cache_dir = data_root_dir().join("cache");
  thread::spawn(move || {
+ // Resolve playlist / mix / station / album cards (e.g. Archive Mix, New Release Mix, MGA STATION)
+ let mut item = item;
+ if item.video_id.starts_with("playlist:") || item.video_id.starts_with("browse:") {
+ let tracks = resolve_ytm_collection_tracks(&item.video_id, &item.title, &item.artist, &cookie_snap);
+ if let Some(first) = tracks.first().cloned() {
+ item = first;
+ } else {
+ let _ = tx.send(BgTaskResult::StreamedTrackReady(Err(format!("Could not resolve tracks for \"{}\".", item.title))));
+ return;
+ }
+ }
  // Task 3 Fix: Always prefer TIDAL 16-bit/24-bit FLAC add-on before falling back to YTM/yt-dlp!
  if let Some(opaque_id) = item.video_id.strip_prefix("tidal:") {
  let t_item = rechord_pc::integrations::tidal::TidalSearchItem {
@@ -2795,49 +2915,9 @@ impl ReChordApp {
  self.cover_pending.remove(&key);
  match result {
  Ok((w, h, rgba)) if w > 0 && h > 0 && rgba.len() == (w as usize) * (h as usize) * 4 => {
- if self.ambient_fallback_gl_tex.is_none() {
- if let Some(gl) = frame.gl() {
- self.ambient_fallback_gl_tex = Some(upload_rgba_to_gl_texture(gl, None, w, h, &rgba));
- }
- }
- let tex = ctx.load_texture(
- &key,
- egui::ColorImage::from_rgba_unmultiplied(
- [w as usize, h as usize],
- &rgba,
- ),
- egui::TextureOptions::LINEAR,
- );
- if let Some(url) = key.strip_prefix("album:") {
- if self.album_cover_key == url {
- self.album_cover_tex = Some(tex);
- }
- } else if let Some(title) = key.strip_prefix("feat:") {
- if self.explore_ui.card_textures.len() >= 80 {
- if let Some(evict_k) = self.explore_ui.card_textures.keys().next().cloned() {
- self.explore_ui.card_textures.remove(&evict_k);
- }
- }
- self.explore_ui
- .card_textures
- .insert(title.to_string(), tex);
- } else if let Some(album_key) = key.strip_prefix("libcover:") {
- if self.library_cover_tex.len() >= 140 {
- if let Some(evict_k) = self.library_cover_tex.keys().next().cloned() {
- self.library_cover_tex.remove(&evict_k);
- }
- }
- self.library_cover_tex.insert(album_key.to_string(), tex);
- } else if let Some(artist) = key.strip_prefix("artistphoto:") {
- // Freeze rule: never replace a photo that has already been placed, capped to 100 textures.
- if !self.artist_photo_tex.contains_key(artist) {
- if self.artist_photo_tex.len() >= 100 {
- if let Some(evict_k) = self.artist_photo_tex.keys().next().cloned() {
- self.artist_photo_tex.remove(&evict_k);
- }
- }
- self.artist_photo_tex.insert(artist.to_string(), tex);
- }
+ // Queue decoded RGBA for frame-budgeted GPU upload (max 2 uploads/frame -> zero scroll stutter!)
+ if self.pending_cover_uploads.len() < 256 {
+ self.pending_cover_uploads.push_back((key, w, h, rgba));
  }
  }
  _ => {
@@ -3007,6 +3087,8 @@ impl ReChordApp {
  self.vault.ytm_cookie_header = header;
  let _ = rechord_pc::storage::secure_vault::save_vault(&self.vault);
  self.persist_config();
+ self.invalidate_home_ytm_feed();
+ self.spawn_home_ytm_feed();
  self.settings_ui.pending_ytm_link = false;
  self.explore_ui.ytm_link_pending = false;
  self.explore_ui.status_text =
@@ -3521,6 +3603,55 @@ impl ReChordApp {
  },
  }
  }
+
+ // Frame-budgeted GPU texture uploads: upload at most 2 cover thumbnails per frame
+ // so burst downloads on Home / Explore / Library never stall the 60 FPS UI thread!
+ for _ in 0..2 {
+ let Some((key, w, h, rgba)) = self.pending_cover_uploads.pop_front() else {
+ break;
+ };
+ if self.ambient_fallback_gl_tex.is_none() {
+ if let Some(gl) = frame.gl() {
+ self.ambient_fallback_gl_tex = Some(upload_rgba_to_gl_texture(gl, None, w, h, &rgba));
+ }
+ }
+ let tex = ctx.load_texture(
+ &key,
+ egui::ColorImage::from_rgba_unmultiplied([w as usize, h as usize], &rgba),
+ egui::TextureOptions::LINEAR,
+ );
+ if let Some(url) = key.strip_prefix("album:") {
+ if self.album_cover_key == url {
+ self.album_cover_tex = Some(tex);
+ }
+ } else if let Some(title) = key.strip_prefix("feat:") {
+ if self.explore_ui.card_textures.len() >= 96 {
+ if let Some(evict_k) = self.explore_ui.card_textures.keys().next().cloned() {
+ self.explore_ui.card_textures.remove(&evict_k);
+ }
+ }
+ self.explore_ui.card_textures.insert(title.to_string(), tex);
+ } else if let Some(album_key) = key.strip_prefix("libcover:") {
+ if self.library_cover_tex.len() >= 140 {
+ if let Some(evict_k) = self.library_cover_tex.keys().next().cloned() {
+ self.library_cover_tex.remove(&evict_k);
+ }
+ }
+ self.library_cover_tex.insert(album_key.to_string(), tex);
+ } else if let Some(artist) = key.strip_prefix("artistphoto:") {
+ if !self.artist_photo_tex.contains_key(artist) {
+ if self.artist_photo_tex.len() >= 100 {
+ if let Some(evict_k) = self.artist_photo_tex.keys().next().cloned() {
+ self.artist_photo_tex.remove(&evict_k);
+ }
+ }
+ self.artist_photo_tex.insert(artist.to_string(), tex);
+ }
+ }
+ }
+ if !self.pending_cover_uploads.is_empty() {
+ ctx.request_repaint_after(std::time::Duration::from_millis(16));
+ }
  }
 
  fn refresh_palette(&mut self) {
@@ -3882,15 +4013,26 @@ impl eframe::App for ReChordApp {
  // =====================================================================
  // v1.9 canvas: deep obsidian navy with one faint cool glow.
  // =====================================================================
+ let replay_summary_frame = rechord_pc::ui::replay_experience::cached_replay_summary(
+ ctx,
+ &self.library,
+ &self.listening_history,
+ &self.config.listen_together_nickname,
+ );
  self.glass.begin_frame();
- install_glass_renderer(
+ install_glass_renderer_with_backdrop(
  ctx,
  &self.glass,
  self.config.glass_ui_enabled,
+ self.config.animated_glass_backdrop,
  self.config.glass_blur_intensity,
  );
+ rechord_pc::ui::glass_shell::set_unfolding_sleeves_enabled(
+ ctx,
+ self.config.unfolding_vinyl_sleeves,
+ );
  let bg_painter = ctx.layer_painter(egui::LayerId::background());
- if self.config.glass_ui_enabled && !is_minimized {
+ if self.config.glass_ui_enabled && self.config.animated_glass_backdrop && !is_minimized {
  let backdrop_tex = self.album_gl_tex.or(self.ambient_fallback_gl_tex);
  let cols = [
  self.palette.vinyl_primary,
@@ -3912,7 +4054,12 @@ impl eframe::App for ReChordApp {
  self.config.glass_blur_intensity,
  );
  } else {
- paint_app_backdrop(&bg_painter, ctx.screen_rect());
+ paint_tidal_matte_backdrop(
+ &bg_painter,
+ ctx.screen_rect(),
+ &self.palette,
+ self.active_tab == AppTab::NowPlaying && !self.config.disable_blend_effects,
+ );
  }
 
  // =====================================================================
@@ -4457,21 +4604,25 @@ impl eframe::App for ReChordApp {
  | rechord_pc::ui::search_view::SearchSourceFilter::Addons
  ) {
  let tidal_q = q;
- let tidal_base = self.addons.effective_audio_addon_base_url(
+ let addon_bases = self.addons.ordered_audio_addon_base_urls(
  &self.vault,
  &self.config.tidal_manifest_url,
  &self.config.tidal_addon_json,
  );
  // Add-ons are never a default: with only LRCLIB loaded there
  // is nothing to search, and the red notice must stay visible.
- if tidal_base.trim().is_empty() {
+ if addon_bases.is_empty() {
  self.search_ui.addon_error = Some("There are no add-ons loaded. Please load an add-on file".into());
  self.search_ui.status_text.clear();
  self.search_ui.tidal_results.clear();
  } else {
  let tx = self.bg_tx.clone();
+ let addons_snap = self.addons.clone();
+ let vault_snap = self.vault.clone();
+ let leg_url = self.config.tidal_manifest_url.clone();
+ let leg_json = self.config.tidal_addon_json.clone();
  thread::spawn(move || {
- let res = tidal_search_interactive(&tidal_base, &tidal_q);
+ let res = addons_snap.search_interactive_all_addons(&vault_snap, &leg_url, &leg_json, &tidal_q);
  let _ = tx.send(BgTaskResult::TidalSearchDone(res));
  });
  }
@@ -4731,6 +4882,7 @@ impl eframe::App for ReChordApp {
  elapsed_str: &elapsed_str, duration_str: &duration_str, volume_01: self.player.volume_01,
  full_disc_mode: self.config.vinyl_full_disc_mode,
  cassette_full_art: self.vinyl.cassette_full_art,
+ show_star_rating_bar: self.config.desktop_star_rating_bar,
  listen_together_active: self.listen_together.role != ListenRole::Idle,
  };
  let actions = match self.layout {
@@ -4868,6 +5020,10 @@ impl eframe::App for ReChordApp {
  }
  if lib_act.open_search {
  self.navigate_to(AppTab::Search);
+ }
+ if let Some(slide) = lib_act.open_replay_slide {
+ self.replay_modal.open = true;
+ self.replay_modal.active_slide = slide;
  }
  for t in lib_act.queue_tracks {
  self.player.enqueue_back(t);
@@ -5273,6 +5429,14 @@ impl eframe::App for ReChordApp {
  self.discord.disconnect();
  self.persist_config();
  } else if s_act.link_discord_instant || s_act.reconnect_discord || s_act.vault_changed {
+ if s_act.vault_changed {
+ self.config.ytm_cookie_header = self.vault.ytm_cookie_header.clone();
+ self.persist_config();
+ self.invalidate_home_ytm_feed();
+ if self.vault.has_ytm() {
+ self.spawn_home_ytm_feed();
+ }
+ }
  self.discord.enabled = self.config.discord_rpc_enabled;
  self.discord.client_id = self.vault.effective_discord_id().to_string();
  if self.config.discord_rpc_enabled {
@@ -5476,6 +5640,17 @@ impl eframe::App for ReChordApp {
  }
 
  show_audio_pipeline_modal(ctx, &mut self.show_pipeline, &snap_clone);
+ if let Some(replay_mix) = rechord_pc::ui::replay_experience::show_replay_26_modal(
+ ctx,
+ &mut self.replay_modal,
+ &replay_summary_frame,
+ &self.library,
+ &self.palette,
+ ) {
+ self.video_engine.stop();
+ self.player.play_queue(replay_mix, 0);
+ self.navigate_to(AppTab::NowPlaying);
+ }
 
  let before_finish = (
  self.vinyl.finish,

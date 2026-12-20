@@ -155,6 +155,7 @@ pub struct LibraryActions {
     pub play_album_shuffled: Option<Vec<TrackEntry>>,
     pub artist_photo_requests: Vec<String>,
     pub open_search: bool,
+    pub open_replay_slide: Option<usize>,
 }
 
 fn paint_vertical_dots(painter: &egui::Painter, center: Pos2, color: Color32) {
@@ -380,6 +381,17 @@ pub fn show_library_view(ui: &mut Ui, library: &mut MediaLibrary, ui_state: &mut
                 }
             });
         } else {
+            if let Some(summary) = crate::ui::replay_experience::active_replay_summary(ui.ctx()) {
+                if let Some(slide) = crate::ui::replay_experience::show_listening_experience_shelf(
+                    ui,
+                    &summary,
+                    palette,
+                    true,
+                ) {
+                    actions.open_replay_slide = Some(slide);
+                }
+                ui.add_space(12.0);
+            }
             ui.label(egui::RichText::new("MEDIA LIBRARY · ALL 12 CATEGORIES").size(11.0).strong().color(Color32::from_gray(145)));
             ui.add_space(6.0);
             let albums = cached_album_groups(ui.ctx(), library).len();
@@ -396,7 +408,7 @@ pub fn show_library_view(ui: &mut Ui, library: &mut MediaLibrary, ui_state: &mut
             }
             let hires = library.tracks.iter().filter(|tr| tr.is_hi_res_audio()).count();
             let cats: [(&str, String, IconKind); 12] = [
-                ("Songs", format!("{} songs", library.tracks.len()), IconKind::MusicNote),
+                ("Local Music / Songs", format!("{} songs", library.tracks.len()), IconKind::LocalMusic),
                 ("Hi-Res", format!("{hires} songs"), IconKind::Waveform),
                 ("Albums", format!("{albums} albums"), IconKind::Disc),
                 ("Artists", format!("{artists} artists"), IconKind::Person),
@@ -466,7 +478,8 @@ pub fn show_library_view(ui: &mut Ui, library: &mut MediaLibrary, ui_state: &mut
                         let sleeve = Rect::from_min_size(card.min + Vec2::new(14.0, 14.0), Vec2::splat(90.0));
                         let cover = covers.get(&g.cover_key()).map(|tex| tex.id());
                         paint_sleeve(p, sleeve, cover, &g.name.chars().next().unwrap_or('R').to_string(), RECHORD_ORANGE.gamma_multiply(0.8), Color32::from_rgb(70, 40, 130), palette);
-                        let tx = sleeve.right() + sleeve.height() * 0.5 + 16.0;
+                        let unfolding_feat = crate::ui::glass_shell::are_unfolding_sleeves_enabled(ui.ctx());
+                        let tx = if unfolding_feat { sleeve.right() + sleeve.height() * 0.5 + 16.0 } else { sleeve.right() + 16.0 };
                         p.text(Pos2::new(tx, card.top() + 26.0), egui::Align2::LEFT_CENTER, truncate_lib(&g.name, 22), egui::FontId::proportional(14.5), Color32::WHITE);
                         p.text(Pos2::new(tx, card.top() + 46.0), egui::Align2::LEFT_CENTER, truncate_lib(&g.artist, 24), egui::FontId::proportional(10.5), Color32::from_gray(150));
                         let meta = g.tracks.first().map(|tr| format!("{} · {} tracks", tr.quality_short(), g.tracks.len())).unwrap_or_default();
@@ -773,7 +786,8 @@ fn show_album_grid(ui: &mut Ui, albums: &[AlbumGroup], ui_state: &mut LibraryUiS
                 for g in chunk {
                     // Square cover with a third of a record out right must fit
                     // the tile: 12 + side + side/3 <= card_w.
-                    let sleeve_side = ((card_w - 24.0) * 3.0 / 4.0).max(60.0);
+                    let unfolding = crate::ui::glass_shell::are_unfolding_sleeves_enabled(ui.ctx());
+                    let sleeve_side = if unfolding { ((card_w - 24.0) * 3.0 / 4.0).max(60.0) } else { (card_w - 24.0).max(60.0) };
                     let (rect, resp) = ui.allocate_exact_size(Vec2::new(card_w, sleeve_side + 60.0), Sense::click());
                     // Viewport culling: skip off-screen album cards (cuts 2,000+ sleeve meshes & off-screen VRAM loads to ~24!)
                     if !rect.intersects(ui.clip_rect()) {

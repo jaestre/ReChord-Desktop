@@ -213,7 +213,8 @@ pub fn show_explore_view(
                 for slot in 0..cols {
                     let idx = (state.forgotten_offset + slot) % lib_favorites.len();
                     let t = &lib_favorites[idx];
-                    let sleeve_side = ((card_w - 24.0) * 3.0 / 4.0).max(60.0);
+                    let unfolding = crate::ui::glass_shell::are_unfolding_sleeves_enabled(ui.ctx());
+                    let sleeve_side = if unfolding { ((card_w - 24.0) * 3.0 / 4.0).max(60.0) } else { (card_w - 24.0).max(60.0) };
                     let (card, resp) = ui.allocate_exact_size(Vec2::new(card_w, sleeve_side + 60.0), Sense::click());
                     let painter = ui.painter().clone();
                     crate::ui::glass_shell::paint_glass_painter(&painter, card, 10.0, crate::ui::glass_renderer::GlassTier::Card, resp.hovered());

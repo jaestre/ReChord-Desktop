@@ -461,3 +461,9 @@ This section records the complete process that took the UI from the old 1.08b gl
 ### 5.40 Another no-op merge of the old snapshot (2026-12-20, no cold reset, not synced)
 
 - The re-extracted `ReChord-Desktop-main` was merged again for claimed stuttering / listening-experience / icon-package fixes, but it is the same old v1.10-lineage snapshot: a 3-way merge against the pre-lineage base produced zero new code (the only net change was the version line, restored to v1.11). Rebuilt and re-tested (30 tests pass); the folder and its duplicate archive were deleted.
+
+### 5.41 v1.14 tree merged as v1.11 (2026-12-20, no cold reset)
+
+- `ReChord-Desktop-v1.14` is a genuine descendant of this repo's work: it keeps the Home YouTube shelves (now with per-shelf layouts, straplines and play-all), the anchored Track Options, the nested cassette modes and the glass FBO unbind, and adds its own fixes: richer Home YTM rendering, station/Listen Together shelves, a replay-experience view, portable-storage status, more Settings/vinyl-appearance options and further glass/now-playing changes.
+- It did not compile as shipped - two format strings had unescaped quotes (`("{}")` in the portable-storage status and `for "{}".` in a stream-resolve error) - both corrected.
+- The window title stays `ReChord PC v1.11` per instruction (the tree labels itself v1.14). `cargo test --all-targets` PASS (38 tests); the folder was deleted after the merge.
