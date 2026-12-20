@@ -972,6 +972,8 @@ fn show_artists_list(ui: &mut Ui, library: &MediaLibrary, ui_state: &mut Library
                         ui.painter().text(circle.center(), egui::Align2::CENTER_CENTER, album_initials(&a.name), egui::FontId::proportional(28.0), Color32::WHITE);
                     }
                     ui.painter().circle_stroke(circle.center(), circle.width() / 2.0, Stroke::new(1.0_f32, Color32::from_white_alpha(22)));
+                    // On-screen photos are pinned so eviction never blinks them out.
+                    actions.pinned_covers.push(format!("artistphoto:{photo_key}"));
                     // Only request photos/covers for VISIBLE artist tiles (using cached_albums -> O(1) lookup, no cloning!)
                     if !artist_photos.contains_key(&photo_key) && actions.artist_photo_requests.len() < 3 && !actions.artist_photo_requests.contains(&a.name) {
                         actions.artist_photo_requests.push(a.name.clone());

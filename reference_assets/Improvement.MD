@@ -490,6 +490,13 @@ This section records the complete process that took the UI from the old 1.08b gl
 - **Persistent cache:** `cache/art/<kind>/<slug>_<hash>.img`, sorted by image kind and shared where the intent matches: `album` (Albums, Songs, Videos, Recently Added, Recently Played, Most Played - a song's image is its album art), `artist` (Artists, Album Artists - one photo per artist reused by every album), `playlist` (Playlists). Genres / Years / Folders draw generated tiles and need no art.
 - **Eviction:** deterministic FIFO instead of arbitrary order, caps raised to 512 album covers / 256 artist photos, and the Albums grid pins the album keys currently on screen so a visible cover can never be evicted and re-requested.
 
+### 5.48 Cover cache completion: the dropped-upload loop (2026-12-21, no cold reset)
+
+- **Follow-up analysis:** artist images vanished after scrolling away and back, and the album cache never completed. The disk caches are real and persistent (verified on disk: 814 artist files, 1235 album files under `%APPDATA%\ReChordPC\cache`), so the loss was in the in-memory stage.
+- **Root cause:** the frame-budgeted upload queue silently dropped every decoded cover once it reached 256 entries, and the key had already been removed from `cover_pending` - so the view re-requested the cover, it was dropped again, forever. The queue also drained at only 2 uploads per frame.
+- **Fixes:** the upload queue is deduped by key and never drops (8 uploads per frame); on-screen artist photos are pinned like album covers (512 texture cap, pinned entries never evicted); the album disk cache now stores a compact 192 px PNG instead of the multi-MB original embedded art.
+- The immutable no-resync rule from §5.47 still governs: an existing cached image is used as-is.
+
 ### 5.43 60 FPS glass clock and the first-letter song index (2026-12-20, no cold reset)
 
 - **60 FPS glass clock:** from the merged `ReChord-Desktop-v1.12` tree - the glass shader animation is locked to a fixed 60 Hz clock (`16,666,667 ns`), with 30 FPS unfocused, 4 FPS on static tabs and 0 FPS idle, reducing glass-mode GPU spikes and crashes.

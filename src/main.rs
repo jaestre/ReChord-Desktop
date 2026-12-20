@@ -360,6 +360,8 @@ struct ReChordApp {
  cover_pending: std::collections::HashSet<String>,
  cover_failed: std::collections::HashSet<String>,
  pending_cover_uploads: std::collections::VecDeque<(String, u32, u32, Vec<u8>)>,
+ /// Keys already waiting in `pending_cover_uploads` (never queue a cover twice).
+ pending_cover_keys: std::collections::HashSet<String>,
  last_host_publish_check: Instant,
  last_guest_seek: Instant,
  pending_play_all_tail: Vec<YtmSearchItem>,
@@ -578,6 +580,7 @@ impl ReChordApp {
  cover_pending: std::collections::HashSet::new(),
  cover_failed: std::collections::HashSet::new(),
  pending_cover_uploads: std::collections::VecDeque::new(),
+ pending_cover_keys: std::collections::HashSet::new(),
  last_host_publish_check: Instant::now(),
  last_guest_seek: Instant::now(),
  pending_play_all_tail: Vec::new(),
@@ -1786,13 +1789,20 @@ impl ReChordApp {
  });
  let result = (|| -> Result<(u32, u32, Vec<u8>), String> {
  let bytes = raw.ok_or("no cover art")?;
- // Persist immediately so this entity is never fetched again.
- if !cache_file.exists() {
- if let Some(dir) = cache_file.parent() { let _ = std::fs::create_dir_all(dir); }
- let _ = std::fs::write(&cache_file, &bytes);
- }
  let img = image::load_from_memory(&bytes).map_err(|e| e.to_string())?.thumbnail(192, 192);
  let rgba = img.to_rgba8();
+ // Persist the compact 192px PNG (not the multi-MB original) so this
+ // entity is never fetched again and the cache stays small.
+ if !cache_file.exists() {
+ if let Some(dir) = cache_file.parent() { let _ = std::fs::create_dir_all(dir); }
+ let mut png: Vec<u8> = Vec::new();
+ if image::DynamicImage::ImageRgba8(rgba.clone())
+ .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+ .is_ok()
+ {
+ let _ = std::fs::write(&cache_file, &png);
+ }
+ }
  Ok((rgba.width(), rgba.height(), rgba.into_raw()))
  })();
  let _ = tx.send(BgTaskResult::CoverDownloaded { key, result });
@@ -2979,8 +2989,10 @@ impl ReChordApp {
  self.cover_pending.remove(&key);
  match result {
  Ok((w, h, rgba)) if w > 0 && h > 0 && rgba.len() == (w as usize) * (h as usize) * 4 => {
- // Queue decoded RGBA for frame-budgeted GPU upload (max 2 uploads/frame -> zero scroll stutter!)
- if self.pending_cover_uploads.len() < 256 {
+ // Queue decoded RGBA for frame-budgeted GPU upload. The queue must
+ // never silently drop a cover: a dropped one would be re-requested
+ // forever (it looked like images vanishing). Dedupe by key instead.
+ if self.pending_cover_keys.insert(key.clone()) {
  self.pending_cover_uploads.push_back((key, w, h, rgba));
  }
  }
@@ -3672,12 +3684,14 @@ impl ReChordApp {
  }
  }
 
- // Frame-budgeted GPU texture uploads: upload at most 2 cover thumbnails per frame
- // so burst downloads on Home / Explore / Library never stall the 60 FPS UI thread!
- for _ in 0..2 {
+ // Frame-budgeted GPU texture uploads: a handful per frame so burst
+ // downloads never stall the 60 FPS UI thread, but fast enough to drain the
+ // whole library in a couple of seconds.
+ for _ in 0..8 {
  let Some((key, w, h, rgba)) = self.pending_cover_uploads.pop_front() else {
  break;
  };
+ self.pending_cover_keys.remove(&key);
  if self.ambient_fallback_gl_tex.is_none() {
  if let Some(gl) = frame.gl() {
  self.ambient_fallback_gl_tex = Some(upload_rgba_to_gl_texture(gl, None, w, h, &rgba));
@@ -3721,15 +3735,28 @@ impl ReChordApp {
  }
  }
  } else if let Some(artist) = key.strip_prefix("artistphoto:") {
- // Freeze rule: a cached artist photo is never replaced.
+ // Freeze rule: a cached artist photo is never replaced, and an
+ // on-screen one is never evicted.
  if !self.artist_photo_tex.contains_key(artist) {
- const CAP: usize = 256;
+ const CAP: usize = 512;
+ let pin_key = format!("artistphoto:{artist}");
  while self.artist_photo_tex.len() >= CAP {
+ let mut evicted = false;
+ for _ in 0..self.artist_photo_order.len() {
  let Some(cand) = self.artist_photo_order.pop_front() else { break };
+ if !self.cover_pinned.contains(&cand) && cand != pin_key {
  self.artist_photo_tex.remove(&cand);
+ evicted = true;
+ break;
  }
- self.artist_photo_order.push_back(artist.to_string());
+ self.artist_photo_order.push_back(cand);
+ }
+ if !evicted { break; }
+ }
+ if self.artist_photo_tex.len() < CAP {
+ self.artist_photo_order.push_back(pin_key);
  self.artist_photo_tex.insert(artist.to_string(), tex);
+ }
  }
  }
  }
