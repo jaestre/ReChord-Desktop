@@ -25,7 +25,8 @@ pub const GLASS_TIER0_MAX_H: i32 = 216;
 pub const GLASS_TIER1_MAX_W: i32 = 480;
 pub const GLASS_TIER1_MAX_H: i32 = 270;
 /// Minimum interval (seconds) between ambient aurora drift re-renders when track/palette is static.
-pub const AMBIENT_DRIFT_INTERVAL_SECS: f32 = 0.50;
+/// Fixed 60 Hz glass backdrop clock (16.6667 ms) so glass shader animation never exceeds 60 FPS.
+pub const AMBIENT_DRIFT_INTERVAL_SECS: f32 = 1.0 / 60.0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GlassTier {
@@ -857,60 +858,62 @@ impl GlassGlState {
         if self.destroyed || sw < 8 || sh < 8 {
             return;
         }
-        {
-            let _guard = unsafe { FboPassGuard::capture(gl) };
-            let (rw, rh) = self.ensure_tier0_fbos(gl, sw, sh);
-            let key = BackdropCacheKey {
-                album_tex,
-                cols_bits: [
-                    cols[0][0].to_bits(), cols[0][1].to_bits(), cols[0][2].to_bits(),
-                    cols[1][0].to_bits(), cols[1][1].to_bits(), cols[1][2].to_bits(),
-                    cols[2][0].to_bits(), cols[2][1].to_bits(), cols[2][2].to_bits(),
-                ],
-                monochrome,
-                raw_w: rw,
-                raw_h: rh,
-            };
-            let needs_redraw = self.tier0_key.as_ref() != Some(&key)
-                || (time_secs - self.tier0_last_time).abs() >= AMBIENT_DRIFT_INTERVAL_SECS;
+        let (rw, rh) = self.ensure_tier0_fbos(gl, sw, sh);
+        let quantized_tick = (time_secs.max(0.0) * 60.0).floor() as u64;
+        let last_tick = (self.tier0_last_time.max(0.0) * 60.0).floor() as u64;
+        let key = BackdropCacheKey {
+            album_tex,
+            cols_bits: [
+                cols[0][0].to_bits(), cols[0][1].to_bits(), cols[0][2].to_bits(),
+                cols[1][0].to_bits(), cols[1][1].to_bits(), cols[1][2].to_bits(),
+                cols[2][0].to_bits(), cols[2][1].to_bits(), cols[2][2].to_bits(),
+            ],
+            monochrome,
+            raw_w: rw,
+            raw_h: rh,
+        };
+        let needs_redraw = self.tier0_key.as_ref() != Some(&key)
+            || quantized_tick != last_tick
+            || (time_secs - self.tier0_last_time).abs() >= AMBIENT_DRIFT_INTERVAL_SECS;
 
-            if needs_redraw {
-                if let Some(ref raw) = self.tier0_raw {
-                    let raw_fbo = raw.fbo;
-                    unsafe {
-                        gl.disable(glow::SCISSOR_TEST);
-                        gl.disable(glow::BLEND);
-                        gl.bind_framebuffer(glow::FRAMEBUFFER, Some(raw_fbo));
-                        gl.viewport(0, 0, rw, rh);
-                        gl.use_program(Some(self.backdrop_prog));
+        if needs_redraw {
+            if let Some(ref raw) = self.tier0_raw {
+                let raw_fbo = raw.fbo;
+                let locked_time = quantized_tick as f32 / 60.0;
+                unsafe {
+                    let _guard = FboPassGuard::capture(gl);
+                    gl.disable(glow::SCISSOR_TEST);
+                    gl.disable(glow::BLEND);
+                    gl.bind_framebuffer(glow::FRAMEBUFFER, Some(raw_fbo));
+                    gl.viewport(0, 0, rw, rh);
+                    gl.use_program(Some(self.backdrop_prog));
 
-                        let aspect_x = (sw as f32 / sh.max(1) as f32).max(1.0);
-                        let aspect_y = (sh as f32 / sw.max(1) as f32).max(1.0);
-                        gl.uniform_1_f32(self.backdrop_locs.u_time.as_ref(), time_secs);
-                        gl.uniform_2_f32(self.backdrop_locs.u_aspect.as_ref(), aspect_x, aspect_y);
-                        gl.uniform_1_i32(self.backdrop_locs.u_monochrome.as_ref(), if monochrome { 1 } else { 0 });
-                        gl.uniform_3_f32_slice(self.backdrop_locs.u_col0.as_ref(), &cols[0]);
-                        gl.uniform_3_f32_slice(self.backdrop_locs.u_col1.as_ref(), &cols[1]);
-                        gl.uniform_3_f32_slice(self.backdrop_locs.u_col2.as_ref(), &cols[2]);
+                    let aspect_x = (sw as f32 / sh.max(1) as f32).max(1.0);
+                    let aspect_y = (sh as f32 / sw.max(1) as f32).max(1.0);
+                    gl.uniform_1_f32(self.backdrop_locs.u_time.as_ref(), locked_time);
+                    gl.uniform_2_f32(self.backdrop_locs.u_aspect.as_ref(), aspect_x, aspect_y);
+                    gl.uniform_1_i32(self.backdrop_locs.u_monochrome.as_ref(), if monochrome { 1 } else { 0 });
+                    gl.uniform_3_f32_slice(self.backdrop_locs.u_col0.as_ref(), &cols[0]);
+                    gl.uniform_3_f32_slice(self.backdrop_locs.u_col1.as_ref(), &cols[1]);
+                    gl.uniform_3_f32_slice(self.backdrop_locs.u_col2.as_ref(), &cols[2]);
 
-                        gl.active_texture(glow::TEXTURE0);
-                        if let Some(tex) = album_tex {
-                            gl.bind_texture(glow::TEXTURE_2D, Some(tex));
-                            gl.uniform_1_i32(self.backdrop_locs.u_album_tex.as_ref(), 0);
-                            gl.uniform_1_i32(self.backdrop_locs.u_has_tex.as_ref(), 1);
-                        } else {
-                            gl.bind_texture(glow::TEXTURE_2D, None);
-                            gl.uniform_1_i32(self.backdrop_locs.u_has_tex.as_ref(), 0);
-                        }
-
-                        gl.bind_vertex_array(Some(self.vao));
-                        gl.draw_arrays(glow::TRIANGLE_STRIP, 0, 4);
+                    gl.active_texture(glow::TEXTURE0);
+                    if let Some(tex) = album_tex {
+                        gl.bind_texture(glow::TEXTURE_2D, Some(tex));
+                        gl.uniform_1_i32(self.backdrop_locs.u_album_tex.as_ref(), 0);
+                        gl.uniform_1_i32(self.backdrop_locs.u_has_tex.as_ref(), 1);
+                    } else {
+                        gl.bind_texture(glow::TEXTURE_2D, None);
+                        gl.uniform_1_i32(self.backdrop_locs.u_has_tex.as_ref(), 0);
                     }
+
+                    gl.bind_vertex_array(Some(self.vao));
+                    gl.draw_arrays(glow::TRIANGLE_STRIP, 0, 4);
                 }
-                self.tier0_key = Some(key);
-                self.tier0_last_time = time_secs;
-                self.tier0_blur_dirty = true;
             }
+            self.tier0_key = Some(key);
+            self.tier0_last_time = time_secs;
+            self.tier0_blur_dirty = true;
         }
 
         // Fast 1-draw blit of cached 384x216 ambient texture to screen (ZERO glGetIntegerv!)
@@ -932,16 +935,16 @@ impl GlassGlState {
         if self.destroyed || sw < 8 || sh < 8 {
             return;
         }
+        self.ensure_tier0_fbos(gl, sw, sh);
+        if !self.tier0_blur_dirty && (offset - self.tier0_last_offset).abs() <= 0.01 {
+            return;
+        }
+        let (Some(ref raw), Some(ref half), Some(ref blur)) = (&self.tier0_raw, &self.tier0_half, &self.tier0_blur) else {
+            return;
+        };
+        let eff_off = offset.clamp(0.4, 3.4);
         unsafe {
             let _guard = FboPassGuard::capture(gl);
-            self.ensure_tier0_fbos(gl, sw, sh);
-            if !self.tier0_blur_dirty && (offset - self.tier0_last_offset).abs() <= 0.01 {
-                return;
-            }
-            let (Some(ref raw), Some(ref half), Some(ref blur)) = (&self.tier0_raw, &self.tier0_half, &self.tier0_blur) else {
-                return;
-            };
-            let eff_off = offset.clamp(0.4, 3.4);
             gl.disable(glow::SCISSOR_TEST);
             gl.disable(glow::BLEND);
             gl.bind_vertex_array(Some(self.vao));

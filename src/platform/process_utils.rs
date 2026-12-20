@@ -6,20 +6,65 @@ use std::os::windows::process::CommandExt;
 #[cfg(windows)]
 pub const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
+fn macos_bundle_tool_path(program: &str) -> Option<String> {
+    #[cfg(target_os = "macos")]
+    {
+        let exe = std::env::current_exe().ok()?;
+        let macos_dir = exe.parent()?;
+        let contents_dir = macos_dir.parent()?;
+        let bundled = contents_dir.join("Resources").join("bin").join(program);
+        if bundled.is_file() {
+            return Some(bundled.to_string_lossy().to_string());
+        }
+        for prefix in ["/opt/homebrew/bin", "/usr/local/bin"] {
+            let p = std::path::Path::new(prefix).join(program);
+            if p.is_file() {
+                return Some(p.to_string_lossy().to_string());
+            }
+        }
+    }
+    let _ = program;
+    None
+}
+
 pub fn hidden_command(program: &str) -> Command {
     let lower = program.to_ascii_lowercase();
     debug_assert!(
         !lower.contains("powershell") && !lower.contains("pwsh") && lower != "cmd" && lower != "cmd.exe",
-        "FORBIDDEN: Shell subprocess calls are banned in ReChord PC. Use native Win32/WASAPI APIs instead."
+        "FORBIDDEN: Shell subprocess calls are banned in ReChord PC."
     );
     let resolved = match lower.as_str() {
         "ffmpeg" => {
-            let p = std::path::Path::new(r"C:\ffmpeg\ffmpeg.exe");
-            if p.exists() { p.to_string_lossy().to_string() } else { program.to_string() }
+            #[cfg(windows)]
+            {
+                let p = std::path::Path::new(r"C:\ffmpeg\ffmpeg.exe");
+                if p.exists() { p.to_string_lossy().to_string() } else { program.to_string() }
+            }
+            #[cfg(not(windows))]
+            {
+                macos_bundle_tool_path("ffmpeg").unwrap_or_else(|| program.to_string())
+            }
         }
         "ffprobe" => {
-            let p = std::path::Path::new(r"C:\ffmpeg\ffprobe.exe");
-            if p.exists() { p.to_string_lossy().to_string() } else { program.to_string() }
+            #[cfg(windows)]
+            {
+                let p = std::path::Path::new(r"C:\ffmpeg\ffprobe.exe");
+                if p.exists() { p.to_string_lossy().to_string() } else { program.to_string() }
+            }
+            #[cfg(not(windows))]
+            {
+                macos_bundle_tool_path("ffprobe").unwrap_or_else(|| program.to_string())
+            }
+        }
+        "yt-dlp" => {
+            #[cfg(not(windows))]
+            {
+                macos_bundle_tool_path("yt-dlp").unwrap_or_else(|| program.to_string())
+            }
+            #[cfg(windows)]
+            {
+                program.to_string()
+            }
         }
         _ => program.to_string(),
     };
@@ -29,4 +74,38 @@ pub fn hidden_command(program: &str) -> Command {
         cmd.creation_flags(CREATE_NO_WINDOW);
     }
     cmd
+}
+
+pub fn open_url_in_browser(url: &str) {
+    #[cfg(windows)]
+    {
+        let _ = Command::new("explorer.exe").arg(url).spawn();
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let _ = Command::new("/usr/bin/open").arg(url).spawn();
+    }
+    #[cfg(all(not(windows), not(target_os = "macos")))]
+    {
+        let _ = Command::new("xdg-open").arg(url).spawn();
+    }
+}
+
+pub fn reveal_in_file_manager(path: &std::path::Path) {
+    #[cfg(windows)]
+    {
+        let _ = Command::new("explorer.exe")
+            .arg(format!("/select,{}", path.display()))
+            .spawn();
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let _ = Command::new("/usr/bin/open").arg("-R").arg(path).spawn();
+    }
+    #[cfg(all(not(windows), not(target_os = "macos")))]
+    {
+        if let Some(parent) = path.parent() {
+            let _ = Command::new("xdg-open").arg(parent).spawn();
+        }
+    }
 }

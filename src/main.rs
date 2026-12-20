@@ -3946,9 +3946,11 @@ impl eframe::App for ReChordApp {
  || self.show_vinyl_appearance
  || (self.active_tab == AppTab::NowPlaying
  && (self.player.is_playing || self.vinyl.angular_velocity > 0.01));
- if needs_smooth_anim {
- let interval_ms = if is_focused { 16 } else { 33 };
- ctx.request_repaint_after(std::time::Duration::from_millis(interval_ms));
+ // Fixed 60 FPS (16,666,667 ns) lock for Glass UI / Now Playing / Video,
+ // 30 FPS (33,333,333 ns) unfocused, 4 FPS on static tabs, 0 FPS paused/idle.
+ if needs_smooth_anim || self.config.animated_glass_backdrop {
+ let ns = if is_focused { 16_666_667 } else { 33_333_333 };
+ ctx.request_repaint_after(std::time::Duration::from_nanos(ns));
  } else if self.player.is_playing {
  ctx.request_repaint_after(std::time::Duration::from_millis(250));
  }
@@ -5257,8 +5259,7 @@ impl eframe::App for ReChordApp {
  let _ = tx.send(BgTaskResult::CookieExtractDone(res));
  });
  } else {
- #[cfg(windows)]
- { let _ = std::process::Command::new("explorer.exe").arg("https://music.youtube.com/").spawn(); }
+ rechord_pc::platform::process_utils::open_url_in_browser("https://music.youtube.com/");
  self.explore_ui.ytm_link_pending = true;
  self.explore_ui.status_text =
  "Sign in to YouTube Music in your browser, then click Finish linking from browser."
@@ -5373,12 +5374,7 @@ impl eframe::App for ReChordApp {
  if nav.back { self.go_back(); }
  if nav.forward { self.go_forward(); }
  if s_act.link_youtube_browser {
- #[cfg(windows)]
- {
- let _ = std::process::Command::new("explorer.exe")
- .arg("https://music.youtube.com/")
- .spawn();
- }
+ rechord_pc::platform::process_utils::open_url_in_browser("https://music.youtube.com/");
  self.settings_ui.pending_ytm_link = true;
  self.settings_ui.status_notice =
  "Sign in to YouTube Music in your browser, then click Finish linking.".into();

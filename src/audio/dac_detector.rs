@@ -395,6 +395,57 @@ fn probe_exclusive_capabilities(client: &wasapi::AudioClient) -> (Vec<u32>, u8) 
 
 #[cfg(not(windows))]
 pub fn enumerate_output_devices() -> Vec<AudioOutputDevice> {
+    use cpal::traits::{DeviceTrait, HostTrait};
+    let host = cpal::default_host();
+    let default_name = host.default_output_device().and_then(|d| d.name().ok()).unwrap_or_default();
+    let mut devices = Vec::new();
+    if let Ok(iter) = host.output_devices() {
+        for (idx, dev) in iter.enumerate() {
+            let Ok(name) = dev.name() else { continue };
+            let (brand, model, is_usb_dac) = classify_audio_device(&name, &name);
+            let is_default = !default_name.is_empty() && name == default_name;
+            let cfg = dev.default_output_config().ok();
+            let def_sr = cfg.as_ref().map(|c| c.sample_rate().0).unwrap_or(48_000);
+            let mut rates = vec![44_100, 48_000, 88_200, 96_000];
+            if is_usb_dac {
+                rates.extend_from_slice(&[176_400, 192_000, 384_000]);
+            }
+            if !rates.contains(&def_sr) {
+                rates.push(def_sr);
+            }
+            rates.sort_unstable();
+            rates.dedup();
+            let max_bits = match cfg.as_ref().map(|c| c.sample_format()) {
+                Some(cpal::SampleFormat::F32) | Some(cpal::SampleFormat::I32) => 32,
+                Some(cpal::SampleFormat::I16) => 16,
+                _ => 24,
+            };
+            devices.push(AudioOutputDevice {
+                id: format!("coreaudio::{idx}::{name}"),
+                friendly_name: name.clone(),
+                adapter_name: name,
+                brand,
+                model,
+                display_label: format_display_label(&brand, &model, is_usb_dac),
+                is_external_usb_dac: is_usb_dac,
+                is_default,
+                supported_rates_hz: rates,
+                max_bit_depth: max_bits,
+                timing_preference: if is_usb_dac {
+                    ExclusiveTimingPreference::PollingExclusive
+                } else {
+                    ExclusiveTimingPreference::EventsExclusive
+                },
+                hardware_profile: DacHardwareProfile::default(),
+            });
+            if let Some(last) = devices.last_mut() {
+                last.display_label = format_display_label(&last.brand, &last.model, last.is_external_usb_dac);
+            }
+        }
+    }
+    if !devices.is_empty() {
+        return devices;
+    }
     vec![
         AudioOutputDevice {
             id: "mock-ibasso-dc07pro".into(),

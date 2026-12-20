@@ -679,7 +679,27 @@ fn show_track_list(ui: &mut Ui, filtered: &[TrackEntry], active_track_id: Option
     }
     let (mut fav_toggle_id, mut star_set, mut add_pl): (Option<String>, Option<(String, u8)>, Option<(String, String)>) = (None, None, None);
     let row_h = 56.0;
-    egui::ScrollArea::vertical().id_salt("library_virtual_scroll").auto_shrink([false, false]).show_rows(ui, row_h, filtered.len(), |ui, row_range| {
+    // Right-side first-letter index: click a letter/script to jump to the
+    // first song whose title starts with it. Works for Latin, Cyrillic,
+    // Greek... (their own letters) and groups CJK by script (あ 漢 한).
+    let index = build_title_index(filtered);
+    let jump_key = egui::Id::new("library_title_jump");
+    let pending_jump = ui.data(|d| d.get_temp::<Option<String>>(jump_key)).flatten();
+    let strip_w = if filtered.len() > 30 && index.len() > 1 { 20.0 } else { 0.0 };
+    ui.horizontal_top(|ui| {
+    let list_w = (ui.available_width() - if strip_w > 0.0 { strip_w + 4.0 } else { 0.0 }).max(120.0);
+    ui.allocate_ui_with_layout(
+    Vec2::new(list_w, ui.available_height()),
+    egui::Layout::top_down(egui::Align::LEFT),
+    |ui| {
+    let mut sa = egui::ScrollArea::vertical().id_salt("library_virtual_scroll").auto_shrink([false, false]);
+    if let Some(grp) = &pending_jump {
+    if let Some((_, row)) = index.iter().find(|(g, _)| g == grp) {
+    sa = sa.vertical_scroll_offset(*row as f32 * row_h);
+    }
+    ui.data_mut(|d| d.insert_temp(jump_key, None::<String>));
+    }
+    sa.show_rows(ui, row_h, filtered.len(), |ui, row_range| {
         for idx in row_range {
             let track = &filtered[idx];
             let is_playing_this = active_track_id == Some(track.id.as_str());
@@ -758,13 +778,64 @@ fn show_track_list(ui: &mut Ui, filtered: &[TrackEntry], active_track_id: Option
             }
         }
     });
+    },
+    );
+    // The index strip itself, pinned to the right edge of the list.
+    if strip_w > 0.0 {
+    ui.vertical(|ui| {
+    ui.add_space(4.0);
+    ui.spacing_mut().item_spacing.y = 0.0;
+    for (grp, _) in &index {
+    let (r, resp) = ui.allocate_exact_size(Vec2::new(strip_w, 13.0), Sense::click());
+    let p = ui.painter();
+    let hot = resp.hovered();
+    if hot { p.rect_filled(r, CornerRadius::same(4), Color32::from_white_alpha(24)); }
+    p.text(r.center(), egui::Align2::CENTER_CENTER, grp, egui::FontId::proportional(9.0), if hot { palette.accent } else { Color32::from_gray(170) });
+    if resp.clicked() { ui.data_mut(|d| d.insert_temp(jump_key, Some(grp.clone()))); }
+    }
+    });
+    }
+    });
     if let Some(id) = fav_toggle_id { library.toggle_favorite(&id); let _ = library.save(); actions.library_modified = true; }
     if let Some((id, stars)) = star_set { library.set_star_rating(&id, stars); let _ = library.save(); actions.library_modified = true; }
     if let Some((pl, id)) = add_pl { library.add_to_playlist(&pl, &id); let _ = library.save(); actions.library_modified = true; }
 }
 
-fn show_album_grid(ui: &mut Ui, albums: &[AlbumGroup], ui_state: &mut LibraryUiState, covers: &HashMap<String, TextureHandle>, palette: &AdaptivePalette, actions: &mut LibraryActions) {
-    if albums.is_empty() {
+/// First-letter/character index for a track list: one entry per group in list
+/// order, holding the group label and the first row it appears at.
+fn build_title_index(tracks: &[TrackEntry]) -> Vec<(String, usize)> {
+    let mut out: Vec<(String, usize)> = Vec::new();
+    for (row, t) in tracks.iter().enumerate() {
+        let Some(g) = title_index_group(&t.title) else { continue };
+        if !out.iter().any(|(k, _)| *k == g) {
+            out.push((g, row));
+        }
+    }
+    out
+}
+
+/// Index group of a title's first meaningful character. Latin, Cyrillic,
+/// Greek and other alphabets keep their own (uppercased) letter; digits fold
+/// into `#`; East Asian scripts group per script so the strip stays short.
+fn title_index_group(title: &str) -> Option<String> {
+    let c = title.chars().find(|ch| ch.is_alphanumeric())?;
+    if c.is_numeric() {
+        return Some("#".to_string());
+    }
+    let label = match c as u32 {
+        0x3040..=0x30FF => "あ",
+        0x3400..=0x4DBF | 0x4E00..=0x9FFF | 0xF900..=0xFAFF => "漢",
+        0x1100..=0x11FF | 0xAC00..=0xD7AF => "한",
+        0x0E00..=0x0E7F => "ก",
+        0x0600..=0x06FF => "ا",
+        0x0590..=0x05FF => "א",
+        0x0900..=0x097F => "अ",
+        _ => return Some(c.to_uppercase().next().unwrap_or(c).to_string()),
+    };
+    Some(label.to_string())
+}
+
+fn show_album_grid(ui: &mut Ui, albums: &[AlbumGroup], ui_state: &mut LibraryUiState, covers: &HashMap<String, TextureHandle>, palette: &AdaptivePalette, actions: &mut LibraryActions) {    if albums.is_empty() {
         ui.add_space(28.0);
         ui.vertical_centered(|ui| { ui.label(egui::RichText::new("No albums to show yet.").size(16.0).color(Color32::from_gray(175))); });
         return;
