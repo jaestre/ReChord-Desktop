@@ -715,8 +715,11 @@ fn show_track_list(ui: &mut Ui, filtered: &[TrackEntry], active_track_id: Option
     egui::Layout::top_down(egui::Align::LEFT),
     |ui| {
     let mut sa = egui::ScrollArea::vertical().id_salt("library_virtual_scroll").auto_shrink([false, false]);
+    // show_rows lays rows out with pitch `row_h + item_spacing.y`, so the jump
+    // offset must use the same pitch or it lands short of the target group.
+    let row_pitch = row_h + ui.spacing().item_spacing.y;
     if let Some(row) = pending_jump {
-    sa = sa.vertical_scroll_offset(row as f32 * row_h);
+    sa = sa.vertical_scroll_offset(row as f32 * row_pitch);
     ui.data_mut(|d| d.insert_temp(jump_key, None::<usize>));
     }
     sa.show_rows(ui, row_h, filtered.len(), |ui, row_range| {
