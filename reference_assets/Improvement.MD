@@ -471,3 +471,10 @@ This section records the complete process that took the UI from the old 1.08b gl
 ### 5.42 Home glyph fix (2026-12-20, no cold reset)
 
 - `IconKind::Home` was drawn as three non-convex polygons through `egui::Shape::convex_polygon`, which produced the giant X seen in both the Classic rail and the Mobile tab bar. It is now an outline house: roof line, walls line and a door rectangle. Verified by launching the rebuilt app and capturing the rail. Rebuilt, 38 tests pass, no release created for v1.11.
+
+### 5.43 60 FPS glass clock and the first-letter song index (2026-12-20, no cold reset)
+
+- **60 FPS glass clock:** from the merged `ReChord-Desktop-v1.12` tree - the glass shader animation is locked to a fixed 60 Hz clock (`16,666,667 ns`), with 30 FPS unfocused, 4 FPS on static tabs and 0 FPS idle, reducing glass-mode GPU spikes and crashes.
+- **README.md** restored from the repo (it had been deleted from disk).
+- **First-letter index:** the Songs/Videos track list shows a right-side strip of index groups for the currently filtered list. Titles group by their first meaningful character: Latin, Cyrillic, Greek and other alphabets keep their uppercased letter, digits fold into `#`, and East Asian scripts group per script (あ for kana, 漢 for Han, 한 for Hangul, plus Thai/Arabic/Hebrew/Devanagari labels). Clicking a group scrolls the virtual list to the first matching row; it is hidden for short lists.
+- **v1.10 retired:** local exe, draft release and the v1.10 tag deleted.

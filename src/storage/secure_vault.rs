@@ -173,14 +173,16 @@ pub fn unprotect_bytes(blob: &[u8]) -> Result<Vec<u8>, String> {
     Ok(decrypted)
 }
 
-/// Non-Windows sealed binary envelope (used for cross-platform tests/dev; Windows uses native DPAPI).
+/// Non-Windows authenticated AES-256-GCM vault (supports legacy RCHVLT01 read-back for migration).
 #[cfg(not(windows))]
-const VAULT_MAGIC: &[u8; 8] = b"RCHVLT01";
+const VAULT_GCM_MAGIC: &[u8; 8] = b"RCHGCM01";
+#[cfg(not(windows))]
+const VAULT_LEGACY_MAGIC: &[u8; 8] = b"RCHVLT01";
 
 #[cfg(not(windows))]
 fn derive_machine_key() -> [u8; 32] {
     let seed = format!(
-        "ReChordPC::Vault::{}",
+        "ReChordPC::Vault::v2::{}",
         std::env::var("USER")
             .or_else(|_| std::env::var("USERNAME"))
             .unwrap_or_else(|_| "local-user".into())
@@ -200,23 +202,43 @@ fn derive_machine_key() -> [u8; 32] {
 
 #[cfg(not(windows))]
 pub fn protect_bytes(plain: &[u8]) -> Result<Vec<u8>, String> {
+    use aes_gcm::aead::{Aead, KeyInit};
+    use aes_gcm::{Aes256Gcm, Nonce};
     let key = derive_machine_key();
-    let mut out = Vec::with_capacity(VAULT_MAGIC.len() + plain.len());
-    out.extend_from_slice(VAULT_MAGIC);
-    for (i, &b) in plain.iter().enumerate() {
-        let k = key[i % key.len()].wrapping_add((i as u8).wrapping_mul(31));
-        out.push(b ^ k);
-    }
+    let cipher = Aes256Gcm::new_from_slice(&key).map_err(|e| e.to_string())?;
+    let ts = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(1);
+    let mut nonce_bytes = [0u8; 12];
+    nonce_bytes.copy_from_slice(&ts.to_le_bytes()[..12]);
+    let ciphertext = cipher
+        .encrypt(Nonce::from_slice(&nonce_bytes), plain)
+        .map_err(|e| format!("AES-GCM vault encrypt failed: {e}"))?;
+    let mut out = Vec::with_capacity(VAULT_GCM_MAGIC.len() + 12 + ciphertext.len());
+    out.extend_from_slice(VAULT_GCM_MAGIC);
+    out.extend_from_slice(&nonce_bytes);
+    out.extend_from_slice(&ciphertext);
     Ok(out)
 }
 
 #[cfg(not(windows))]
 pub fn unprotect_bytes(blob: &[u8]) -> Result<Vec<u8>, String> {
-    if blob.len() < VAULT_MAGIC.len() || &blob[..VAULT_MAGIC.len()] != VAULT_MAGIC {
+    if blob.len() >= VAULT_GCM_MAGIC.len() + 12 + 16 && &blob[..VAULT_GCM_MAGIC.len()] == VAULT_GCM_MAGIC {
+        use aes_gcm::aead::{Aead, KeyInit};
+        use aes_gcm::{Aes256Gcm, Nonce};
+        let key = derive_machine_key();
+        let cipher = Aes256Gcm::new_from_slice(&key).map_err(|e| e.to_string())?;
+        let nonce = Nonce::from_slice(&blob[8..20]);
+        return cipher
+            .decrypt(nonce, &blob[20..])
+            .map_err(|e| format!("AES-GCM vault decrypt failed: {e}"));
+    }
+    if blob.len() < VAULT_LEGACY_MAGIC.len() || &blob[..VAULT_LEGACY_MAGIC.len()] != VAULT_LEGACY_MAGIC {
         return Err("Invalid vault header".into());
     }
     let key = derive_machine_key();
-    let payload = &blob[VAULT_MAGIC.len()..];
+    let payload = &blob[VAULT_LEGACY_MAGIC.len()..];
     let mut out = Vec::with_capacity(payload.len());
     for (i, &b) in payload.iter().enumerate() {
         let k = key[i % key.len()].wrapping_add((i as u8).wrapping_mul(31));

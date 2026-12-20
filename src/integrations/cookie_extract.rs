@@ -11,8 +11,95 @@ pub fn build_cookie_header(rows: &[(String, String, String)]) -> String {
     }
     order.into_iter().filter_map(|k| map.get(&k).map(|v| format!("{k}={v}"))).collect::<Vec<_>>().join("; ")
 }
-#[cfg(not(windows))]
-pub fn extract_youtube_cookie_header() -> Result<String, String> { Err("Automatic browser cookie import is supported on Windows.".into()) }
+#[cfg(target_os = "macos")]
+pub fn extract_youtube_cookie_header() -> Result<String, String> {
+    let mut errors = Vec::new();
+    match try_macos_firefox_cookies() {
+        Ok(h) if has_auth_cookies_any(&h) => return Ok(h),
+        Ok(_) => errors.push("Firefox: not signed in".into()),
+        Err(e) => errors.push(format!("Firefox: {e}")),
+    }
+    let home = dirs::home_dir().unwrap_or_else(|| PathBuf::from("."));
+    let app_sup = home.join("Library").join("Application Support");
+    for (name, user_data) in [
+        ("Chrome", app_sup.join("Google").join("Chrome")),
+        ("Brave", app_sup.join("BraveSoftware").join("Brave-Browser")),
+        ("Edge", app_sup.join("Microsoft Edge")),
+        ("Arc", app_sup.join("Arc").join("User Data")),
+    ] {
+        if !user_data.exists() { continue; }
+        match try_macos_chromium_cookies(&user_data) {
+            Ok(h) if has_auth_cookies_any(&h) => return Ok(h),
+            Ok(_) => errors.push(format!("{name}: not signed in")),
+            Err(e) => errors.push(format!("{name}: {e}")),
+        }
+    }
+    Err(format!("Could not find an active YouTube Music login ({}). Use Paste Cookie in Settings if Keychain prompt is denied.", errors.join("; ")))
+}
+
+#[cfg(target_os = "macos")]
+fn has_auth_cookies_any(header: &str) -> bool {
+    header.contains("SAPISID=") || header.contains("__Secure-3PAPISID=") || header.contains("__Secure-1PAPISID=") || header.contains("SID=")
+}
+
+#[cfg(target_os = "macos")]
+fn try_macos_firefox_cookies() -> Result<String, String> {
+    let home = dirs::home_dir().ok_or("No home dir")?;
+    let profiles_dir = home.join("Library").join("Application Support").join("Firefox").join("Profiles");
+    if !profiles_dir.exists() { return Err("no Firefox profiles".into()); }
+    let mut rows = Vec::new();
+    for entry in std::fs::read_dir(&profiles_dir).map_err(|e| e.to_string())?.flatten() {
+        let db = entry.path().join("cookies.sqlite");
+        if !db.exists() { continue; }
+        let tmp = std::env::temp_dir().join(format!("rechord_mac_ff_{}.sqlite", std::process::id()));
+        if std::fs::copy(&db, &tmp).is_err() { continue; }
+        if let Ok(conn) = rusqlite::Connection::open(&tmp) {
+            if let Ok(mut stmt) = conn.prepare("SELECT host, name, value FROM moz_cookies WHERE host LIKE '%youtube.com' OR host LIKE '%google.com'") {
+                if let Ok(iter) = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?))) {
+                    for row in iter.flatten() { rows.push(row); }
+                }
+            }
+        }
+        let _ = std::fs::remove_file(&tmp);
+        let h = build_cookie_header(&rows);
+        if has_auth_cookies_any(&h) { return Ok(h); }
+    }
+    Ok(build_cookie_header(&rows))
+}
+
+#[cfg(target_os = "macos")]
+fn try_macos_chromium_cookies(user_data: &Path) -> Result<String, String> {
+    let mut profiles = vec![user_data.join("Default")];
+    if let Ok(rd) = std::fs::read_dir(user_data) {
+        for e in rd.flatten() {
+            if e.file_name().to_string_lossy().starts_with("Profile ") {
+                profiles.push(e.path());
+            }
+        }
+    }
+    for prof in profiles {
+        let db = prof.join("Network").join("Cookies");
+        let db = if db.exists() { db } else { prof.join("Cookies") };
+        if !db.exists() { continue; }
+        let tmp = std::env::temp_dir().join(format!("rechord_mac_cr_{}.sqlite", std::process::id()));
+        if std::fs::copy(&db, &tmp).is_err() { continue; }
+        let mut rows = Vec::new();
+        if let Ok(conn) = rusqlite::Connection::open(&tmp) {
+            if let Ok(mut stmt) = conn.prepare("SELECT host_key, name, value FROM cookies WHERE (host_key LIKE '%youtube.com' OR host_key LIKE '%google.com') AND value != ''") {
+                if let Ok(iter) = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?))) {
+                    for row in iter.flatten() { rows.push(row); }
+                }
+            }
+        }
+        let _ = std::fs::remove_file(&tmp);
+        let h = build_cookie_header(&rows);
+        if has_auth_cookies_any(&h) { return Ok(h); }
+    }
+    Err("no readable unencrypted cookies".into())
+}
+
+#[cfg(all(not(windows), not(target_os = "macos")))]
+pub fn extract_youtube_cookie_header() -> Result<String, String> { Err("Automatic browser cookie import is supported on Windows and macOS.".into()) }
 #[cfg(windows)]
 pub fn extract_youtube_cookie_header() -> Result<String, String> {
     let mut errors = Vec::new();

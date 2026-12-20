@@ -135,7 +135,25 @@ impl VideoPlaybackEngine {
     pub fn stop(&mut self) {
         self.stop_flag.store(true, Ordering::Relaxed);
         let pid = self.child_pid.load(Ordering::Relaxed);
-        if pid != 0 { #[cfg(windows)] { let _ = hidden_command("taskkill").args(["/PID", &pid.to_string(), "/F"]).stdout(Stdio::null()).stderr(Stdio::null()).status(); } self.child_pid.store(0, Ordering::Relaxed); }
+        if pid != 0 {
+            #[cfg(windows)]
+            {
+                let _ = hidden_command("taskkill")
+                    .args(["/PID", &pid.to_string(), "/F"])
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .status();
+            }
+            #[cfg(unix)]
+            {
+                let _ = std::process::Command::new("kill")
+                    .args(["-TERM", &pid.to_string()])
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .status();
+            }
+            self.child_pid.store(0, Ordering::Relaxed);
+        }
         if let Some(h) = self.worker.take() { let _ = h.join(); }
         self.is_playing = false; self.active_path = None;
         if let Ok(mut slot) = self.latest_frame.write() { *slot = None; }

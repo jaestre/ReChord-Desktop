@@ -239,7 +239,7 @@ impl PlayerController {
     pub fn poll_frame(&mut self) {
         #[cfg(not(windows))] {
             let now = Instant::now(); let dt = now.duration_since(self.sim_last_tick); self.sim_last_tick = now;
-            if self.is_playing && self.current_index.is_some() {
+            if self.is_playing && self.current_index.is_some() && self.worker_handle.is_none() {
                 let dur = self.duration_ms().max(1); let next_ms = self.played_ms.load(Ordering::Relaxed) + dt.as_millis() as u64;
                 if next_ms >= dur { self.track_finished_flag.store(true, Ordering::Relaxed); } else { self.played_ms.store(next_ms, Ordering::Relaxed); }
             }
@@ -274,7 +274,56 @@ impl PlayerController {
                 }
             }));
         }
-        #[cfg(not(windows))] { let _ = track; self.sim_last_tick = Instant::now(); }
+        #[cfg(not(windows))] {
+            let Some(path) = track.file_path.clone() else {
+                self.is_playing = false;
+                let msg = "Track has no local audio file yet.".to_string();
+                self.last_error = Some(msg.clone());
+                let _ = self.events_tx.send(PlaybackEvent::PlaybackError(msg));
+                return;
+            };
+            let (ctrl_tx, ctrl_rx) = unbounded();
+            self.stream_ctrl_tx = Some(ctrl_tx);
+            let (dev_id, prefer_excl, release_on_pause, lead_in) = (
+                self.active_device_id.clone(),
+                self.prefer_exclusive,
+                self.release_exclusive_on_pause,
+                self.lead_in_silence_ms,
+            );
+            let (peq, tel, vol, played, dur, stop, finished, ev_tx, src_label) = (
+                Arc::clone(&self.shared_peq),
+                Arc::clone(&self.telemetry),
+                Arc::clone(&self.volume_bits),
+                Arc::clone(&self.played_ms),
+                Arc::clone(&self.duration_ms),
+                Arc::clone(&self.stop_flag),
+                Arc::clone(&self.track_finished_flag),
+                self.events_tx.clone(),
+                track.source_label.clone(),
+            );
+            self.sim_last_tick = Instant::now();
+            self.worker_handle = Some(thread::spawn(move || {
+                match crate::audio::macos_engine::play_file_macos_coreaudio_controlled(
+                    &PathBuf::from(path),
+                    &src_label,
+                    dev_id.as_deref(),
+                    prefer_excl,
+                    release_on_pause,
+                    lead_in,
+                    peq,
+                    tel,
+                    vol,
+                    played,
+                    dur,
+                    &ctrl_rx,
+                    &stop,
+                ) {
+                    Ok(true) => finished.store(true, Ordering::Relaxed),
+                    Ok(false) => {}
+                    Err(e) => { let _ = ev_tx.send(PlaybackEvent::PlaybackError(e.to_string())); }
+                }
+            }));
+        }
     }
 }
 impl Drop for PlayerController { fn drop(&mut self) { self.stop_worker(); } }
