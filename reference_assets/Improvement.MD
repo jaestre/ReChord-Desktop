@@ -478,6 +478,10 @@ This section records the complete process that took the UI from the old 1.08b gl
 - The strip scales with the full list height: letter height is `list_height / groups` clamped 10-40 px (was capped at 24), the font follows it (up to 26 px) and the strip width follows the font - so on a 27" screen the index fills the whole right edge and is easy to click.
 - New unit tests pin the grouping (quote/paren/digit openers -> `#`, Latin and Cyrillic keep their letters, あ/漢/한 script groups) and the display order (A-Z, other alphabets, East Asian scripts, `#` last).
 
+### 5.46 Index row pitch (2026-12-21, no cold reset)
+
+- The remaining "P lands on M" offset was the row pitch: egui's `show_rows` lays rows out with pitch `row_h + item_spacing.y`, but the jump offset used `row * row_h`. Every jump therefore landed short by `row x spacing` pixels - negligible for early groups (A fell into the symbols block) and several groups early for later ones (P fell on M). The jump now multiplies by the same pitch the ScrollArea uses.
+
 ### 5.43 60 FPS glass clock and the first-letter song index (2026-12-20, no cold reset)
 
 - **60 FPS glass clock:** from the merged `ReChord-Desktop-v1.12` tree - the glass shader animation is locked to a fixed 60 Hz clock (`16,666,667 ns`), with 30 FPS unfocused, 4 FPS on static tabs and 0 FPS idle, reducing glass-mode GPU spikes and crashes.
