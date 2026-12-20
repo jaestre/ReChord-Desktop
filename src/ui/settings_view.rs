@@ -108,33 +108,9 @@ pub fn show_settings_view(
         });
 
         ui.add_space(10.0);
-        settings_card(ui, "Audio Pipeline & External USB DAC", |ui| {
-            if ui.checkbox(&mut config.prefer_exclusive_usb, "Prefer WASAPI Exclusive Bit-Perfect Mode for External USB DACs").changed() { actions.config_changed = true; }
-            if ui.checkbox(&mut config.release_exclusive_on_pause, "Auto-Release Exclusive USB DAC Lock When Paused / Stopped").changed() { actions.config_changed = true; }
-            ui.horizontal(|ui| { ui.label("USB DAC Sample-Rate Switch Lead-in Silence:"); if ui.add(egui::Slider::new(&mut config.dac_lead_in_silence_ms, 0..=1500).suffix(" ms")).changed() { actions.config_changed = true; } });
-            ui.add_space(6.0);
+        settings_card(ui, "Appearance & Now Playing Skins", |ui| {
             ui.horizontal(|ui| {
-                if ui.button("Open Audio Output / Scan DACs").clicked() { actions.open_audio_output = true; }
-                if ui.button("Inspect Audio Pipeline").clicked() { actions.open_audio_pipeline = true; }
-                if ui.button("Open Parametric EQ").clicked() { actions.open_peq = true; }
-            });
-        });
-
-        ui.add_space(10.0);
-        settings_card(ui, "Vinyl Player & Lyrics Display", |ui| {
-            if ui.checkbox(&mut config.photorealistic_playback, "Photorealistic playback").changed() {
-                actions.config_changed = true;
-            }
-            ui.label(
-                egui::RichText::new("Off (default) uses the unified mobile-style simplified tonearm and OpenGL cassette reels with black magnetic tape; On restores the photographic tonearm and overhead deck renders.")
-                    .size(11.0)
-                    .color(Color32::from_gray(150)),
-            );
-            ui.add_space(4.0);
-            ui.horizontal(|ui| {
-                ui.label(egui::RichText::new("Cassette art mode:").size(12.5).color(Color32::from_gray(190)));
-                // Same accent as the Customize Vinyl modal (the global
-                // selection colour is the orange brand tint).
+                ui.label(egui::RichText::new("Tape deck / Cassette art mode:").size(12.5).color(Color32::from_gray(190)));
                 ui.visuals_mut().selection.bg_fill = palette.accent.gamma_multiply(0.30);
                 ui.visuals_mut().selection.stroke = egui::Stroke::new(1.0, palette.accent);
                 if ui.selectable_label(!config.cassette_full_art, "Visible spools (partial art)").clicked() && config.cassette_full_art {
@@ -147,49 +123,145 @@ pub fn show_settings_view(
                 }
             });
             ui.add_space(4.0);
-            if ui.checkbox(&mut config.romanize_cjk_lyrics, "Romanize Korean/Japanese lyrics (Hangul to Revised Romanization, Kana to Hepburn)").changed() { actions.config_changed = true; }
-            if ui.checkbox(&mut config.vinyl_full_disc_mode, "Show Full Vinyl Disc & Tonearm Gimbal on Desktop").changed() { actions.config_changed = true; }
+            if ui.checkbox(&mut config.romanize_cjk_lyrics, "Auto-romanize Korean/Japanese lyrics (Hangul & Kana)").changed() {
+                actions.config_changed = true;
+            }
+            if ui.checkbox(&mut config.blur_unfocused_lyrics, "Blur unfocused lyrics").changed() {
+                actions.config_changed = true;
+            }
+            ui.label(egui::RichText::new("Keeps the spotlight on the currently active line and frosts inactive lines.").size(11.0).color(Color32::from_gray(150)));
             ui.add_space(4.0);
-            if ui.add(egui::Button::new(egui::RichText::new("Customize Vinyl & Cassette Appearance (All 16 Finishes)").color(Color32::from_rgb(14, 16, 20)).strong()).fill(palette.accent).corner_radius(CornerRadius::same(10))).clicked() { actions.open_vinyl_appearance = true; }
+            if ui.checkbox(&mut config.disable_blend_effects, "Disable artwork blend effects").changed() {
+                actions.config_changed = true;
+            }
+            ui.label(egui::RichText::new("Shows player icons, text, and dark menus in plain white instead of tinting them with the artwork.").size(11.0).color(Color32::from_gray(150)));
+            ui.add_space(6.0);
+            ui.horizontal_wrapped(|ui| {
+                if ui.add(egui::Button::new(egui::RichText::new("Customize Vinyl & Tape Deck (All 16 Finishes)").color(Color32::from_rgb(14, 16, 20)).strong()).fill(palette.accent).corner_radius(CornerRadius::same(10))).clicked() {
+                    actions.open_vinyl_appearance = true;
+                }
+                if ui.button("Audio Output & Fidelity").clicked() { actions.open_audio_output = true; }
+                if ui.button("Inspect Audio Pipeline").clicked() { actions.open_audio_pipeline = true; }
+                if ui.button("Open Parametric EQ").clicked() { actions.open_peq = true; }
+            });
         });
 
         ui.add_space(10.0);
-        settings_card(ui, "Appearance", |ui| {
+        settings_card(ui, "Desktop only features", |ui| {
+            ui.label(
+                egui::RichText::new(
+                    "Catalog of features exclusive to ReChord Desktop (not present in ReChord Android). Parametric EQ remains untouched in its dedicated Equalizer tab."
+                )
+                .size(11.5)
+                .color(Color32::from_gray(165)),
+            );
+            ui.add_space(8.0);
+
+            // 1. Photorealistic playback (FIRST item in Desktop only features)
+            if ui.checkbox(&mut config.photorealistic_playback, "1. Photorealistic playback").changed() {
+                actions.config_changed = true;
+            }
+            ui.label(
+                egui::RichText::new("Replaces the Android-matched simplified tonearm and OpenGL tape reels with photographic turntable tonearm and overhead reel-to-reel deck renders.")
+                    .size(11.0)
+                    .color(Color32::from_gray(150)),
+            );
+            ui.add_space(6.0);
+
+            // 2. Unfolding vinyl sleeves on album & song artwork
+            if ui.checkbox(&mut config.unfolding_vinyl_sleeves, "2. Unfolding vinyl sleeves on album & song artwork").changed() {
+                actions.config_changed = true;
+            }
+            ui.label(
+                egui::RichText::new("Unfolds a vinyl record out of album and song sleeves across Home, Library, and Explore (Off = Android 1:1 clean rounded-square covers).")
+                    .size(11.0)
+                    .color(Color32::from_gray(150)),
+            );
+            ui.add_space(6.0);
+
+            // 3. Desktop Classic Sidebar Shell vs Android Mobile Shell
             ui.horizontal(|ui| {
-                ui.label(egui::RichText::new("Interface").size(12.5).color(Color32::from_gray(190)));
+                ui.label(egui::RichText::new("3. Desktop interface shell:").size(12.5).color(Color32::from_gray(195)));
                 let mut choice = ui_state.pending_ui_mode.unwrap_or(config.android_ui);
                 egui::ComboBox::from_id_salt("ui_mode_combo")
-                    .selected_text(if choice { "Mobile" } else { "Classic" })
-                    .width(140.0)
+                    .selected_text(if choice { "Android (Bottom Tabs)" } else { "Desktop Classic (Sidebar)" })
+                    .width(205.0)
                     .show_ui(ui, |ui| {
-                        ui.selectable_value(&mut choice, false, "Classic");
-                        ui.selectable_value(&mut choice, true, "Mobile");
+                        ui.selectable_value(&mut choice, false, "Desktop Classic (Sidebar)");
+                        ui.selectable_value(&mut choice, true, "Android (Bottom Tabs)");
                     });
                 ui_state.pending_ui_mode = Some(choice);
-                if ui.add_enabled(choice != config.android_ui, egui::Button::new("Apply")).on_hover_text("Relaunch the UI with this layout (playback and the queue are kept)").clicked() {
+                if ui.add_enabled(choice != config.android_ui, egui::Button::new("Apply")).on_hover_text("Relaunch the UI shell without interrupting playback").clicked() {
                     actions.apply_ui_mode = Some(choice);
                     ui_state.pending_ui_mode = None;
                 }
             });
-            ui.label(egui::RichText::new("Classic is the desktop shell; Mobile mirrors the Android layout. Switching relaunches the interface only - the song queue keeps playing.").size(11.0).color(Color32::from_gray(150)));
-            ui.add_space(4.0);
-            if ui.checkbox(&mut config.blur_unfocused_lyrics, "Blur unfocused lyrics").changed() { actions.config_changed = true; }
-            ui.label(egui::RichText::new("Keeps the spotlight on the currently active line and frosts the inactive lines.").size(11.0).color(Color32::from_gray(150)));
-            ui.add_space(4.0);
-            if ui.checkbox(&mut config.disable_blend_effects, "Disable blend effects").changed() { actions.config_changed = true; }
-            ui.label(egui::RichText::new("Shows player icons, text and dark menus in plain white instead of tinting them with the artwork.").size(11.0).color(Color32::from_gray(150)));
             ui.add_space(6.0);
-            if ui.checkbox(&mut config.glass_ui_enabled, "Enable OpenGL Liquid Glass UI (real-time Dual-Kawase backdrop blur)").changed() {
+
+            // 4. Full Unclipped Vinyl Platter & Gimbal Framing
+            if ui.checkbox(&mut config.vinyl_full_disc_mode, "4. Show full unclipped vinyl disc & tonearm gimbal on desktop stage").changed() {
+                actions.config_changed = true;
+            }
+            ui.add_space(4.0);
+
+            // 5. Inline 1-5 Star Rating Row on Now Playing
+            if ui.checkbox(&mut config.desktop_star_rating_bar, "5. Show 1–5 star rating row on Now Playing").changed() {
+                actions.config_changed = true;
+            }
+            ui.add_space(6.0);
+
+            // 6. Smoked Glass Chrome & Optional Animated OpenGL Backdrop
+            if ui.checkbox(&mut config.glass_ui_enabled, "6. Smoked dark glass chrome (Tidal Matte Black finish by default)").changed() {
                 actions.config_changed = true;
             }
             if config.glass_ui_enabled {
-                ui.horizontal(|ui| {
-                    ui.label(egui::RichText::new("Glass frost intensity").size(12.0).color(Color32::from_gray(185)));
-                    if ui.add(egui::Slider::new(&mut config.glass_blur_intensity, 0.6..=3.4).show_value(true)).changed() {
-                        actions.config_changed = true;
-                    }
-                });
+                if ui.checkbox(&mut config.animated_glass_backdrop, "   Animated OpenGL Liquid Glass backdrop (GPU intensive — Off = Tidal Matte Black)").changed() {
+                    actions.config_changed = true;
+                }
+                if config.animated_glass_backdrop {
+                    ui.horizontal(|ui| {
+                        ui.label(egui::RichText::new("   Glass frost intensity:").size(12.0).color(Color32::from_gray(185)));
+                        if ui.add(egui::Slider::new(&mut config.glass_blur_intensity, 0.6..=3.4).show_value(true)).changed() {
+                            actions.config_changed = true;
+                        }
+                    });
+                }
             }
+            ui.add_space(6.0);
+
+            // 7. Windows WASAPI Exclusive Bit-Perfect USB DAC Transport
+            ui.label(egui::RichText::new("7. Windows WASAPI Exclusive USB DAC Transport").size(12.5).strong().color(Color32::WHITE));
+            if ui.checkbox(&mut config.prefer_exclusive_usb, "Prefer WASAPI Exclusive Bit-Perfect Mode for External USB DACs").changed() {
+                actions.config_changed = true;
+            }
+            if ui.checkbox(&mut config.release_exclusive_on_pause, "Auto-Release Exclusive USB DAC Lock When Paused / Stopped").changed() {
+                actions.config_changed = true;
+            }
+            ui.horizontal(|ui| {
+                ui.label("USB DAC Sample-Rate Switch Lead-in Silence:");
+                if ui.add(egui::Slider::new(&mut config.dac_lead_in_silence_ms, 0..=1500).suffix(" ms")).changed() {
+                    actions.config_changed = true;
+                }
+            });
+            ui.add_space(6.0);
+
+            // 8. Desktop FFmpeg / yt-dlp Music Video Stage
+            ui.label(egui::RichText::new("8. Desktop FFmpeg / yt-dlp Music Video Stage").size(12.5).strong().color(Color32::WHITE));
+            if ui.checkbox(&mut config.video_playback_enabled, "Enable music video playback stage (Off = audio track only)").changed() {
+                actions.config_changed = true;
+            }
+            if ui.checkbox(&mut config.video_quality_cap_720p, "Cap video downloads at 720p (faster loading)").changed() {
+                actions.config_changed = true;
+            }
+            ui.add_space(6.0);
+
+            // 9. Portable Mode (`portable.txt`) Status
+            let port_msg = if crate::storage::persistence::is_portable_active() {
+                format!("9. Portable storage: ACTIVE (\"{}\")", crate::storage::persistence::data_root_dir().display())
+            } else {
+                format!("9. Portable storage: Standard profile (\"{}\") — place portable.txt beside executable to enable", crate::storage::persistence::data_root_dir().display())
+            };
+            ui.label(egui::RichText::new(port_msg).size(11.5).color(palette.accent_soft));
         });
 
         ui.add_space(10.0);
@@ -321,14 +393,7 @@ pub fn show_settings_view(
                 if ui.button("Choose folder...").clicked() { if let Some(dir) = rfd::FileDialog::new().pick_folder() { config.downloads_folder = dir.to_string_lossy().to_string(); actions.config_changed = true; } }
                 if !config.downloads_folder.is_empty() && ui.button("Use default").clicked() { config.downloads_folder.clear(); actions.config_changed = true; }
             });
-            ui.add_space(4.0);
-            ui.horizontal(|ui| {
-                ui.checkbox(&mut config.video_quality_cap_720p, "Cap video downloads at 720p (faster loading)");
-            });
-            ui.horizontal(|ui| {
-                if ui.checkbox(&mut config.video_playback_enabled, "Enable music video playback").changed() { actions.config_changed = true; }
-                ui.label(egui::RichText::new("Off = video results play their audio track only").size(11.0).color(egui::Color32::from_gray(150)));
-            });
+
             if crate::storage::persistence::is_portable_active() {
                 ui.label(
                     egui::RichText::new(format!(

@@ -93,6 +93,13 @@ pub struct AppConfig {
     /// magnetic tape), `true` = Full mode art (continuous 360-degree spun-metal art).
     #[serde(default)]
     pub cassette_full_art: bool,
+    /// Desktop-only: unfolds a vinyl disc 1/3 out of album and song sleeves on Home,
+    /// Library, and Explore. Off (default) renders Android's clean rounded-square cover art.
+    #[serde(default)]
+    pub unfolding_vinyl_sleeves: bool,
+    /// Desktop-only: shows the inline 1-5 star rating row on Vinyl/Cassette Now Playing.
+    #[serde(default)]
+    pub desktop_star_rating_bar: bool,
     pub lyrics_offset_ms: i32,
     #[serde(default = "default_true")]
     pub romanize_cjk_lyrics: bool,
@@ -141,6 +148,11 @@ pub struct AppConfig {
     pub disable_blend_effects: bool,
     #[serde(default = "default_true")]
     pub glass_ui_enabled: bool,
+    /// Off by default: renders a zero-stutter Tidal-style Matte Black glass finish
+    /// while keeping Now Playing typography & controls adaptive to the current track's
+    /// artwork palette. Users can enable the animated Dual-Kawase backdrop in Settings.
+    #[serde(default)]
+    pub animated_glass_backdrop: bool,
     #[serde(default = "default_glass_blur")]
     pub glass_blur_intensity: f32,
     /// v1.05.03 A/B UI: Android-style shell (bottom tabs, home shelves, pill tabs).
@@ -169,7 +181,7 @@ impl Default for AppConfig {
             active_device_id: None, prefer_exclusive_usb: true, release_exclusive_on_pause: true,
             per_dac_volume: HashMap::new(), dac_lead_in_silence_ms: 400, vinyl_full_disc_mode: true,
             vinyl_finish_index: 12, vinyl_color_mode_index: 0, vinyl_custom_color: [0.35, 0.24, 0.72],
-            layout_is_poster: false, layout_is_cassette: false, photorealistic_playback: false, cassette_full_art: false, lyrics_offset_ms: 0, romanize_cjk_lyrics: true,
+            layout_is_poster: false, layout_is_cassette: false, photorealistic_playback: false, cassette_full_art: false, unfolding_vinyl_sleeves: false, desktop_star_rating_bar: false, lyrics_offset_ms: 0, romanize_cjk_lyrics: true,
             library_sort_mode: LibrarySortMode::TitleAsc, listen_together_enabled: true,
             accounts_v09_reset_done: false, accounts_v093_reset_done: false, prefinal_v096_reset_done: false,
             prefinal_v097_reset_done: false, clean_state_build: 0, listen_together_port: 48731,
@@ -180,7 +192,7 @@ impl Default for AppConfig {
             tidal_manifest_url: crate::integrations::tidal::DEFAULT_TIDAL_MANIFEST_URL.into(),
             tidal_addon_json: crate::integrations::tidal::DEFAULT_TIDAL_MANIFEST_JSON.into(),
             active_peq: PeqConfig::peace_10_band_flat(), smart_shuffle_history: Vec::new(),
-            blur_unfocused_lyrics: false, disable_blend_effects: false, glass_ui_enabled: true, glass_blur_intensity: 2.15, android_ui: false, android_ui_intro: false,
+            blur_unfocused_lyrics: false, disable_blend_effects: false, glass_ui_enabled: true, animated_glass_backdrop: false, glass_blur_intensity: 2.15, android_ui: false, android_ui_intro: false,
             ytm_cookie_header: String::new(), spotify_access_token: String::new(), discord_client_id: String::new(),
         }
     }

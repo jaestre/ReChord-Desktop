@@ -1,10 +1,12 @@
-pub const OBSIDIAN_CANVAS: Color32   = Color32::from_rgb(11, 16, 32);
-pub const OBSIDIAN_RAIL: Color32     = Color32::from_rgb(13, 19, 37);
-pub const OBSIDIAN_CARD: Color32     = Color32::from_rgb(18, 26, 48);
-pub const OBSIDIAN_CARD_ALT: Color32 = Color32::from_rgb(23, 33, 59);
-pub const OBSIDIAN_MEDIABAR: Color32 = Color32::from_rgb(10, 15, 29);
-pub const OBSIDIAN_BORDER: Color32   = Color32::from_rgb(36, 50, 84);
+pub const OBSIDIAN_CANVAS: Color32   = Color32::from_rgb(8, 9, 12);
+pub const OBSIDIAN_RAIL: Color32     = Color32::from_rgb(13, 14, 18);
+pub const OBSIDIAN_CARD: Color32     = Color32::from_rgb(18, 20, 26);
+pub const OBSIDIAN_CARD_ALT: Color32 = Color32::from_rgb(24, 27, 34);
+pub const OBSIDIAN_MEDIABAR: Color32 = Color32::from_rgb(11, 12, 16);
+pub const OBSIDIAN_BORDER: Color32   = Color32::from_rgb(38, 42, 52);
 pub const RECHORD_ORANGE: Color32    = Color32::from_rgb(230, 92, 40);
+
+pub const TIDAL_MATTE_CANVAS: Color32 = Color32::from_rgb(8, 9, 12);
 
 use egui::{Color32, CornerRadius, Stroke, Style, Visuals};
 
@@ -226,7 +228,41 @@ pub fn apply_rechord_theme(ctx: &egui::Context) {
 
 /// The v1.9 canvas: flat deep obsidian navy.
 pub fn paint_app_backdrop(painter: &egui::Painter, rect: egui::Rect) {
-    painter.rect_filled(rect, egui::CornerRadius::ZERO, OBSIDIAN_CANVAS);
+    painter.rect_filled(rect, egui::CornerRadius::ZERO, TIDAL_MATTE_CANVAS);
+}
+
+/// Zero-stutter Tidal-style Matte Black canvas. On Now Playing (when blend effects
+/// are enabled), adds one subtle static radial aura from the active track's palette
+/// using a single lightweight CPU triangle fan (0 shaders, 0 FBO passes, 0 GPU spikes).
+pub fn paint_tidal_matte_backdrop(
+    painter: &egui::Painter,
+    rect: egui::Rect,
+    palette: &AdaptivePalette,
+    subtle_track_aura: bool,
+) {
+    painter.rect_filled(rect, egui::CornerRadius::ZERO, TIDAL_MATTE_CANVAS);
+    if subtle_track_aura {
+        let ac = palette.accent;
+        let aura = Color32::from_rgba_unmultiplied(ac.r(), ac.g(), ac.b(), 24);
+        let center = egui::Pos2::new(rect.center().x, rect.top() + rect.height() * 0.42);
+        let rx = rect.width() * 0.46;
+        let ry = rect.height() * 0.46;
+        let mut mesh = egui::Mesh::default();
+        mesh.colored_vertex(center, aura);
+        let steps = 28usize;
+        for i in 0..=steps {
+            let a = i as f32 / steps as f32 * std::f32::consts::TAU;
+            let p = egui::Pos2::new(
+                (center.x + a.cos() * rx).clamp(rect.left(), rect.right()),
+                (center.y + a.sin() * ry).clamp(rect.top(), rect.bottom()),
+            );
+            mesh.colored_vertex(p, Color32::TRANSPARENT);
+        }
+        for i in 0..steps {
+            mesh.add_triangle(0, 1 + i as u32, 2 + i as u32);
+        }
+        painter.add(egui::Shape::mesh(mesh));
+    }
 }
 
 /// v1.08b: the app-wide control style. Every menu (buttons, dropdowns, drag
