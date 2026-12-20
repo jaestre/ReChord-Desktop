@@ -2144,3 +2144,6 @@ Source: C:\Users\JAESTER\Downloads\Compressed\Tidal Project 3.13\HOW_IT_WORKS.md
 
 
 - **v1.14 tree merged as v1.11 (2026-12-20, no cold reset):** `ReChord-Desktop-v1.14` is a true descendant - it already contains this repo's fixes (Home YTM shelves with layouts/straplines, anchored Track Options, nested cassette modes, the glass FBO unbind) plus its own: per-shelf YTM home layouts with straplines and play-all, station shelves, a replay-experience view, portable-storage status, richer vinyl appearance and settings, and further glass/now-playing work. It did NOT compile as shipped: two format strings had unescaped quotes (`("{}")` in the portable-storage status, `for "{}".` in a stream-resolve error) - both fixed. The window title stays `ReChord PC v1.11` per instruction even though the tree labels itself v1.14. `cargo test --all-targets` PASS (38 tests). The folder was deleted after the merge.
+
+
+- **v1.11 Home glyph fix (2026-12-20, no cold reset):** the Home icon was three NON-convex polygons passed to `convex_polygon`, which rendered as a giant X in both the Classic rail and the Mobile tab bar. Replaced with a clean outline house (roof line, walls line, door rect) in `icons.rs`. Verified by launching the build and capturing the rail. Rebuilt and re-tested (38 tests pass); no release created for 1.11.
