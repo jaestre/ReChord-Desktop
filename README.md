@@ -18,8 +18,9 @@
 
 ## Releases
 
-**v1.10 is the only available release.** Run `ReChord-PC-v1.10.exe` straight from this
-repository. There are no older releases to download - v1.06, v1.07a, v1.08, v1.08b and v1.09 were retired.
+**v1.10 is the only available release.** Download it from the
+[Releases page](https://github.com/jaestre/ReChord-Desktop/releases/tag/v1.10). There are no older
+releases to download - v1.06, v1.07a, v1.08, v1.08b and v1.09 were retired.
 
 ## What it is
 
@@ -54,7 +55,7 @@ two UI shells (Classic desktop and Mobile) you can switch between in Settings.
 
 ## Install
 
-Download `ReChord-PC-v1.10.exe` and run it on Windows 10/11. No installer is required.
+Download `ReChord-PC-v1.10.exe` from the [v1.10 release](https://github.com/jaestre/ReChord-Desktop/releases/tag/v1.10) and run it on Windows 10/11. No installer is required.
 
 ## Build from source
 
