@@ -26,7 +26,7 @@ pub const GLASS_TIER1_MAX_W: i32 = 480;
 pub const GLASS_TIER1_MAX_H: i32 = 270;
 /// Minimum interval (seconds) between ambient aurora drift re-renders when track/palette is static.
 /// Fixed 60 Hz glass backdrop clock (16.6667 ms) so glass shader animation never exceeds 60 FPS.
-pub const AMBIENT_DRIFT_INTERVAL_SECS: f32 = 1.0 / 60.0;
+pub const AMBIENT_DRIFT_INTERVAL_SECS: f32 = 0.16;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GlassTier {
@@ -818,9 +818,6 @@ impl GlassGlState {
             self.tier0_raw = Some(create_fbo_target(gl, rw, rh));
             self.tier0_half = Some(create_fbo_target(gl, (rw / 2).max(4), (rh / 2).max(4)));
             self.tier0_blur = Some(create_fbo_target(gl, rw, rh));
-            // create_fbo_target leaves its FBO bound: rebind the screen or the
-            // whole UI would paint into the offscreen texture (black window).
-            gl.bind_framebuffer(glow::FRAMEBUFFER, None);
         }
         self.tier0_key = None;
         self.tier0_blur_dirty = true;
@@ -838,8 +835,6 @@ impl GlassGlState {
             }
             self.tier1.push(create_fbo_target(gl, w0, h0));
             self.tier1.push(create_fbo_target(gl, (w0 / 2).max(4), (h0 / 2).max(4)));
-            // Same rebind rule as tier 0: never leave an FBO bound.
-            gl.bind_framebuffer(glow::FRAMEBUFFER, None);
         }
         self.tier1_dims = (w0, h0);
     }
@@ -858,6 +853,9 @@ impl GlassGlState {
         if self.destroyed || sw < 8 || sh < 8 {
             return;
         }
+        // Guard FIRST: FBO creation in ensure_tier0_fbos binds framebuffers,
+        // and the window backbuffer (FBO 0) must never be clobbered.
+        let guard = unsafe { FboPassGuard::capture(gl) };
         let (rw, rh) = self.ensure_tier0_fbos(gl, sw, sh);
         let quantized_tick = (time_secs.max(0.0) * 60.0).floor() as u64;
         let last_tick = (self.tier0_last_time.max(0.0) * 60.0).floor() as u64;
@@ -881,7 +879,6 @@ impl GlassGlState {
                 let raw_fbo = raw.fbo;
                 let locked_time = quantized_tick as f32 / 60.0;
                 unsafe {
-                    let _guard = FboPassGuard::capture(gl);
                     gl.disable(glow::SCISSOR_TEST);
                     gl.disable(glow::BLEND);
                     gl.bind_framebuffer(glow::FRAMEBUFFER, Some(raw_fbo));
@@ -916,6 +913,10 @@ impl GlassGlState {
             self.tier0_blur_dirty = true;
         }
 
+        // The offscreen pass is over: restore the window framebuffer before
+        // blitting the cached ambient texture to the screen.
+        drop(guard);
+
         // Fast 1-draw blit of cached 384x216 ambient texture to screen (ZERO glGetIntegerv!)
         if let Some(ref raw) = self.tier0_raw {
             unsafe {
@@ -935,6 +936,8 @@ impl GlassGlState {
         if self.destroyed || sw < 8 || sh < 8 {
             return;
         }
+        // Guard before FBO creation so the window backbuffer is never clobbered.
+        let _guard = unsafe { FboPassGuard::capture(gl) };
         self.ensure_tier0_fbos(gl, sw, sh);
         if !self.tier0_blur_dirty && (offset - self.tier0_last_offset).abs() <= 0.01 {
             return;
@@ -944,7 +947,6 @@ impl GlassGlState {
         };
         let eff_off = offset.clamp(0.4, 3.4);
         unsafe {
-            let _guard = FboPassGuard::capture(gl);
             gl.disable(glow::SCISSOR_TEST);
             gl.disable(glow::BLEND);
             gl.bind_vertex_array(Some(self.vao));
