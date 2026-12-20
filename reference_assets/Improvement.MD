@@ -457,3 +457,7 @@ This section records the complete process that took the UI from the old 1.08b gl
 - **Bisection:** temporary env switches skipped the ambient blit, the composites and the blur FBO passes one at a time - the window stayed black even with all of them off, proving the issue was GL state, not any single draw.
 - **Root cause:** the optimization merge moved FBO creation into `ensure_tier0_fbos` / `ensure_tier1_fbos`, which run OUTSIDE the `FboPassGuard`. `create_fbo_target` binds the new framebuffer and nothing unbound it, so every later egui primitive (text, images, panels) rendered into the 384x216 offscreen texture and the window only ever showed the clear colour.
 - **Fix:** rebind the default framebuffer right after FBO creation in both ensure functions. Verified by relaunching and recapturing the window: the setup page and the Home shell render correctly with glass enabled. All debug switches removed afterwards.
+
+### 5.40 Another no-op merge of the old snapshot (2026-12-20, no cold reset, not synced)
+
+- The re-extracted `ReChord-Desktop-main` was merged again for claimed stuttering / listening-experience / icon-package fixes, but it is the same old v1.10-lineage snapshot: a 3-way merge against the pre-lineage base produced zero new code (the only net change was the version line, restored to v1.11). Rebuilt and re-tested (30 tests pass); the folder and its duplicate archive were deleted.
