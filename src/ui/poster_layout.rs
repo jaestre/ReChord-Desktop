@@ -292,15 +292,17 @@ pub fn show_poster_now_playing(
         }
         if i == 0 {
             let popup_id = ui.id().with("poster_layout_menu");
-            if let Some(lay) = crate::ui::layout_menu(
+            if let Some((lay, full_opt)) = crate::ui::layout_menu_with_cassette_mode(
                 ui,
                 popup_id,
                 &resp,
                 crate::ui::PlayerLayout::Poster,
+                meta.cassette_full_art,
                 palette.button_fill,
                 palette.accent,
             ) {
                 actions.set_layout = Some(lay);
+                actions.set_cassette_full_art = full_opt;
             }
         }
     }

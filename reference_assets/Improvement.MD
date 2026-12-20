@@ -426,3 +426,10 @@ This section records the complete process that took the UI from the old 1.08b gl
 ### 5.35 Responsive Now Playing layout engine (2026-12-20, no cold reset, not released)
 
 - The updated `ReChord-Desktop-main` tree was merged: `src/ui/now_playing_layout.rs` is a unified responsive geometry engine shared by Vinyl, Cassette and Poster. It guarantees a header-safe canvas strictly below the Search bar, a shared centre axis matching the centred Search pill (zero drift on standard/wide screens, overflow-only nudge with drawers), a matched hero scale (~58-64% of canvas height) with the artificial pixel ceilings (960/680/345/460) removed, and disjoint vertical bands so the hero never collides with the header or the title/controls stack - from 1024x720 to 4K TVs. `tests/now_playing_layout_spec.rs` pins it; tonearm and flange assets were refreshed.
+
+### 5.36 v1.11: Photorealistic playback is optional (2026-12-20, no cold reset, not released)
+
+- **Default look is the flat tone render:** the vinyl uses the original 1.07-era flat tonearm and the cassette shows flat tone faces - full art or partial art chosen by `cassette_full_art`.
+- **Photorealistic playback (Settings > Appearance, Vinyl Appearance modal; `photorealistic_playback`, serde default false):** switches to the photographic tonearm (`tonearm_flat.png`) and the photographic `flanges_mechanism.png` cassette deck.
+- Both config fields are serde-defaulted, so an existing v1.10 profile upgrades with no cold reset.
+- New specs: `tests/playback_faces_spec.rs` and `tests/portable_storage_spec.rs`.
