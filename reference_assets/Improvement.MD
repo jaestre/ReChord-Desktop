@@ -467,3 +467,7 @@ This section records the complete process that took the UI from the old 1.08b gl
 - `ReChord-Desktop-v1.14` is a genuine descendant of this repo's work: it keeps the Home YouTube shelves (now with per-shelf layouts, straplines and play-all), the anchored Track Options, the nested cassette modes and the glass FBO unbind, and adds its own fixes: richer Home YTM rendering, station/Listen Together shelves, a replay-experience view, portable-storage status, more Settings/vinyl-appearance options and further glass/now-playing changes.
 - It did not compile as shipped - two format strings had unescaped quotes (`("{}")` in the portable-storage status and `for "{}".` in a stream-resolve error) - both corrected.
 - The window title stays `ReChord PC v1.11` per instruction (the tree labels itself v1.14). `cargo test --all-targets` PASS (38 tests); the folder was deleted after the merge.
+
+### 5.42 Home glyph fix (2026-12-20, no cold reset)
+
+- `IconKind::Home` was drawn as three non-convex polygons through `egui::Shape::convex_polygon`, which produced the giant X seen in both the Classic rail and the Mobile tab bar. It is now an outline house: roof line, walls line and a door rectangle. Verified by launching the rebuilt app and capturing the rail. Rebuilt, 38 tests pass, no release created for v1.11.

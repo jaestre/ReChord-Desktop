@@ -243,13 +243,22 @@ pub fn draw_icon(painter: &Painter, kind: IconKind, c: Pos2, r: f32, color: Colo
             }
         }
         IconKind::Home => {
-            let hs = Stroke::new((r * (1.5 / 12.0)).max(1.0), color);
-            let left_wing = vec![p24(12.0, 4.05), p24(9.05, 6.77), p24(9.05, 19.65), p24(4.25, 19.65), p24(4.25, 11.35)];
-            let right_wing = vec![p24(12.0, 4.05), p24(19.75, 11.35), p24(19.75, 19.65), p24(14.95, 19.65), p24(14.95, 6.77)];
-            let upper_hall = vec![p24(12.0, 4.05), p24(14.98, 6.80), p24(14.98, 15.60), p24(9.02, 15.60), p24(9.02, 6.80)];
-            painter.add(egui::Shape::convex_polygon(left_wing, color, hs));
-            painter.add(egui::Shape::convex_polygon(right_wing, color, hs));
-            painter.add(egui::Shape::convex_polygon(upper_hall, color, hs));
+            // Roof + walls + door as simple outline strokes. (The previous
+            // three-polygon design was non-convex and rendered as a giant X.)
+            painter.add(egui::Shape::line(
+                vec![p24(3.8, 11.2), p24(12.0, 4.2), p24(20.2, 11.2)],
+                stroke,
+            ));
+            painter.add(egui::Shape::line(
+                vec![p24(5.6, 10.1), p24(5.6, 19.7), p24(18.4, 19.7), p24(18.4, 10.1)],
+                stroke,
+            ));
+            painter.rect_stroke(
+                Rect::from_min_max(p24(9.9, 14.6), p24(14.1, 19.7)),
+                CornerRadius::same(1),
+                stroke,
+                egui::StrokeKind::Inside,
+            );
         }
         IconKind::LayoutSwitch => {
             let card = vec![p24(12.0, 5.0), p24(18.6, 11.6), p24(12.0, 18.6), p24(5.4, 12.0)];
