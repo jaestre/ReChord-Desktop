@@ -637,8 +637,11 @@ fn paint_stylized_mobile_cassette(
 
     let supply_tape_norm = cassette_shader_tape_radius(supply_w01);
     let takeup_tape_norm = cassette_shader_tape_radius(takeup_w01);
-    let supply_spin = vinyl.spin_accum_rad * (1.55 / supply_tape_norm);
-    let takeup_spin = vinyl.spin_accum_rad * (1.55 / takeup_tape_norm) + 1.15;
+    // Both reels turn at the exact same rate: differing rates (tape-radius
+    // compensation) broke the illusion of a single capstan-driven cassette.
+    let reel_spin = vinyl.spin_accum_rad * 1.55;
+    let supply_spin = reel_spin;
+    let takeup_spin = reel_spin;
 
     let p = ui.painter().clone();
 
@@ -873,12 +876,15 @@ fn paint_photorealistic_cassette(
     let flange_widen = (2.0 * ui_scale) / rim_inner_r.max(1.0);
     let gap_half = (60.0_f32 - SPOKE_DEG * 0.5).to_radians() - flange_widen;
 
-    for (sx, sy, phase, wound) in [
-        (745.0_f32, 747.0_f32, 0.0_f32, left_wound),
-        (1934.0, 745.0, 1.3, right_wound),
+    // Both spools share one angle: any phase or rate difference between the
+    // reels reads as two mechanisms instead of one cassette.
+    let reel_spin = vinyl.spin_accum_rad * 2.5;
+    for (sx, sy, wound) in [
+        (745.0_f32, 747.0_f32, left_wound),
+        (1934.0, 745.0, right_wound),
     ] {
         let c = spool_pos(sx, sy);
-        let spin = vinyl.spin_accum_rad * 2.5 + phase;
+        let spin = reel_spin;
 
         p.circle_filled(c, spool_r, Color32::from_rgb(13, 14, 18));
 

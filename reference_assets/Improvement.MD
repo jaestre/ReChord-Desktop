@@ -472,9 +472,23 @@ This section records the complete process that took the UI from the old 1.08b gl
 
 - `IconKind::Home` was drawn as three non-convex polygons through `egui::Shape::convex_polygon`, which produced the giant X seen in both the Classic rail and the Mobile tab bar. It is now an outline house: roof line, walls line and a door rectangle. Verified by launching the rebuilt app and capturing the rail. Rebuilt, 38 tests pass, no release created for v1.11.
 
+### 5.45 Song index: exact row jumps, full-height scaling (2026-12-21, no cold reset)
+
+- The letter strip could jump one group off (A landed on symbols, B on A) because the click stored a group NAME that was resolved later. It now stores the exact ROW recorded for the clicked group (per-list persistent id), so it always lands on that group's first row.
+- The strip scales with the full list height: letter height is `list_height / groups` clamped 10-40 px (was capped at 24), the font follows it (up to 26 px) and the strip width follows the font - so on a 27" screen the index fills the whole right edge and is easy to click.
+- New unit tests pin the grouping (quote/paren/digit openers -> `#`, Latin and Cyrillic keep their letters, あ/漢/한 script groups) and the display order (A-Z, other alphabets, East Asian scripts, `#` last).
+
 ### 5.43 60 FPS glass clock and the first-letter song index (2026-12-20, no cold reset)
 
 - **60 FPS glass clock:** from the merged `ReChord-Desktop-v1.12` tree - the glass shader animation is locked to a fixed 60 Hz clock (`16,666,667 ns`), with 30 FPS unfocused, 4 FPS on static tabs and 0 FPS idle, reducing glass-mode GPU spikes and crashes.
 - **README.md** restored from the repo (it had been deleted from disk).
 - **First-letter index:** the Songs/Videos track list shows a right-side strip of index groups for the currently filtered list. Titles group by their first meaningful character: Latin, Cyrillic, Greek and other alphabets keep their uppercased letter, digits fold into `#`, and East Asian scripts group per script (あ for kana, 漢 for Han, 한 for Hangul, plus Thai/Arabic/Hebrew/Devanagari labels). Clicking a group scrolls the virtual list to the first matching row; it is hidden for short lists.
 - **v1.10 retired:** local exe, draft release and the v1.10 tag deleted.
+
+### 5.44 Index correctness/scaling, cassette spin parity, warm art cache, local-first queue (2026-12-20, no cold reset, not synced)
+
+- **Letter index:** groups by the FIRST character - punctuation (`"`, `#`, `(`...) folds into `#` instead of borrowing the next letter - sorted A-Z, other alphabets, East Asian scripts, `#` last; entry height is derived from the list height (9-24 px) and the font from the entry, so it scales with the window like the vinyl/cassette/poster heroes.
+- **Cassette spin:** both reels share one exact angle (removed the tape-radius rate compensation and the phase offset), so the two spools rotate in lockstep.
+- **Album art cache:** the first 140 albums' covers are requested whatever Library section is open, so the Albums grid never opens on first-letter placeholders.
+- **Play queue:** recommendation entries matching a library song (title + primary artist) are swapped for the local file entry before queueing, favoring local files over internet streams.
+- **Glass FBO guard:** restructured to the v1.12 spec - `FboPassGuard` captured before `ensure_*_fbos` in the backdrop and tier-0 blur passes, `create_fbo_target` restores the previous DRAW/READ framebuffer bindings, and the ambient drift interval is back to 0.16 s.

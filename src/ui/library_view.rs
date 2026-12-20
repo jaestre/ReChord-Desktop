@@ -560,6 +560,20 @@ pub fn show_library_view(ui: &mut Ui, library: &mut MediaLibrary, ui_state: &mut
     ui.add_space(6.0); ui.separator(); ui.add_space(6.0);
     let playlist_names: Vec<String> = library.playlists.iter().map(|p| p.name.clone()).collect();
 
+    // Keep the album-art cache warm whatever section is open, so switching to
+    // the Albums grid never opens on placeholder letters. Limited to the first
+    // album window that fits the texture cache.
+    if actions.cover_requests.len() < 12 {
+        for g in cached_album_groups(ui.ctx(), library).iter().take(140) {
+            if actions.cover_requests.len() >= 12 { break; }
+            if !covers.contains_key(&g.cover_key()) {
+                if let Some(tr) = g.cover_track() {
+                    actions.cover_requests.push((g.cover_key(), tr.clone()));
+                }
+            }
+        }
+    }
+
     match ui_state.section {
         LibrarySection::Songs => {
             let mut filtered = library.filter_and_sort_tracks(&ui_state.search_query, ui_state.favorites_only, ui_state.hi_res_only, false, ui_state.min_stars, None, ui_state.sort_mode);
@@ -682,10 +696,18 @@ fn show_track_list(ui: &mut Ui, filtered: &[TrackEntry], active_track_id: Option
     // Right-side first-letter index: click a letter/script to jump to the
     // first song whose title starts with it. Works for Latin, Cyrillic,
     // Greek... (their own letters) and groups CJK by script (あ 漢 한).
-    let index = build_title_index(filtered);
-    let jump_key = egui::Id::new("library_title_jump");
-    let pending_jump = ui.data(|d| d.get_temp::<Option<String>>(jump_key)).flatten();
-    let strip_w = if filtered.len() > 30 && index.len() > 1 { 20.0 } else { 0.0 };
+    let mut index = build_title_index(filtered);
+    // Organised order: A-Z, other alphabets, East Asian scripts, # last.
+    index.sort_by_key(|(g, _)| index_rank(g));
+    // Per-list jump state: the exact ROW of the clicked group, so a letter can
+    // never land on a neighbouring group.
+    let jump_key = ui.make_persistent_id("library_title_jump");
+    let pending_jump = ui.data(|d| d.get_temp::<Option<usize>>(jump_key)).flatten();
+    let show_strip = filtered.len() > 30 && index.len() > 1;
+    // Scale with the window: the strip fills the whole right edge (up to a
+    // readable cap), like the vinyl/cassette heroes scale with their stage.
+    let letter_h = if show_strip { ((ui.available_height() - 8.0) / index.len() as f32).clamp(10.0, 40.0) } else { 0.0 };
+    let strip_w = if show_strip { (letter_h * 1.5).max(16.0) } else { 0.0 };
     ui.horizontal_top(|ui| {
     let list_w = (ui.available_width() - if strip_w > 0.0 { strip_w + 4.0 } else { 0.0 }).max(120.0);
     ui.allocate_ui_with_layout(
@@ -693,11 +715,9 @@ fn show_track_list(ui: &mut Ui, filtered: &[TrackEntry], active_track_id: Option
     egui::Layout::top_down(egui::Align::LEFT),
     |ui| {
     let mut sa = egui::ScrollArea::vertical().id_salt("library_virtual_scroll").auto_shrink([false, false]);
-    if let Some(grp) = &pending_jump {
-    if let Some((_, row)) = index.iter().find(|(g, _)| g == grp) {
-    sa = sa.vertical_scroll_offset(*row as f32 * row_h);
-    }
-    ui.data_mut(|d| d.insert_temp(jump_key, None::<String>));
+    if let Some(row) = pending_jump {
+    sa = sa.vertical_scroll_offset(row as f32 * row_h);
+    ui.data_mut(|d| d.insert_temp(jump_key, None::<usize>));
     }
     sa.show_rows(ui, row_h, filtered.len(), |ui, row_range| {
         for idx in row_range {
@@ -785,13 +805,14 @@ fn show_track_list(ui: &mut Ui, filtered: &[TrackEntry], active_track_id: Option
     ui.vertical(|ui| {
     ui.add_space(4.0);
     ui.spacing_mut().item_spacing.y = 0.0;
-    for (grp, _) in &index {
-    let (r, resp) = ui.allocate_exact_size(Vec2::new(strip_w, 13.0), Sense::click());
+    let font = egui::FontId::proportional((letter_h * 0.70).clamp(8.0, 26.0));
+    for (grp, first_row) in &index {
+    let (r, resp) = ui.allocate_exact_size(Vec2::new(strip_w, letter_h), Sense::click());
     let p = ui.painter();
     let hot = resp.hovered();
     if hot { p.rect_filled(r, CornerRadius::same(4), Color32::from_white_alpha(24)); }
-    p.text(r.center(), egui::Align2::CENTER_CENTER, grp, egui::FontId::proportional(9.0), if hot { palette.accent } else { Color32::from_gray(170) });
-    if resp.clicked() { ui.data_mut(|d| d.insert_temp(jump_key, Some(grp.clone()))); }
+    p.text(r.center(), egui::Align2::CENTER_CENTER, grp, font.clone(), if hot { palette.accent } else { Color32::from_gray(170) });
+    if resp.clicked() { ui.data_mut(|d| d.insert_temp(jump_key, Some(*first_row))); }
     }
     });
     }
@@ -814,12 +835,14 @@ fn build_title_index(tracks: &[TrackEntry]) -> Vec<(String, usize)> {
     out
 }
 
-/// Index group of a title's first meaningful character. Latin, Cyrillic,
-/// Greek and other alphabets keep their own (uppercased) letter; digits fold
-/// into `#`; East Asian scripts group per script so the strip stays short.
+/// Index group of a title's FIRST character. Punctuation and symbols fold
+/// into `#` (a title opening with a quote is not a "P"); digits also fold
+/// into `#`. Latin, Cyrillic, Greek and other alphabets keep their own
+/// (uppercased) letter; East Asian scripts group per script so the strip
+/// stays short.
 fn title_index_group(title: &str) -> Option<String> {
-    let c = title.chars().find(|ch| ch.is_alphanumeric())?;
-    if c.is_numeric() {
+    let c = title.trim_start().chars().next()?;
+    if c.is_numeric() || !c.is_alphanumeric() {
         return Some("#".to_string());
     }
     let label = match c as u32 {
@@ -833,6 +856,24 @@ fn title_index_group(title: &str) -> Option<String> {
         _ => return Some(c.to_uppercase().next().unwrap_or(c).to_string()),
     };
     Some(label.to_string())
+}
+
+/// Display order of the index: ASCII letters A-Z first, then other alphabets
+/// (Cyrillic, Greek...), then East Asian scripts, with `#` last.
+fn index_rank(g: &str) -> (u8, u32) {
+    if g == "#" {
+        return (3, 0);
+    }
+    let c = g.chars().next().unwrap_or(' ');
+    let cp = c as u32;
+    if c.is_ascii_alphabetic() {
+        return (0, cp);
+    }
+    match cp {
+        0x3040..=0x30FF | 0x3400..=0x4DBF | 0x4E00..=0x9FFF | 0xF900..=0xFAFF | 0x1100..=0x11FF
+        | 0xAC00..=0xD7AF | 0x0E00..=0x0E7F | 0x0600..=0x06FF | 0x0590..=0x05FF | 0x0900..=0x097F => (2, cp),
+        _ => (1, cp),
+    }
 }
 
 fn show_album_grid(ui: &mut Ui, albums: &[AlbumGroup], ui_state: &mut LibraryUiState, covers: &HashMap<String, TextureHandle>, palette: &AdaptivePalette, actions: &mut LibraryActions) {    if albums.is_empty() {
@@ -1227,3 +1268,28 @@ fn draw_edit_and_properties_windows(ctx: &egui::Context, library: &mut MediaLibr
 }
 
 fn truncate_lib(s: &str, max_chars: usize) -> String { if s.chars().count() <= max_chars { s.to_string() } else { let mut out: String = s.chars().take(max_chars.saturating_sub(1)).collect(); out.push('…'); out } }
+
+#[cfg(test)]
+mod index_tests {
+    use super::*;
+
+    #[test]
+    fn index_groups_follow_the_first_character() {
+        assert_eq!(title_index_group("\"Quote opener").as_deref(), Some("#"));
+        assert_eq!(title_index_group("(Paren opener").as_deref(), Some("#"));
+        assert_eq!(title_index_group("#3 Hash").as_deref(), Some("#"));
+        assert_eq!(title_index_group("12. Numbered").as_deref(), Some("#"));
+        assert_eq!(title_index_group("abc song").as_deref(), Some("A"));
+        assert_eq!(title_index_group("Привет").as_deref(), Some("П"));
+        assert_eq!(title_index_group("한글").as_deref(), Some("한"));
+        assert_eq!(title_index_group("カナ").as_deref(), Some("あ"));
+        assert_eq!(title_index_group("漢字").as_deref(), Some("漢"));
+    }
+
+    #[test]
+    fn index_rank_orders_letters_then_scripts_then_hash() {
+        let mut groups: Vec<String> = ["#", "한", "B", "А", "A"].iter().map(|s| s.to_string()).collect();
+        groups.sort_by_key(|g| index_rank(g));
+        assert_eq!(groups, vec!["A", "B", "А", "한", "#"]);
+    }
+}

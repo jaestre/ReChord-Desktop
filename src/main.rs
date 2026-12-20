@@ -2170,6 +2170,30 @@ impl ReChordApp {
  self.maybe_start_recommendations_ex(start_immediately_if_stopped, false);
  }
 
+ /// Prefer the local library copy of a recommended song over its internet
+ /// stream: matching by title + primary artist, a stream entry is replaced
+ /// with the local file entry when the library owns it.
+ fn prefer_local_recommendation(&self, e: TrackEntry) -> TrackEntry {
+ if e.file_path.is_some() {
+ return e;
+ }
+ let title = e.title.trim().to_lowercase();
+ if title.is_empty() {
+ return e;
+ }
+ let artist = primary_artist_name(&e.artist).trim().to_lowercase();
+ self.library
+ .tracks
+ .iter()
+ .find(|t| {
+ t.file_path.is_some()
+ && t.title.trim().to_lowercase() == title
+ && primary_artist_name(&t.artist).trim().to_lowercase() == artist
+ })
+ .cloned()
+ .unwrap_or(e)
+ }
+
  /// `force` lets a search-started song chain even when its seed is a local
  /// file: the recommendation fetch resolves it by artist + title.
  fn maybe_start_recommendations_ex(&mut self, start_immediately_if_stopped: bool, force: bool) {
@@ -3177,6 +3201,8 @@ impl ReChordApp {
  // A new chain started while this batch was downloading.
  } else {
  self.rec_chain_in_flight = false;
+ // Local files win over streams for the same song.
+ let entries: Vec<TrackEntry> = entries.into_iter().map(|e| self.prefer_local_recommendation(e)).collect();
  // Only take over if playback is still sitting on the
  // ended seed track (the user may have started something
  // else while the first recommendation was downloading).
@@ -3194,6 +3220,8 @@ impl ReChordApp {
  BgTaskResult::RecommendationsAppended { seed_id, entries } => {
  if seed_id == self.rec_chain_seed_id {
  self.rec_chain_in_flight = false;
+ // Local files win over streams for the same song.
+ let entries: Vec<TrackEntry> = entries.into_iter().map(|e| self.prefer_local_recommendation(e)).collect();
  let mut added = 0usize;
  for e in entries {
  if !self.player.queue.iter().any(|t| t.id == e.id) {
