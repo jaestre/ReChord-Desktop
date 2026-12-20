@@ -85,6 +85,74 @@ pub fn layout_menu(
     picked
 }
 
+/// Extended Switch-layout dropdown including both Cassette modes
+/// (`Cassette · Spools` and `Cassette · Full Art`) directly in Now Playing.
+pub fn layout_menu_with_cassette_mode(
+    ui: &egui::Ui,
+    popup_id: egui::Id,
+    button_resp: &egui::Response,
+    current: PlayerLayout,
+    cassette_full_art: bool,
+    fill: egui::Color32,
+    accent: egui::Color32,
+) -> Option<(PlayerLayout, Option<bool>)> {
+    if button_resp.clicked() {
+        ui.memory_mut(|m| m.toggle_popup(popup_id));
+    }
+    let mut picked = None;
+    egui::popup_below_widget(
+        ui,
+        popup_id,
+        button_resp,
+        egui::popup::PopupCloseBehavior::CloseOnClickOutside,
+        |ui| {
+            crate::ui::glass_shell::show_modal_glass_body(ui, 12, egui::Margin::same(6), |ui| {
+                ui.set_min_width(172.0);
+                for (label, lay, full_opt) in [
+                    ("Vinyl", PlayerLayout::Vinyl, None),
+                    ("Poster", PlayerLayout::Poster, None),
+                    ("Cassette · Spools", PlayerLayout::Cassette, Some(false)),
+                    ("Cassette · Full Art", PlayerLayout::Cassette, Some(true)),
+                ] {
+                    let active = current == lay && full_opt.map_or(true, |fa| fa == cassette_full_art);
+                    let (r, rsp) = ui.allocate_exact_size(
+                        egui::Vec2::new(ui.available_width(), 30.0),
+                        egui::Sense::click(),
+                    );
+                    let p = ui.painter();
+                    if active || rsp.hovered() {
+                        p.rect_filled(
+                            r,
+                            egui::CornerRadius::same(7),
+                            if active { accent.gamma_multiply(0.28) } else { fill.gamma_multiply(1.32) },
+                        );
+                        if active {
+                            p.rect_stroke(r, egui::CornerRadius::same(7), egui::Stroke::new(1.0, accent), egui::StrokeKind::Inside);
+                        }
+                    }
+                    p.text(
+                        egui::Pos2::new(r.left() + 10.0, r.center().y),
+                        egui::Align2::LEFT_CENTER,
+                        label,
+                        egui::FontId::proportional(12.5),
+                        if active { accent } else { egui::Color32::from_gray(210) },
+                    );
+                    if active {
+                        p.circle_filled(egui::Pos2::new(r.right() - 12.0, r.center().y), 3.0, accent);
+                    }
+                    if rsp.clicked() {
+                        picked = Some((lay, full_opt));
+                    }
+                }
+            });
+        },
+    );
+    if picked.is_some() {
+        ui.memory_mut(|m| m.close_popup());
+    }
+    picked
+}
+
 /// v1.08b: circular glass icon button shared by the nav header and the
 /// Explore carousels, so every ‹ › / refresh control looks identical.
 pub fn round_glass_button(ui: &mut egui::Ui, id: &str, enabled: bool, glyph: &str, tip: &str) -> bool {

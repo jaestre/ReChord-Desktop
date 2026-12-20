@@ -7,7 +7,7 @@ use crate::ui::badges::HiResBadges;
 use crate::ui::glass_shell::truncate_to_width;
 use crate::ui::icons::{draw_icon, IconKind};
 use crate::ui::now_playing_layout::{
-    compute_now_playing_metrics, CASSETTE_SRC_H, CASSETTE_SRC_W,
+    compute_now_playing_metrics_with_style, NowPlayingMetrics, CASSETTE_SRC_H, CASSETTE_SRC_W,
 };
 use crate::ui::theme::AdaptivePalette;
 use crate::ui::vinyl_renderer::VinylEngine;
@@ -21,6 +21,7 @@ pub struct NowPlayingActions {
     pub toggle_like: bool,
     pub set_star_rating: Option<u8>,
     pub set_layout: Option<crate::ui::PlayerLayout>,
+    pub set_cassette_full_art: Option<bool>,
     pub toggle_layout: bool,
     pub toggle_shuffle: bool,
     pub cycle_repeat: bool,
@@ -53,6 +54,7 @@ pub struct TrackDisplayMeta<'a> {
     pub duration_str: &'a str,
     pub volume_01: f32,
     pub full_disc_mode: bool,
+    pub cassette_full_art: bool,
     pub listen_together_active: bool,
 }
 
@@ -73,7 +75,7 @@ pub fn show_vinyl_now_playing(
 
     // Header-safe canvas: begins strictly below `page_header` (Classic) or `mobile_header` (Mobile).
     let canvas = ui.available_rect_before_wrap();
-    let m = compute_now_playing_metrics(canvas, meta.full_disc_mode);
+    let m = compute_now_playing_metrics_with_style(canvas, meta.full_disc_mode, vinyl.photorealistic);
     let s = m.s;
 
     let disc_r = m.vinyl_radius;
@@ -107,16 +109,21 @@ pub fn show_vinyl_now_playing(
     ];
 
     if cassette {
-        if let Some(prog) = paint_cassette(
+        let (seek_opt, open_appear) = paint_cassette(
             &mut vinyl_child,
             vinyl,
-            m.cassette_img_rect,
-            s,
+            &m,
+            meta.full_disc_mode,
+            meta.is_playing,
             meta.progress_01,
             album_cols,
             album_gl_tex,
-        ) {
+        );
+        if let Some(prog) = seek_opt {
             actions.seek_changed = Some(prog);
+        }
+        if open_appear {
+            actions.open_vinyl_appearance = true;
         }
     } else {
         vinyl.paint_disc_in_rect(
@@ -216,15 +223,17 @@ pub fn show_vinyl_now_playing(
             } else {
                 crate::ui::PlayerLayout::Vinyl
             };
-            if let Some(lay) = crate::ui::layout_menu(
+            if let Some((lay, full_opt)) = crate::ui::layout_menu_with_cassette_mode(
                 ui,
                 popup_id,
                 &resp,
                 current,
+                meta.cassette_full_art,
                 palette.button_fill,
                 palette.accent,
             ) {
                 actions.set_layout = Some(lay);
+                actions.set_cassette_full_art = full_opt;
             }
         }
     }
@@ -538,10 +547,279 @@ pub fn show_vinyl_now_playing(
     actions
 }
 
-/// The cassette deck hero (`assets/quality/flanges_mechanism.png`, 2048x1152 4K-ready RGBA),
-/// positioned by `NowPlayingMetrics` so the two spools sit dead-center beneath the Search bar
-/// and scale proportionally with the window from 720p up to a 60" 4K TV.
+/// Renders either the default mobile-matched OpenGL stylized diagonal cassette deck
+/// (`!vinyl.photorealistic`, supporting both Visible Black-Tape Spools and Full Mode Art)
+/// or the optional photographic `flanges_mechanism.png` deck (`vinyl.photorealistic`).
+#[allow(clippy::too_many_arguments)]
 fn paint_cassette(
+    ui: &mut Ui,
+    vinyl: &VinylEngine,
+    m: &NowPlayingMetrics,
+    full_disc_mode: bool,
+    is_playing: bool,
+    progress: f32,
+    album_cols: [[f32; 3]; 3],
+    album_gl_tex: Option<glow::Texture>,
+) -> (Option<f32>, bool) {
+    if !vinyl.photorealistic {
+        return paint_stylized_mobile_cassette(
+            ui,
+            vinyl,
+            m,
+            full_disc_mode,
+            is_playing,
+            progress,
+            album_cols,
+            album_gl_tex,
+        );
+    }
+    paint_photorealistic_cassette(
+        ui,
+        vinyl,
+        m.cassette_img_rect,
+        m.s,
+        progress,
+        album_cols,
+        album_gl_tex,
+    )
+}
+
+/// Default mobile-matched OpenGL 3.3 Core diagonal cassette deck:
+/// - Lower-left Supply Reel & upper-right Take-Up Reel rendered on the GPU with all 16 finishes,
+///   supporting both Partial Art (3-spoke visible matte-black tape spools) and Full Mode Art.
+/// - Upper-left 3-roller pinholed guide path, tilted silver/copper magnetic playback head,
+///   green/red LED block, and matte-black magnetic tape ribbon emerging from underneath the reels.
+#[allow(clippy::too_many_arguments)]
+fn paint_stylized_mobile_cassette(
+    ui: &mut Ui,
+    vinyl: &VinylEngine,
+    m: &NowPlayingMetrics,
+    full_disc_mode: bool,
+    is_playing: bool,
+    progress: f32,
+    album_cols: [[f32; 3]; 3],
+    album_gl_tex: Option<glow::Texture>,
+) -> (Option<f32>, bool) {
+    use crate::ui::vinyl_renderer::{
+        apply_left_spool_drag_rewind, cassette_shader_tape_radius, cassette_spool_radii,
+        CASSETTE_TAPE_MAX_R, CASSETTE_TAPE_MIN_R,
+    };
+
+    let s = m.s;
+    let (reel_r, deck_mid) = if full_disc_mode {
+        let vis = m.cassette_visual_rect;
+        let r = (vis.height() / 3.44).min(vis.width() / 3.64).max(48.0);
+        (r, vis.center())
+    } else {
+        let hero_h = (m.cassette_meta_top - m.canvas.top()).max(200.0);
+        let r = (hero_h * 0.42).min(m.canvas.width() * 0.36).max(90.0);
+        (r, Pos2::new(m.canvas.left() + r * 1.15, m.canvas.top() + hero_h * 0.48))
+    };
+
+    let supply_c = deck_mid + Vec2::new(-0.82 * reel_r, 0.72 * reel_r);
+    let takeup_c = deck_mid + Vec2::new(0.82 * reel_r, -0.72 * reel_r);
+
+    let roller_r = (reel_r * 0.112).max(8.0);
+    let r1 = deck_mid + Vec2::new(-1.56 * reel_r, -0.26 * reel_r);
+    let r2 = deck_mid + Vec2::new(-0.86 * reel_r, -0.54 * reel_r);
+    let r3 = deck_mid + Vec2::new(-0.44 * reel_r, -1.48 * reel_r);
+
+    let (left_wound, right_wound) = cassette_spool_radii(progress);
+    let norm_wound = |w: f32| {
+        ((w - CASSETTE_TAPE_MIN_R) / (CASSETTE_TAPE_MAX_R - CASSETTE_TAPE_MIN_R)).clamp(0.0, 1.0)
+    };
+    let supply_w01 = norm_wound(left_wound);
+    let takeup_w01 = norm_wound(right_wound);
+
+    let supply_tape_norm = cassette_shader_tape_radius(supply_w01);
+    let takeup_tape_norm = cassette_shader_tape_radius(takeup_w01);
+    let supply_spin = vinyl.spin_accum_rad * (1.55 / supply_tape_norm);
+    let takeup_spin = vinyl.spin_accum_rad * (1.55 / takeup_tape_norm) + 1.15;
+
+    let p = ui.painter().clone();
+
+    // 1. Soft drop shadows beneath both reels
+    for rc in [supply_c, takeup_c] {
+        p.circle_filled(
+            rc + Vec2::new(3.0 * s, 6.0 * s),
+            reel_r * 1.01,
+            Color32::from_black_alpha(88),
+        );
+    }
+
+    // 2. Matte-black magnetic tape ribbon anchored to the live wound-tape pack radii
+    //    (drawn BEFORE the GPU reels so the strand feeds cleanly underneath the reel rims!)
+    let supply_attach = if vinyl.cassette_full_art { 0.94 } else { supply_tape_norm } * reel_r;
+    let takeup_attach = if vinyl.cassette_full_art { 0.94 } else { takeup_tape_norm } * reel_r;
+
+    let p_supply_out = supply_c + Vec2::new(-0.985 * supply_attach, -0.14 * supply_attach);
+    let p_r1_in = r1 + Vec2::new(-roller_r * 0.96, roller_r * 0.12);
+    let p_r1_out = r1 + Vec2::new(-roller_r * 0.18, -roller_r * 0.96);
+    let p_r2_in = r2 + Vec2::new(roller_r * 0.34, roller_r * 0.92);
+    let p_r2_out = r2 + Vec2::new(roller_r * 0.92, -roller_r * 0.34);
+    let p_r3_in = r3 + Vec2::new(roller_r * 0.88, roller_r * 0.36);
+    let p_r3_out = r3 + Vec2::new(roller_r * 0.16, -roller_r * 0.96);
+    let p_takeup_in = takeup_c + Vec2::new(-0.55 * takeup_attach, -0.83 * takeup_attach);
+
+    let tape_pts = vec![
+        p_supply_out,
+        p_r1_in,
+        p_r1_out,
+        p_r2_in,
+        p_r2_out,
+        p_r3_in,
+        p_r3_out,
+        p_takeup_in,
+    ];
+    let tape_w = (2.8 * s).max(2.0);
+    p.add(egui::Shape::line(
+        tape_pts.iter().map(|pt| *pt + Vec2::new(1.5 * s, 2.5 * s)).collect(),
+        Stroke::new(tape_w + 1.4 * s, Color32::from_black_alpha(110)),
+    ));
+    p.add(egui::Shape::line(
+        tape_pts.clone(),
+        Stroke::new(tape_w, Color32::from_rgb(18, 20, 25)),
+    ));
+    p.add(egui::Shape::line(
+        tape_pts,
+        Stroke::new((0.9 * s).max(0.8), Color32::from_rgba_unmultiplied(178, 190, 208, 96)),
+    ));
+
+    // 3. Tilted Magnetic Tape Head & Dual Green/Red LED Block along the r2 -> r3 run
+    let run_dir = (p_r3_in - p_r2_out).normalized();
+    let run_perp = Vec2::new(-run_dir.y, run_dir.x);
+
+    let head_anchor = p_r2_out + (p_r3_in - p_r2_out) * 0.42;
+    let poly = |center: Pos2, half_along: f32, out_min: f32, out_max: f32| -> Vec<Pos2> {
+        vec![
+            center - run_dir * half_along + run_perp * out_min,
+            center + run_dir * half_along + run_perp * out_min,
+            center + run_dir * half_along + run_perp * out_max,
+            center - run_dir * half_along + run_perp * out_max,
+        ]
+    };
+    let hw_along = reel_r * 0.145;
+    p.add(egui::Shape::convex_polygon(
+        poly(head_anchor, hw_along, tape_w * 0.5, reel_r * 0.19),
+        Color32::from_rgb(118, 126, 136),
+        Stroke::new(1.0 * s, Color32::from_rgb(176, 186, 198)),
+    ));
+    for sd in [-0.075 * reel_r, 0.075 * reel_r] {
+        let sc = head_anchor + run_dir * sd + run_perp * (reel_r * 0.125);
+        p.circle_filled(sc, (2.2 * s).max(1.5), Color32::from_rgb(32, 36, 42));
+        p.circle_stroke(sc, (2.2 * s).max(1.5), Stroke::new(0.8 * s, Color32::from_gray(195)));
+    }
+    p.add(egui::Shape::convex_polygon(
+        poly(head_anchor, hw_along * 0.92, -reel_r * 0.135, -tape_w * 0.4),
+        Color32::from_rgb(34, 37, 44),
+        Stroke::new(1.0 * s, Color32::from_rgb(165, 174, 186)),
+    ));
+    p.add(egui::Shape::convex_polygon(
+        poly(head_anchor, hw_along * 0.66, -reel_r * 0.105, -tape_w * 0.45),
+        Color32::from_rgb(208, 148, 72),
+        Stroke::new(0.9 * s, Color32::from_rgb(242, 204, 138)),
+    ));
+    p.add(egui::Shape::convex_polygon(
+        poly(head_anchor, hw_along * 0.24, -reel_r * 0.03, reel_r * 0.08),
+        Color32::from_rgb(220, 226, 234),
+        Stroke::NONE,
+    ));
+
+    let led_anchor = p_r2_out + (p_r3_in - p_r2_out) * 0.78;
+    p.add(egui::Shape::convex_polygon(
+        poly(led_anchor, reel_r * 0.065, -reel_r * 0.085, reel_r * 0.125),
+        Color32::from_rgb(20, 23, 29),
+        Stroke::new(1.0 * s, Color32::from_white_alpha(28)),
+    ));
+    let green_pos = led_anchor + run_perp * (reel_r * 0.065);
+    let red_pos = led_anchor - run_perp * (reel_r * 0.045);
+    if is_playing {
+        p.circle_filled(green_pos, reel_r * 0.048, Color32::from_rgba_unmultiplied(56, 232, 110, 54));
+        p.circle_filled(green_pos, reel_r * 0.024, Color32::from_rgb(76, 248, 128));
+    } else {
+        p.circle_filled(green_pos, reel_r * 0.022, Color32::from_rgb(34, 96, 52));
+    }
+    p.circle_filled(red_pos, reel_r * 0.018, Color32::from_rgb(118, 28, 32));
+
+    // 4. Three Rotating Pinholed Guide Rollers
+    let roller_spin = vinyl.spin_accum_rad * 6.0;
+    for (idx, rc) in [r1, r2, r3].iter().enumerate() {
+        p.circle_filled(*rc + Vec2::new(1.5 * s, 2.5 * s), roller_r * 1.06, Color32::from_black_alpha(95));
+        p.circle_filled(*rc, roller_r, Color32::from_rgb(36, 40, 48));
+        p.circle_filled(*rc, roller_r * 0.84, Color32::from_rgb(186, 192, 202));
+        p.circle_filled(
+            *rc + Vec2::new(-roller_r * 0.18, -roller_r * 0.18),
+            roller_r * 0.48,
+            Color32::from_rgb(222, 227, 235),
+        );
+        for hole in 0..3 {
+            let ha = roller_spin + idx as f32 * 0.7 + hole as f32 * (std::f32::consts::TAU / 3.0);
+            let hp = *rc + Vec2::new(ha.cos(), ha.sin()) * (roller_r * 0.50);
+            p.circle_filled(hp, (roller_r * 0.13).max(1.2), Color32::from_rgb(38, 42, 50));
+        }
+        p.circle_filled(*rc, (roller_r * 0.22).max(1.6), Color32::from_rgb(22, 25, 31));
+        p.circle_stroke(*rc, roller_r * 0.84, Stroke::new(0.9 * s, Color32::from_white_alpha(65)));
+    }
+
+    // 5. OpenGL 3.3 Core Reels (Visible Black-Tape Spools OR Full Mode Art + All 16 Finishes!)
+    let supply_rect = Rect::from_center_size(supply_c, Vec2::splat(reel_r * 2.0));
+    let takeup_rect = Rect::from_center_size(takeup_c, Vec2::splat(reel_r * 2.0));
+    vinyl.paint_cassette_reel_in_rect(
+        ui,
+        takeup_rect,
+        None,
+        takeup_spin,
+        takeup_w01,
+        vinyl.cassette_full_art,
+        album_cols,
+        album_gl_tex,
+    );
+    vinyl.paint_cassette_reel_in_rect(
+        ui,
+        supply_rect,
+        None,
+        supply_spin,
+        supply_w01,
+        vinyl.cassette_full_art,
+        album_cols,
+        album_gl_tex,
+    );
+
+    // 6. Supply Reel Drag-to-Rewind (25% per CCW turn) + Click Either Reel for Appearance Modal
+    let seek_id = ui.id().with("cassette_seek");
+    let supply_resp = ui
+        .interact(supply_rect, seek_id, Sense::click_and_drag())
+        .on_hover_text("Spin lower-left spool counter-clockwise to rewind · Click to customize finish & art mode");
+    let takeup_resp = ui
+        .interact(takeup_rect, ui.id().with("cassette_takeup_tap"), Sense::click())
+        .on_hover_text("Click to customize cassette art mode (Visible Spools / Full Art) & 16 finishes");
+
+    let open_appear = supply_resp.clicked() || takeup_resp.clicked();
+    let angle_at = |pos: Pos2| (pos - supply_c).angle();
+    let mut seek = None;
+    let st_key = seek_id.with("state");
+    if supply_resp.drag_started() {
+        if let Some(pos) = supply_resp.interact_pointer_pos() {
+            ui.data_mut(|d| d.insert_temp(st_key, (angle_at(pos), progress)));
+        }
+    }
+    if supply_resp.dragged() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+        if let Some(pos) = supply_resp.interact_pointer_pos() {
+            let a = angle_at(pos);
+            if let Some((prev, prog)) = ui.data(|d| d.get_temp::<(f32, f32)>(st_key)) {
+                let (np, _) = apply_left_spool_drag_rewind(prog, prev, a);
+                seek = Some(np);
+                ui.data_mut(|d| d.insert_temp(st_key, (a, np)));
+            }
+        }
+    }
+    (seek, open_appear)
+}
+
+/// Optional Photorealistic Overhead Deck (`flanges_mechanism.png`), updated to use
+/// matte-black magnetic tape windings and honor `vinyl.cassette_full_art`.
+fn paint_photorealistic_cassette(
     ui: &mut Ui,
     vinyl: &VinylEngine,
     img_rect: Rect,
@@ -549,7 +827,7 @@ fn paint_cassette(
     progress: f32,
     album_cols: [[f32; 3]; 3],
     album_gl_tex: Option<glow::Texture>,
-) -> Option<f32> {
+) -> (Option<f32>, bool) {
     use crate::ui::vinyl_renderer::{
         apply_left_spool_drag_rewind, cassette_spool_radii, CASSETTE_TAPE_MAX_R,
         CASSETTE_TAPE_MIN_R,
@@ -562,7 +840,9 @@ fn paint_cassette(
     const TAPE_FULL_R: f32 = 0.905;
     const HUB_R: f32 = 0.072;
 
-    let tex = crate::ui::glass_shell::embedded_texture(ui.ctx(), "flanges_mechanism", FLANGES_PNG)?;
+    let Some(tex) = crate::ui::glass_shell::embedded_texture(ui.ctx(), "flanges_mechanism", FLANGES_PNG) else {
+        return (None, false);
+    };
     let p = ui.painter().clone();
 
     p.image(
@@ -607,105 +887,116 @@ fn paint_cassette(
             album_gl_tex,
         );
 
-        let t_wound = ((wound - CASSETTE_TAPE_MIN_R) / (CASSETTE_TAPE_MAX_R - CASSETTE_TAPE_MIN_R))
-            .clamp(0.0, 1.0);
-        let tape_r = spool_r * (CORE_R + (TAPE_FULL_R - CORE_R) * t_wound);
+        if !vinyl.cassette_full_art {
+            let t_wound = ((wound - CASSETTE_TAPE_MIN_R) / (CASSETTE_TAPE_MAX_R - CASSETTE_TAPE_MIN_R))
+                .clamp(0.0, 1.0);
+            let tape_r = spool_r * (CORE_R + (TAPE_FULL_R - CORE_R) * t_wound);
 
-        let mut chamber_mesh = egui::Mesh::default();
-        let mut tape_mesh = egui::Mesh::default();
-        let mut lip_mesh = egui::Mesh::default();
-        for k in 0..3 {
-            let gap_center =
-                spin + k as f32 * std::f32::consts::TAU / 3.0 + std::f32::consts::FRAC_PI_3;
-            let a0 = gap_center - gap_half;
-            let a1 = gap_center + gap_half;
-            if tape_r < rim_inner_r - 0.5 {
-                let mid = tape_r + (rim_inner_r - tape_r) * 0.45;
-                push_annular_sector(
-                    &mut chamber_mesh,
-                    c,
-                    tape_r,
-                    mid,
-                    a0,
-                    a1,
-                    Color32::from_rgb(5, 5, 7),
-                    16,
-                );
-                push_annular_sector(
-                    &mut chamber_mesh,
-                    c,
-                    mid,
-                    rim_inner_r,
-                    a0,
-                    a1,
-                    Color32::from_rgb(12, 12, 15),
-                    16,
-                );
-            }
-            if t_wound > 0.001 && tape_r > core_r + 0.5 {
-                const BANDS: usize = 46;
-                for idx in 0..BANDS {
-                    let t0 = idx as f32 / BANDS as f32;
-                    let t1 = (idx + 1) as f32 / BANDS as f32;
-                    let r0 = core_r + (tape_r - core_r) * t0;
-                    let r1 = core_r + (tape_r - core_r) * t1;
-                    let ring = idx as f32;
-                    let hash = ((ring * 12.9898 + 4.1414).sin() * 43758.5453)
-                        .fract()
-                        .abs();
-                    let sheen = 0.45 + 0.55 * t0;
-                    let base = if idx % 2 == 0 { 30.0 } else { 88.0 };
-                    let l = (base + hash * 30.0) * sheen;
-                    let col = Color32::from_rgb(
-                        (l * 1.18).min(255.0) as u8,
-                        (l * 0.96).min(255.0) as u8,
-                        (l * 0.76).min(255.0) as u8,
+            let mut chamber_mesh = egui::Mesh::default();
+            let mut tape_mesh = egui::Mesh::default();
+            let mut lip_mesh = egui::Mesh::default();
+            for k in 0..3 {
+                let gap_center =
+                    spin + k as f32 * std::f32::consts::TAU / 3.0 + std::f32::consts::FRAC_PI_3;
+                let a0 = gap_center - gap_half;
+                let a1 = gap_center + gap_half;
+                if tape_r < rim_inner_r - 0.5 {
+                    let mid = tape_r + (rim_inner_r - tape_r) * 0.45;
+                    push_annular_sector(
+                        &mut chamber_mesh,
+                        c,
+                        tape_r,
+                        mid,
+                        a0,
+                        a1,
+                        Color32::from_rgb(5, 5, 7),
+                        16,
                     );
-                    push_annular_sector(&mut tape_mesh, c, r0, r1, a0, a1, col, 14);
+                    push_annular_sector(
+                        &mut chamber_mesh,
+                        c,
+                        mid,
+                        rim_inner_r,
+                        a0,
+                        a1,
+                        Color32::from_rgb(11, 12, 15),
+                        16,
+                    );
                 }
-                push_annular_sector(
-                    &mut lip_mesh,
-                    c,
-                    tape_r - (spool_r * 0.012).max(1.2 * ui_scale),
-                    tape_r,
-                    a0,
-                    a1,
-                    Color32::from_rgba_unmultiplied(214, 200, 168, 190),
-                    14,
-                );
+                if t_wound > 0.001 && tape_r > core_r + 0.5 {
+                    // Matte-black / dark-graphite magnetic tape windings
+                    const BANDS: usize = 46;
+                    for idx in 0..BANDS {
+                        let t0 = idx as f32 / BANDS as f32;
+                        let t1 = (idx + 1) as f32 / BANDS as f32;
+                        let r0 = core_r + (tape_r - core_r) * t0;
+                        let r1 = core_r + (tape_r - core_r) * t1;
+                        let ring = idx as f32;
+                        let hash = ((ring * 12.9898 + 4.1414).sin() * 43758.5453)
+                            .fract()
+                            .abs();
+                        let sheen = 0.55 + 0.45 * t0;
+                        let base = if idx % 2 == 0 { 18.0 } else { 44.0 };
+                        let l = (base + hash * 16.0) * sheen;
+                        let col = Color32::from_rgb(
+                            l.min(255.0) as u8,
+                            (l * 1.03).min(255.0) as u8,
+                            (l * 1.10).min(255.0) as u8,
+                        );
+                        push_annular_sector(&mut tape_mesh, c, r0, r1, a0, a1, col, 14);
+                    }
+                    push_annular_sector(
+                        &mut lip_mesh,
+                        c,
+                        tape_r - (spool_r * 0.012).max(1.2 * ui_scale),
+                        tape_r,
+                        a0,
+                        a1,
+                        Color32::from_rgba_unmultiplied(152, 158, 170, 175),
+                        14,
+                    );
+                }
             }
-        }
-        p.add(egui::Shape::mesh(chamber_mesh));
-        if !tape_mesh.vertices.is_empty() {
-            p.add(egui::Shape::mesh(tape_mesh));
-            p.add(egui::Shape::mesh(lip_mesh));
-        }
+            p.add(egui::Shape::mesh(chamber_mesh));
+            if !tape_mesh.vertices.is_empty() {
+                p.add(egui::Shape::mesh(tape_mesh));
+                p.add(egui::Shape::mesh(lip_mesh));
+            }
 
-        p.circle_stroke(
-            c,
-            core_r,
-            Stroke::new((spool_r * 0.012).max(1.0 * ui_scale), Color32::from_rgb(22, 22, 27)),
-        );
-        p.circle_stroke(
-            c,
-            core_r + (spool_r * 0.008).max(1.0 * ui_scale),
-            Stroke::new(1.0 * ui_scale, Color32::from_white_alpha(20)),
-        );
+            p.circle_stroke(
+                c,
+                core_r,
+                Stroke::new((spool_r * 0.012).max(1.0 * ui_scale), Color32::from_rgb(22, 22, 27)),
+            );
+            p.circle_stroke(
+                c,
+                core_r + (spool_r * 0.008).max(1.0 * ui_scale),
+                Stroke::new(1.0 * ui_scale, Color32::from_white_alpha(20)),
+            );
+        }
 
         paint_cassette_rim(&p, c, rim_inner_r, spool_r);
         paint_cassette_hub(&p, c, spool_r * HUB_R);
     }
 
-    // Spinning the left spool rewinds, one CCW turn = 25% of the track; clicking opens 16 finishes.
     let left_c = spool_pos(745.0, 747.0);
-    let seek_id = ui.id().with("cassette_seek");
+    let right_c = spool_pos(1934.0, 745.0);
+    let seek_id = ui.id().with("cassette_photo_seek");
     let resp = ui
         .interact(
             Rect::from_center_size(left_c, Vec2::splat(spool_r * 2.0)),
             seek_id,
             Sense::click_and_drag(),
         )
-        .on_hover_text("Spin the left spool to rewind");
+        .on_hover_text("Spin the left spool to rewind · Click to customize finish & art mode");
+    let right_resp = ui
+        .interact(
+            Rect::from_center_size(right_c, Vec2::splat(spool_r * 2.0)),
+            ui.id().with("cassette_photo_right"),
+            Sense::click(),
+        )
+        .on_hover_text("Click to customize cassette art mode & 16 finishes");
+    let open_appear = resp.clicked() || right_resp.clicked();
     let angle_at = |pos: Pos2| (pos - left_c).angle();
     let mut seek = None;
     let st_key = seek_id.with("state");
@@ -724,7 +1015,7 @@ fn paint_cassette(
             }
         }
     }
-    seek
+    (seek, open_appear)
 }
 
 /// Appends an annular sector to a vertex-coloured mesh (no texture).

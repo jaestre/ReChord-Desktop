@@ -5,9 +5,8 @@ use eframe::egui_glow;
 use eframe::glow::{self, HasContext};
 use egui::{Color32, Pos2, Rect, Stroke, Ui, Vec2};
 
-/// Flat top-down tonearm asset (`assets/quality/tonearm_flat.png`, 1360x765 -
-/// half of the 2720x1530 source). True gimbal pivot at (674.5, 160) and the
-/// left-side cartridge stylus tip at (601.5, 723.5) (not the finger lift).
+/// Flat top-down tonearm asset (`assets/quality/tonearm_flat.png`, 2048x1152 RGBA),
+/// used ONLY when `VinylEngine::photorealistic` is enabled in Settings.
 const TONEARM_PNG: &[u8] = include_bytes!("../../assets/quality/tonearm_flat.png");
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -104,7 +103,7 @@ impl VinylFinish {
     }
 }
 
-/// GPU vinyl shader + calm slow 6.0 RPM (10 s/rev) platter inertia + mathematically verified rigid outer-edge tonearm.
+/// GPU vinyl/cassette shader + calm slow 6.0 RPM (10 s/rev) platter inertia + rigid outer-edge tonearm.
 pub const PLATTER_RPM: f32 = 6.0;
 pub const PLATTER_RPS: f32 = PLATTER_RPM / 60.0;
 pub const PLATTER_RAD_PER_SEC: f32 = PLATTER_RPS * TAU;
@@ -113,12 +112,15 @@ pub struct VinylEngine {
     pub color_mode: VinylColorMode,
     pub finish: VinylFinish,
     pub custom_color: [f32; 3],
+    /// `false` (default) = simplified mobile-matched vector tonearm + OpenGL stylized cassette reels.
+    /// `true` = photographic `tonearm_flat.png` + `flanges_mechanism.png`.
+    pub photorealistic: bool,
+    /// `false` (default) = Partial Art (3-spoke flange with visible matte-black tape spools).
+    /// `true` = Full Mode Art (continuous 360-degree spun-metal reel art).
+    pub cassette_full_art: bool,
     pub angle_rad: f32,
     pub angular_velocity: f32,
-    /// Continuous (never wrapped) platter angle: `angle_rad` wraps at TAU,
-    /// and any multiplier of a wrapped angle jumps backwards once a
-    /// revolution - this accumulator keeps the cassette spools spinning
-    /// smoothly forever instead of resetting every 10 seconds.
+    /// Continuous (never wrapped) platter angle so multiplied cassette spool angles never jump at TAU.
     pub spin_accum_rad: f32,
     pub tonearm_angle_deg: f32,
     gl_shader: Arc<Mutex<VinylGlShader>>,
@@ -141,12 +143,10 @@ impl VinylEngine {
     /// - Parked (paused/stopped): `83.0°` -> the whole arm clears the disc and
     ///   never encroaches on the media buttons.
     pub const TONEARM_PARK_DEG: f32 = 83.0;
-    /// - Track start (`0:00`): `90.5°` -> stylus drops just inside the very outer edge at `0.989 R`,
-    ///   so the needle tip (not its side) starts the sweep on the outer groove.
+    /// - Track start (`0:00`): `90.5°` -> stylus drops just inside the very outer edge at `0.989 R`.
     pub const TONEARM_OUTER_DEG: f32 = 90.5;
     /// - Track end (`100%`): `116.31°` -> sweeps to inner run-out groove at `0.425 R` (outside `0.37 R` label).
     pub const TONEARM_INNER_DEG: f32 = 116.31;
-    /// Whole-arm downward nudge so the gimbal base never infringes the page search bar.
     pub const TONEARM_Y_NUDGE: f32 = 0.0;
 
     pub fn new(gl: &Arc<glow::Context>) -> Self {
@@ -154,6 +154,8 @@ impl VinylEngine {
             color_mode: VinylColorMode::Black,
             finish: VinylFinish::PictureDisc,
             custom_color: [0.35, 0.24, 0.72],
+            photorealistic: false,
+            cassette_full_art: false,
             angle_rad: 0.0,
             angular_velocity: 0.0,
             spin_accum_rad: 0.0,
@@ -190,7 +192,6 @@ impl VinylEngine {
         let vel_rate = if is_playing { 4.2 } else { 2.6 };
         self.angular_velocity += (target_vel - self.angular_velocity) * (vel_rate * dt).min(1.0);
         self.angle_rad = (self.angle_rad + self.angular_velocity * dt) % TAU;
-        // Unwrapped twin of angle_rad for the cassette spools (no jump at TAU).
         self.spin_accum_rad += self.angular_velocity * dt;
 
         let target_arm_deg = if is_playing {
@@ -246,6 +247,48 @@ impl VinylEngine {
                     painter.gl(),
                     angle,
                     finish_id,
+                    0,
+                    0.0,
+                    colors,
+                    album_gl_tex,
+                );
+            })),
+        };
+        ui.painter().add(cb);
+    }
+
+    /// Renders a stylized mobile-matched cassette reel in OpenGL 3.3 Core:
+    /// - `full_art == false` (`u_mode = 1`): Partial Art 3-spoke spun-metal flange +
+    ///   double-beveled inner collar + recessed dark chamber + live matte-black wound tape.
+    /// - `full_art == true` (`u_mode = 2`): Full Mode Art (continuous 360-degree spun-metal
+    ///   artwork / finish from the 3-slot center spindle hub to the outer machined bezel).
+    #[allow(clippy::too_many_arguments)]
+    pub fn paint_cassette_reel_in_rect(
+        &self,
+        ui: &mut Ui,
+        reel_rect: Rect,
+        finish_override: Option<VinylFinish>,
+        spool_angle: f32,
+        wound_norm_01: f32,
+        full_art: bool,
+        album_palette: [[f32; 3]; 3],
+        album_gl_tex: Option<glow::Texture>,
+    ) {
+        let finish_id = finish_override.unwrap_or(self.finish) as i32;
+        let mode = if full_art { 2 } else { 1 };
+        let tape_r = cassette_shader_tape_radius(wound_norm_01);
+        let colors = self.resolved_colors(album_palette);
+        let shader = Arc::clone(&self.gl_shader);
+
+        let cb = egui::PaintCallback {
+            rect: reel_rect,
+            callback: Arc::new(egui_glow::CallbackFn::new(move |_info, painter| {
+                shader.lock().unwrap().paint(
+                    painter.gl(),
+                    spool_angle,
+                    finish_id,
+                    mode,
+                    tape_r,
                     colors,
                     album_gl_tex,
                 );
@@ -271,8 +314,6 @@ impl VinylEngine {
 
         const IMG_W: f32 = 2048.0;
         const IMG_H: f32 = 1152.0;
-        // Scaled directly from 2720x1530 master (pivot=(1349, 320), left cartridge stylus=(1203, 1447))
-        // into the 2048x1152 4K-ready asset.
         let pivot_img = Pos2::new(1349.0 * (IMG_W / 2720.0), 320.0 * (IMG_H / 1530.0));
         let stylus_img = Pos2::new(1203.0 * (IMG_W / 2720.0), 1447.0 * (IMG_H / 1530.0));
 
@@ -306,9 +347,11 @@ impl VinylEngine {
         true
     }
 
-    /// Draws the strictly RIGID, FIXED-LENGTH turntable tonearm starting from the very outer vinyl edge (`0.945 R`).
+    /// Draws the turntable tonearm: defaults to the unified simplified vector arm
+    /// matching the mobile app (`photorealistic == false`), or uses `tonearm_flat.png`
+    /// when `"Photorealistic playback"` is enabled in Settings.
     pub fn paint_rigid_tonearm(&self, painter: &egui::Painter, disc_center: Pos2, disc_radius: f32) {
-        if self.paint_asset_tonearm(painter, disc_center, disc_radius) {
+        if self.photorealistic && self.paint_asset_tonearm(painter, disc_center, disc_radius) {
             return;
         }
         let r = disc_radius;
@@ -423,7 +466,13 @@ impl VinylEngine {
     }
 }
 
-/// Helper to upload decoded RGBA8 cover artwork into an OpenGL 2D texture for the Vinyl shader.
+/// Maps normalized wound-tape fraction `0.0..=1.0` onto the OpenGL shader's
+/// visible tape chamber radius `[0.472 R .. 0.908 R]`.
+pub fn cassette_shader_tape_radius(wound_norm_01: f32) -> f32 {
+    0.472 + (0.908 - 0.472) * wound_norm_01.clamp(0.0, 1.0)
+}
+
+/// Helper to upload decoded RGBA8 cover artwork into an OpenGL 2D texture for the Vinyl/Cassette shader.
 pub fn upload_rgba_to_gl_texture(
     gl: &glow::Context,
     existing: Option<glow::Texture>,
@@ -476,14 +525,16 @@ in vec2 v_uv;
 out vec4 frag_color;
 
 uniform float u_angle;
-uniform int u_finish;      // 0..15 matching VinylFinish enum (all 16 finishes from Vinyl.zip)
-uniform vec3 u_col0;       // Primary vinyl color
-uniform vec3 u_col1;       // Secondary vinyl color
-uniform vec3 u_col2;       // Accent / highlight color
-uniform int u_has_tex;
+uniform int   u_finish;       // 0..15 matching VinylFinish enum (all 16 finishes)
+uniform int   u_mode;         // 0 = Vinyl Disc, 1 = Cassette Spools (Partial Art + Black Tape), 2 = Cassette Full Art
+uniform float u_tape_r;       // Dynamic black-tape outer radius (0.472 .. 0.908) when u_mode == 1
+uniform vec3  u_col0;         // Primary color
+uniform vec3  u_col1;         // Secondary color
+uniform vec3  u_col2;         // Accent / highlight color
+uniform int   u_has_tex;
 uniform sampler2D u_album_tex;
 
-const float PI = 3.14159265359;
+const float PI  = 3.14159265359;
 const float TAU = 6.28318530718;
 
 float hash21(vec2 p) {
@@ -514,33 +565,22 @@ float fbm(vec2 p) {
     return v;
 }
 
-void main() {
-    float r = length(v_uv);
-    if (r > 0.99) discard;
-    if (r < 0.026) discard;
-
-    // Clockwise spin on screen (OpenGL Y-up)
-    float ca = cos(u_angle);
-    float sa = sin(u_angle);
-    vec2 ruv = mat2(ca, sa, -sa, ca) * v_uv;
-    float theta = atan(ruv.y, ruv.x);
-    float screen_ang = atan(v_uv.y, v_uv.x);
-
-    // Flip V coordinate (1.0 - y) so top-down image textures NEVER appear mirrored/upside-down!
-    vec2 full_uv = vec2(ruv.x * 0.5 + 0.5, 0.5 - ruv.y * 0.5);
-    vec2 label_uv = vec2((ruv.x / 0.37) * 0.5 + 0.5, 0.5 - (ruv.y / 0.37) * 0.5);
-    vec3 art_full = (u_has_tex == 1) ? texture(u_album_tex, full_uv).rgb : mix(u_col0, u_col2, 0.5);
-    vec3 art_label = (u_has_tex == 1) ? texture(u_album_tex, label_uv).rgb : mix(u_col2, vec3(0.95), 0.35);
-
+void eval_surface_finish(
+    float r,
+    vec2 ruv,
+    float theta,
+    float screen_ang,
+    vec3 art_full,
+    out vec3 col,
+    out float alpha,
+    out float sheen_mult
+) {
     float micro_groove = sin(r * 460.0) * 0.026 + sin(r * 195.0) * 0.012;
     float track_band = smoothstep(0.008, 0.0, abs(r - 0.58)) * 0.055
                      + smoothstep(0.008, 0.0, abs(r - 0.77)) * 0.055;
-    float bow_tie = pow(abs(cos(screen_ang * 2.0 - 0.65)), 8.0) * 0.22;
-    float secondary_sheen = pow(abs(cos(screen_ang * 2.0 + 0.95)), 16.0) * 0.09;
-
-    vec3 col = u_col0;
-    float alpha = 1.0;
-    float sheen_mult = 1.0;
+    col = u_col0;
+    alpha = 1.0;
+    sheen_mult = 1.0;
 
     if (u_finish == 0) {
         col = u_col0 + micro_groove - track_band;
@@ -562,9 +602,7 @@ void main() {
         col = mix(u_col0, mix(u_col1, u_col2, 0.45), smoothstep(0.2, 0.85, spiral)) + micro_groove;
     } else if (u_finish == 5) {
         float neb = fbm(ruv * 3.5 + vec2(0.4, -1.2));
-        vec3 cosmic_a = vec3(0.42, 0.20, 0.62);
-        vec3 cosmic_b = vec3(0.14, 0.44, 0.56);
-        vec3 nebula = mix(cosmic_a, cosmic_b, fbm(ruv * 4.5 + 3.0));
+        vec3 nebula = mix(vec3(0.42, 0.20, 0.62), vec3(0.14, 0.44, 0.56), fbm(ruv * 4.5 + 3.0));
         float stars = step(0.992, hash21(floor(ruv * 150.0)));
         col = mix(u_col0 * 0.7, nebula, smoothstep(0.30, 0.78, neb) * 0.72) + vec3(stars * 0.85) + micro_groove;
     } else if (u_finish == 6) {
@@ -623,7 +661,139 @@ void main() {
             + micro_groove * 1.3;
         sheen_mult = 1.2;
     }
+}
 
+void main() {
+    float r = length(v_uv);
+    if (r > 0.992) discard;
+
+    // Clockwise spin on screen (OpenGL Y-up)
+    float ca = cos(u_angle);
+    float sa = sin(u_angle);
+    vec2 ruv = mat2(ca, sa, -sa, ca) * v_uv;
+    float theta = atan(ruv.y, ruv.x);
+    float screen_ang = atan(v_uv.y, v_uv.x);
+
+    // Flip V coordinate (1.0 - y) so top-down image textures NEVER appear mirrored/upside-down!
+    vec2 full_uv = vec2(ruv.x * 0.5 + 0.5, 0.5 - ruv.y * 0.5);
+    vec2 label_uv = vec2((ruv.x / 0.37) * 0.5 + 0.5, 0.5 - (ruv.y / 0.37) * 0.5);
+    vec3 art_full = (u_has_tex == 1) ? texture(u_album_tex, full_uv).rgb : mix(u_col0, u_col2, 0.5);
+    vec3 art_label = (u_has_tex == 1) ? texture(u_album_tex, label_uv).rgb : mix(u_col2, vec3(0.95), 0.35);
+
+    float bow_tie = pow(abs(cos(screen_ang * 2.0 - 0.65)), 8.0) * 0.22;
+    float secondary_sheen = pow(abs(cos(screen_ang * 2.0 + 0.95)), 16.0) * 0.09;
+
+    vec3 surf_col;
+    float surf_alpha;
+    float sheen_mult;
+    eval_surface_finish(r, ruv, theta, screen_ang, art_full, surf_col, surf_alpha, sheen_mult);
+
+    // =========================================================================
+    // MODES 1 & 2: DEFAULT MOBILE-MATCHED STYLIZED CASSETTE REELS
+    // u_mode == 1 -> Partial Art (3 Spokes + Visible Matte-Black Tape Spools)
+    // u_mode == 2 -> Full Mode Art (Continuous 360-deg Spun-Metal Artwork)
+    // =========================================================================
+    if (u_mode == 1 || u_mode == 2) {
+        float spun_rings = sin(r * 580.0) * 0.022 + sin(r * 240.0) * 0.011;
+        float aniso_lobe = pow(abs(cos(screen_ang * 2.0 - 0.68)), 5.0) * 0.20
+                         + pow(abs(cos(screen_ang + 2.30)), 3.0) * 0.11;
+        vec3 flange_col = surf_col + vec3(spun_rings) + vec3((aniso_lobe + secondary_sheen) * sheen_mult);
+        if (u_finish != 12 && r < 0.435) {
+            flange_col = mix(flange_col, art_label, 0.72);
+        }
+        flange_col *= (1.0 - smoothstep(0.125, 0.086, r) * 0.28);
+
+        vec3 col = flange_col;
+
+        if (u_mode == 1) {
+            // Three 40-deg solid spokes spaced every 120 deg -> three 80-deg open windows
+            float sec = mod(theta + PI, TAU / 3.0) - (PI / 3.0);
+            float half_spoke = 0.34906585; // 20 deg -> 40 deg spoke width
+            float arc_dist = (abs(sec) - half_spoke) * max(r, 0.45);
+            float win_ang = smoothstep(-0.008, 0.008, arc_dist);
+            float win_rad = smoothstep(0.448, 0.460, r) * (1.0 - smoothstep(0.928, 0.940, r));
+            float in_window = win_ang * win_rad;
+
+            // Double-beveled metallic inner collar ring (0.422 .. 0.456 R)
+            float collar_groove = smoothstep(0.007, 0.0, abs(r - 0.426));
+            float collar_ridge  = smoothstep(0.009, 0.0, abs(r - 0.444));
+            col -= vec3(collar_groove * 0.22);
+            col = mix(col, col + vec3(0.24), collar_ridge * (1.0 - in_window));
+
+            // Die-cut metallic chamfer along the 3 cutout window borders
+            float spoke_bevel = smoothstep(0.018, 0.003, abs(arc_dist)) * win_rad;
+            float inner_arc_bevel = smoothstep(0.014, 0.002, abs(r - 0.456)) * win_ang;
+            float outer_arc_bevel = smoothstep(0.014, 0.002, abs(r - 0.934)) * win_ang;
+            float key_light = 0.55 + 0.45 * cos(screen_ang + 2.30);
+            vec3 bevel_tint = mix(vec3(0.68, 0.71, 0.76), u_col2 + vec3(0.25), 0.35) * key_light;
+
+            // Pitch-black recessed tape chamber + live conserved MATTE-BLACK wound magnetic tape
+            vec3 chamber_rgb = vec3(0.016, 0.018, 0.024) * (0.75 + 0.25 * smoothstep(0.94, 0.50, r));
+
+            float in_tape = smoothstep(0.454, 0.462, r) * (1.0 - smoothstep(u_tape_r - 0.007, u_tape_r + 0.007, r));
+            float layer_idx = floor((r - 0.455) * 115.0);
+            float layer_hash = hash21(vec2(layer_idx, 7.3));
+            float fine_windings = sin(r * 720.0) * 0.5 + 0.5;
+            float tape_aniso = pow(abs(cos(screen_ang * 2.0 - 0.62)), 6.0) * 0.115
+                             + pow(abs(cos(screen_ang + 2.25)), 4.0) * 0.055;
+            float base_graphite = mix(0.055, 0.132, fine_windings * 0.65 + layer_hash * 0.35);
+            vec3 black_tape_rgb = vec3(base_graphite, base_graphite * 1.02, base_graphite * 1.08) + vec3(tape_aniso);
+
+            // Crisp outer black-tape winding lip + rotating silver splice/leader tick
+            float tape_lip = smoothstep(0.011, 0.001, abs(r - u_tape_r + 0.005)) * step(0.485, u_tape_r);
+            black_tape_rgb += vec3(0.20, 0.21, 0.24) * tape_lip;
+            float splice_r = mix(0.47, u_tape_r, 0.68);
+            float splice = smoothstep(0.010, 0.001, abs(r - splice_r))
+                         * smoothstep(0.16, 0.02, abs(mod(theta + PI + 0.55, TAU) - PI))
+                         * step(0.54, u_tape_r);
+            black_tape_rgb = mix(black_tape_rgb, vec3(0.52, 0.55, 0.60), splice * 0.65);
+
+            vec3 window_rgb = mix(chamber_rgb, black_tape_rgb, in_tape);
+            col = mix(col, window_rgb, in_window);
+            col = mix(col, bevel_tint, clamp((spoke_bevel + inner_arc_bevel + outer_arc_bevel) * 0.72, 0.0, 0.85));
+        }
+
+        // Outer machined metallic bezel rim (0.938 .. 0.992 R)
+        float in_rim = smoothstep(0.934, 0.943, r);
+        float rim_t = clamp((r - 0.938) / 0.052, 0.0, 1.0);
+        float rim_prof = sin(rim_t * PI);
+        float rim_light = 0.74 + 0.28 * cos(screen_ang + 2.30) + 0.04 * sin(screen_ang * 7.0);
+        vec3 rim_metal = mix(vec3(0.66, 0.69, 0.74), u_col2 * 0.55 + vec3(0.45), 0.28)
+                       * (0.52 + 0.68 * rim_prof) * rim_light;
+        col = mix(col, rim_metal, in_rim);
+        col *= (1.0 - smoothstep(0.006, 0.0, abs(r - 0.937)) * 0.45);
+
+        // Center 3-slot machined steel spindle hub (0.000 .. 0.092 R)
+        if (r < 0.096) {
+            float hub_mask = 1.0 - smoothstep(0.086, 0.095, r);
+            float hub_dome = 0.68 + 0.34 * cos(screen_ang + 2.25);
+            vec3 hub_col = vec3(0.74, 0.77, 0.82) * hub_dome;
+            hub_col *= (1.0 - smoothstep(0.080, 0.090, r) * 0.48);
+
+            float slot_sec = mod(theta + PI, TAU / 3.0) - (PI / 3.0);
+            float slot_arc = abs(slot_sec) * max(r, 0.03);
+            float in_slot = (1.0 - smoothstep(0.007, 0.012, slot_arc))
+                          * smoothstep(0.024, 0.030, r)
+                          * (1.0 - smoothstep(0.072, 0.079, r));
+            hub_col = mix(hub_col, vec3(0.10, 0.11, 0.14), in_slot);
+
+            float center_pin = 1.0 - smoothstep(0.023, 0.029, r);
+            hub_col = mix(hub_col, vec3(0.05, 0.06, 0.08), center_pin);
+            col = mix(col, hub_col, hub_mask);
+        }
+
+        float edge_aa = 1.0 - smoothstep(0.978, 0.992, r);
+        frag_color = vec4(col, edge_aa);
+        return;
+    }
+
+    // =========================================================================
+    // MODE 0: TURNTABLE VINYL PLATTER
+    // =========================================================================
+    if (r < 0.026) discard;
+
+    vec3 col = surf_col;
+    float alpha = surf_alpha;
     if (r > 0.38 && r < 0.96) {
         col += vec3((bow_tie + secondary_sheen) * sheen_mult);
     }
@@ -671,15 +841,32 @@ impl VinylGlShader {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn paint(
         &self,
         gl: &glow::Context,
         angle: f32,
         finish_id: i32,
+        mode: i32,
+        tape_r: f32,
         colors: [[f32; 3]; 3],
         album_tex: Option<glow::Texture>,
     ) {
         unsafe {
+            let prev_prog =
+                std::num::NonZeroU32::new(gl.get_parameter_i32(glow::CURRENT_PROGRAM) as u32)
+                    .map(glow::NativeProgram);
+            let prev_active_tex = gl.get_parameter_i32(glow::ACTIVE_TEXTURE) as u32;
+            gl.active_texture(glow::TEXTURE0);
+            let prev_tex0 =
+                std::num::NonZeroU32::new(gl.get_parameter_i32(glow::TEXTURE_BINDING_2D) as u32)
+                    .map(glow::NativeTexture);
+            let prev_blend = gl.is_enabled(glow::BLEND);
+            let prev_src_rgb = gl.get_parameter_i32(glow::BLEND_SRC_RGB) as u32;
+            let prev_dst_rgb = gl.get_parameter_i32(glow::BLEND_DST_RGB) as u32;
+            let prev_src_a = gl.get_parameter_i32(glow::BLEND_SRC_ALPHA) as u32;
+            let prev_dst_a = gl.get_parameter_i32(glow::BLEND_DST_ALPHA) as u32;
+
             gl.use_program(Some(self.program));
             gl.enable(glow::BLEND);
             gl.blend_func(glow::SRC_ALPHA, glow::ONE_MINUS_SRC_ALPHA);
@@ -687,12 +874,13 @@ impl VinylGlShader {
             let loc = |name: &str| gl.get_uniform_location(self.program, name);
             gl.uniform_1_f32(loc("u_angle").as_ref(), angle);
             gl.uniform_1_i32(loc("u_finish").as_ref(), finish_id);
+            gl.uniform_1_i32(loc("u_mode").as_ref(), mode);
+            gl.uniform_1_f32(loc("u_tape_r").as_ref(), tape_r);
             gl.uniform_3_f32_slice(loc("u_col0").as_ref(), &colors[0]);
             gl.uniform_3_f32_slice(loc("u_col1").as_ref(), &colors[1]);
             gl.uniform_3_f32_slice(loc("u_col2").as_ref(), &colors[2]);
 
             if let Some(tex) = album_tex {
-                gl.active_texture(glow::TEXTURE0);
                 gl.bind_texture(glow::TEXTURE_2D, Some(tex));
                 gl.uniform_1_i32(loc("u_album_tex").as_ref(), 0);
                 gl.uniform_1_i32(loc("u_has_tex").as_ref(), 1);
@@ -703,7 +891,14 @@ impl VinylGlShader {
             gl.bind_vertex_array(Some(self.vao));
             gl.draw_arrays(glow::TRIANGLE_STRIP, 0, 4);
             gl.bind_vertex_array(None);
-            gl.use_program(None);
+
+            gl.bind_texture(glow::TEXTURE_2D, prev_tex0);
+            gl.active_texture(prev_active_tex);
+            gl.blend_func_separate(prev_src_rgb, prev_dst_rgb, prev_src_a, prev_dst_a);
+            if !prev_blend {
+                gl.disable(glow::BLEND);
+            }
+            gl.use_program(prev_prog);
         }
     }
 }
@@ -724,7 +919,7 @@ unsafe fn compile_shader(gl: &glow::Context, kind: u32, src: &str) -> glow::Shad
 pub fn wrap_angle_delta(a0: f32, a1: f32) -> f32 {
     let mut d = a1 - a0;
     while d > std::f32::consts::PI { d -= TAU; }
-    while d < -std::f32::consts::PI { d += TAU; }
+    while d < -std::f32::consts::PI { d -= TAU; }
     d
 }
 

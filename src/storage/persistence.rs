@@ -1,12 +1,70 @@
 use std::collections::HashMap;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
+use std::sync::OnceLock;
 use serde::{Deserialize, Serialize};
 use crate::audio::peq::PeqConfig;
 use crate::library::LibrarySortMode;
 use crate::storage::secure_vault::SecureSecrets;
 
 pub const PRODUCTION_CLEAN_BUILD: u32 = 103;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PortableStorageStatus {
+    /// Standard OS user profile directory (`%APPDATA%\ReChordPC` on Windows,
+    /// `~/Library/Application Support/ReChordPC` on macOS, `~/.config/ReChordPC` on Linux).
+    Standard(PathBuf),
+    /// Active portable storage (`data/` folder beside `rechord.exe` or `ReChord.app`).
+    PortableActive(PathBuf),
+    /// `portable.txt` was detected, but macOS Gatekeeper App Translocation launched
+    /// `ReChord.app` from a randomized read-only `/AppTranslocation/<UUID>/d/` mount
+    /// (typically because the unzipped app was opened directly inside `Downloads`).
+    /// Safely falls back to the standard user profile directory until the user moves
+    /// `ReChord.app` to another folder.
+    TranslocatedFallback {
+        fallback_dir: PathBuf,
+        translocated_exe: PathBuf,
+    },
+    /// `portable.txt` was detected, but the surrounding directory/volume is read-only
+    /// (for example, launched directly from a mounted `.dmg` under `/Volumes/`).
+    /// Safely falls back to the standard user profile directory.
+    ReadOnlyFallback {
+        fallback_dir: PathBuf,
+        attempted_dir: PathBuf,
+    },
+}
+
+impl PortableStorageStatus {
+    pub fn active_dir(&self) -> &Path {
+        match self {
+            Self::Standard(dir) | Self::PortableActive(dir) => dir.as_path(),
+            Self::TranslocatedFallback { fallback_dir, .. }
+            | Self::ReadOnlyFallback { fallback_dir, .. } => fallback_dir.as_path(),
+        }
+    }
+
+    pub fn is_portable_active(&self) -> bool {
+        matches!(self, Self::PortableActive(_))
+    }
+
+    pub fn is_translocated(&self) -> bool {
+        matches!(self, Self::TranslocatedFallback { .. })
+    }
+
+    pub fn fallback_warning(&self) -> Option<String> {
+        match self {
+            Self::TranslocatedFallback { .. } => Some(
+                "Portable mode paused by macOS App Translocation: move ReChord.app out of Downloads (for example to Desktop, Applications, or a USB drive) in Finder to enable portable data/ storage beside the app."
+                    .into(),
+            ),
+            Self::ReadOnlyFallback { attempted_dir, .. } => Some(format!(
+                "Portable mode paused because \"{}\" is on a read-only volume: move ReChord to a writable folder or drive to enable portable data/ storage.",
+                attempted_dir.display()
+            )),
+            Self::Standard(_) | Self::PortableActive(_) => None,
+        }
+    }
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SavedPeqPreset { pub name: String, pub path: PathBuf, pub content: String }
@@ -26,6 +84,15 @@ pub struct AppConfig {
     pub layout_is_poster: bool,
     #[serde(default)]
     pub layout_is_cassette: bool,
+    /// Off by default: uses the unified stylized simplified tonearm and OpenGL
+    /// diagonal cassette reels (with matte-black tape) matching the mobile app.
+    /// Turning this on in Settings restores `tonearm_flat.png` and `flanges_mechanism.png`.
+    #[serde(default)]
+    pub photorealistic_playback: bool,
+    /// Cassette face mode: `false` (default) = Visible spools (partial art with black
+    /// magnetic tape), `true` = Full mode art (continuous 360-degree spun-metal art).
+    #[serde(default)]
+    pub cassette_full_art: bool,
     pub lyrics_offset_ms: i32,
     #[serde(default = "default_true")]
     pub romanize_cjk_lyrics: bool,
@@ -54,12 +121,12 @@ pub struct AppConfig {
     pub clean_state_build: u32,
     #[serde(default)]
     pub downloads_folder: String,
- /// Video downloads are capped at 720p by default (set false for best available).
- #[serde(default = "default_true")] pub video_quality_cap_720p: bool,
- /// Music video playback is off by default: video results play their audio
- /// track only. Turning this on in Settings restores the video stage.
- #[serde(default)]
- pub video_playback_enabled: bool,
+    /// Video downloads are capped at 720p by default (set false for best available).
+    #[serde(default = "default_true")] pub video_quality_cap_720p: bool,
+    /// Music video playback is off by default: video results play their audio
+    /// track only. Turning this on in Settings restores the video stage.
+    #[serde(default)]
+    pub video_playback_enabled: bool,
     #[serde(default)]
     pub tidal_manifest_url: String,
     #[serde(default)]
@@ -102,7 +169,7 @@ impl Default for AppConfig {
             active_device_id: None, prefer_exclusive_usb: true, release_exclusive_on_pause: true,
             per_dac_volume: HashMap::new(), dac_lead_in_silence_ms: 400, vinyl_full_disc_mode: true,
             vinyl_finish_index: 12, vinyl_color_mode_index: 0, vinyl_custom_color: [0.35, 0.24, 0.72],
-            layout_is_poster: false, layout_is_cassette: false, lyrics_offset_ms: 0, romanize_cjk_lyrics: true,
+            layout_is_poster: false, layout_is_cassette: false, photorealistic_playback: false, cassette_full_art: false, lyrics_offset_ms: 0, romanize_cjk_lyrics: true,
             library_sort_mode: LibrarySortMode::TitleAsc, listen_together_enabled: true,
             accounts_v09_reset_done: false, accounts_v093_reset_done: false, prefinal_v096_reset_done: false,
             prefinal_v097_reset_done: false, clean_state_build: 0, listen_together_port: 48731,
@@ -128,8 +195,13 @@ impl AppConfig {
         migrated
     }
     pub fn effective_downloads_dir(&self) -> PathBuf {
-        if !self.downloads_folder.trim().is_empty() { PathBuf::from(self.downloads_folder.trim()) }
-        else { dirs::download_dir().or_else(dirs::audio_dir).unwrap_or_else(data_root_dir).join("Music").join("ReChord") }
+        if !self.downloads_folder.trim().is_empty() {
+            PathBuf::from(self.downloads_folder.trim())
+        } else if is_portable_active() {
+            data_root_dir().join("Downloads")
+        } else {
+            dirs::download_dir().or_else(dirs::audio_dir).unwrap_or_else(data_root_dir).join("Music").join("ReChord")
+        }
     }
     pub fn effective_downloads_dir_for(&self, watched_folders: &[String]) -> PathBuf {
         if !self.downloads_folder.trim().is_empty() { return PathBuf::from(self.downloads_folder.trim()); }
@@ -138,12 +210,175 @@ impl AppConfig {
     }
 }
 
-pub fn data_root_dir() -> PathBuf {
-    let root = dirs::config_dir().unwrap_or_else(|| PathBuf::from(".")).join("ReChordPC");
+/// Returns true if `path` lies inside a macOS Gatekeeper App Translocation mount
+/// (e.g. `/private/var/folders/.../T/AppTranslocation/<UUID>/d/ReChord.app/...`).
+pub fn is_macos_app_translocated_path(path: &Path) -> bool {
+    for comp in path.components() {
+        if let Component::Normal(seg) = comp {
+            if seg.to_string_lossy().eq_ignore_ascii_case("AppTranslocation") {
+                return true;
+            }
+        }
+    }
+    let normalized = path.to_string_lossy().replace('\\', "/");
+    normalized
+        .split('/')
+        .any(|seg| seg.eq_ignore_ascii_case("AppTranslocation"))
+}
+
+/// If `exe_path` points to a binary inside a macOS `.app` bundle
+/// (`<Parent>/<Name>.app/Contents/MacOS/<exe>`), returns `<Parent>/<Name>.app`.
+pub fn locate_macos_app_bundle(exe_path: &Path) -> Option<PathBuf> {
+    let macos_dir = exe_path.parent()?;
+    if !macos_dir.file_name()?.to_string_lossy().eq_ignore_ascii_case("MacOS") {
+        return None;
+    }
+    let contents_dir = macos_dir.parent()?;
+    if !contents_dir.file_name()?.to_string_lossy().eq_ignore_ascii_case("Contents") {
+        return None;
+    }
+    let app_bundle = contents_dir.parent()?;
+    let is_app = app_bundle
+        .extension()
+        .map(|ext| ext.to_string_lossy().eq_ignore_ascii_case("app"))
+        .unwrap_or(false);
+    if is_app {
+        Some(app_bundle.to_path_buf())
+    } else {
+        None
+    }
+}
+
+/// Checks whether a `portable.txt` marker is active for `exe_path` and returns
+/// the target portable `data/` directory if found:
+/// - macOS `.app` bundle (`ReChord.app/Contents/MacOS/rechord`): checks both
+///   `ReChord.app/Contents/Resources/portable.txt` (sealed by `macos/bundle.sh`)
+///   and `<bundle_parent>/portable.txt` (external toggle beside `ReChord.app`),
+///   returning `<bundle_parent>/data`.
+/// - Standalone binary (`rechord.exe` / `rechord`): checks `<exe_dir>/portable.txt`,
+///   returning `<exe_dir>/data`.
+pub fn detect_portable_data_candidate(exe_path: &Path) -> Option<PathBuf> {
+    if let Some(app_bundle) = locate_macos_app_bundle(exe_path) {
+        let bundle_parent = app_bundle.parent()?;
+        let bundled_marker = app_bundle.join("Contents").join("Resources").join("portable.txt");
+        let sibling_marker = bundle_parent.join("portable.txt");
+        if bundled_marker.is_file() || sibling_marker.is_file() {
+            return Some(bundle_parent.join("data"));
+        }
+    }
+    let exe_dir = exe_path.parent()?;
+    if exe_dir.join("portable.txt").is_file() {
+        return Some(exe_dir.join("data"));
+    }
+    None
+}
+
+fn ensure_data_subdirs(root: &Path) {
     let _ = fs::create_dir_all(root.join("peq_presets"));
     let _ = fs::create_dir_all(root.join("cache"));
+}
+
+fn probe_portable_dir_writable(dir: &Path) -> bool {
+    if fs::create_dir_all(dir.join("peq_presets")).is_err() {
+        return false;
+    }
+    if fs::create_dir_all(dir.join("cache")).is_err() {
+        return false;
+    }
+    let probe = dir.join(format!(".rechord_write_probe_{}", std::process::id()));
+    match fs::write(&probe, b"ok") {
+        Ok(()) => {
+            let _ = fs::remove_file(&probe);
+            true
+        }
+        Err(_) => false,
+    }
+}
+
+/// Resolves the active storage directory and `PortableStorageStatus` for a given
+/// executable path and standard OS profile fallback root.
+pub fn resolve_storage_for_exe(
+    exe_path: &Path,
+    raw_exe_path: Option<&Path>,
+    standard_root: &Path,
+) -> PortableStorageStatus {
+    let candidate = detect_portable_data_candidate(exe_path)
+        .or_else(|| raw_exe_path.and_then(detect_portable_data_candidate));
+
+    if let Some(portable_dir) = candidate {
+        let translocated = is_macos_app_translocated_path(exe_path)
+            || raw_exe_path.map_or(false, is_macos_app_translocated_path);
+        if translocated {
+            ensure_data_subdirs(standard_root);
+            return PortableStorageStatus::TranslocatedFallback {
+                fallback_dir: standard_root.to_path_buf(),
+                translocated_exe: raw_exe_path.unwrap_or(exe_path).to_path_buf(),
+            };
+        }
+
+        if probe_portable_dir_writable(&portable_dir) {
+            return PortableStorageStatus::PortableActive(portable_dir);
+        }
+
+        ensure_data_subdirs(standard_root);
+        return PortableStorageStatus::ReadOnlyFallback {
+            fallback_dir: standard_root.to_path_buf(),
+            attempted_dir: portable_dir,
+        };
+    }
+
+    ensure_data_subdirs(standard_root);
+    PortableStorageStatus::Standard(standard_root.to_path_buf())
+}
+
+pub fn standard_profile_dir() -> PathBuf {
+    #[cfg(target_os = "macos")]
+    {
+        dirs::data_dir()
+            .or_else(dirs::config_dir)
+            .unwrap_or_else(|| PathBuf::from("."))
+            .join("ReChordPC")
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        dirs::config_dir()
+            .unwrap_or_else(|| PathBuf::from("."))
+            .join("ReChordPC")
+    }
+}
+
+static STORAGE_STATUS: OnceLock<PortableStorageStatus> = OnceLock::new();
+
+pub fn portable_storage_status() -> &'static PortableStorageStatus {
+    STORAGE_STATUS.get_or_init(|| {
+        let standard = standard_profile_dir();
+        match std::env::current_exe() {
+            Ok(raw_exe) => {
+                let canon_exe = fs::canonicalize(&raw_exe).unwrap_or_else(|_| raw_exe.clone());
+                resolve_storage_for_exe(&canon_exe, Some(&raw_exe), &standard)
+            }
+            Err(_) => {
+                ensure_data_subdirs(&standard);
+                PortableStorageStatus::Standard(standard)
+            }
+        }
+    })
+}
+
+pub fn is_portable_active() -> bool {
+    portable_storage_status().is_portable_active()
+}
+
+pub fn is_portable_translocated() -> bool {
+    portable_storage_status().is_translocated()
+}
+
+pub fn data_root_dir() -> PathBuf {
+    let root = portable_storage_status().active_dir().to_path_buf();
+    ensure_data_subdirs(&root);
     root
 }
+
 pub fn config_file_path() -> PathBuf { data_root_dir().join("config.json") }
 pub fn library_file_path() -> PathBuf { data_root_dir().join("library.json") }
 pub fn addons_file_path() -> PathBuf { data_root_dir().join("addons.json") }

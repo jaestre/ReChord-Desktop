@@ -89,9 +89,9 @@ fn load_window_icon() -> std::sync::Arc<egui::IconData> {
 }
 
 #[cfg(feature = "tts")]
-const BUILD_TITLE: &str = "ReChord PC v1.10";
+const BUILD_TITLE: &str = "ReChord PC v1.11";
 #[cfg(not(feature = "tts"))]
-const BUILD_TITLE: &str = "ReChord PC v1.10";
+const BUILD_TITLE: &str = "ReChord PC v1.11";
 
 fn main() -> eframe::Result<()> {
  let options = eframe::NativeOptions {
@@ -441,6 +441,8 @@ impl ReChordApp {
  vinyl.finish = VinylFinish::from_index(config.vinyl_finish_index);
  vinyl.color_mode = VinylColorMode::from_index(config.vinyl_color_mode_index);
  vinyl.custom_color = config.vinyl_custom_color;
+ vinyl.photorealistic = config.photorealistic_playback;
+ vinyl.cassette_full_art = config.cassette_full_art;
 
  let layout = if config.layout_is_cassette {
  PlayerLayout::Cassette
@@ -1659,6 +1661,8 @@ impl ReChordApp {
  self.config.vinyl_finish_index = self.vinyl.finish as usize;
  self.config.vinyl_color_mode_index = self.vinyl.color_mode as usize;
  self.config.vinyl_custom_color = self.vinyl.custom_color;
+ self.config.photorealistic_playback = self.vinyl.photorealistic;
+ self.config.cassette_full_art = self.vinyl.cassette_full_art;
  self.config.layout_is_poster = self.layout == PlayerLayout::Poster;
  self.config.layout_is_cassette = self.layout == PlayerLayout::Cassette;
  self.config.library_sort_mode = self.library_ui.sort_mode;
@@ -4581,6 +4585,7 @@ impl eframe::App for ReChordApp {
  shuffle: self.player.shuffle, repeat_mode: self.player.repeat, progress_01,
  elapsed_str: &elapsed_str, duration_str: &duration_str, volume_01: self.player.volume_01,
  full_disc_mode: self.config.vinyl_full_disc_mode,
+ cassette_full_art: self.vinyl.cassette_full_art,
  listen_together_active: self.listen_together.role != ListenRole::Idle,
  };
  let actions = match self.layout {
@@ -4611,6 +4616,11 @@ impl eframe::App for ReChordApp {
  }
  if actions.toggle_layout {
  self.layout = self.layout.toggle();
+ self.persist_config();
+ }
+ if let Some(full_art) = actions.set_cassette_full_art {
+ self.vinyl.cassette_full_art = full_art;
+ self.config.cassette_full_art = full_art;
  self.persist_config();
  }
  if let Some(lay) = actions.set_layout {
@@ -5085,6 +5095,8 @@ impl eframe::App for ReChordApp {
  self.player.release_exclusive_on_pause =
  self.config.release_exclusive_on_pause;
  self.player.lead_in_silence_ms = self.config.dac_lead_in_silence_ms;
+ self.vinyl.photorealistic = self.config.photorealistic_playback;
+ self.vinyl.cassette_full_art = self.config.cassette_full_art;
  self.persist_config();
  self.refresh_palette();
  }
@@ -5318,6 +5330,8 @@ impl eframe::App for ReChordApp {
  self.vinyl.finish,
  self.vinyl.color_mode,
  self.vinyl.custom_color,
+ self.vinyl.photorealistic,
+ self.vinyl.cassette_full_art,
  );
  show_vinyl_appearance_modal(
  ctx,
@@ -5383,6 +5397,8 @@ impl eframe::App for ReChordApp {
  self.vinyl.finish,
  self.vinyl.color_mode,
  self.vinyl.custom_color,
+ self.vinyl.photorealistic,
+ self.vinyl.cassette_full_art,
  ) != before_finish
  {
  self.persist_config();

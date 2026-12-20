@@ -4,10 +4,12 @@ use egui::{Align2, Color32, CornerRadius, FontId, Margin, Pos2, Rect, Sense, Str
 use crate::ui::theme::AdaptivePalette;
 use crate::ui::vinyl_renderer::{VinylColorMode, VinylEngine, VinylFinish};
 
-/// 1:1 desktop port of the `Vinyl.zip` Vinyl Appearance customization view:
-/// - Large live spinning preview card with rigid pivoting tonearm
+/// Desktop Vinyl & Cassette Appearance customization modal:
+/// - Side-by-side live GPU preview card showing BOTH the Turntable (simplified default vs
+///   photorealistic tonearm) and the OpenGL Cassette Reel (Visible Black-Tape Spools vs Full Art)
+/// - Cassette reel mode toggle (`Visible spools | Full mode art`) + `Photorealistic playback` switch
 /// - 3-segment color mode pill (`Black | Match album art | Custom`) + RGB swatch picker
-/// - 3-column grid of ALL 16 record finishes with live GPU preview thumbnails
+/// - 3-column grid of ALL 16 finishes with live GPU preview thumbnails
 pub fn show_vinyl_appearance_modal(
     ctx: &egui::Context,
     open: &mut bool,
@@ -31,7 +33,7 @@ pub fn show_vinyl_appearance_modal(
         .collapsible(false)
         .resizable(false)
         .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
-        .fixed_size(Vec2::new(470.0, 680.0))
+        .fixed_size(Vec2::new(470.0, 716.0))
         .frame(
             egui::Frame::window(&ctx.style())
                 .fill(Color32::TRANSPARENT)
@@ -41,107 +43,167 @@ pub fn show_vinyl_appearance_modal(
         )
         .show(ctx, |ui| {
             crate::ui::glass_shell::show_modal_glass_body(ui, 24, Margin::same(20), |ui| {
-            // Header
-            ui.horizontal(|ui| {
-                ui.label(
-                    egui::RichText::new("Vinyl appearance")
-                        .size(22.0)
-                        .strong()
-                        .color(Color32::WHITE),
-                );
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui
-                        .add(
-                            egui::Button::new(egui::RichText::new("Done").size(13.0).strong())
-                                .corner_radius(CornerRadius::same(14)),
-                        )
-                        .clicked()
-                    {
-                        *open = false;
-                    }
-                });
-            });
-
-            ui.add_space(12.0);
-
-            // 1. Live Turntable Preview Card
-            crate::ui::glass_shell::show_glass_frame(
-                ui,
-                20,
-                crate::ui::glass_renderer::GlassTier::ModalCard,
-                Margin::ZERO,
-                None,
-                |ui| {
-                    let (preview_rect, _) =
-                        ui.allocate_exact_size(Vec2::new(430.0, 224.0), Sense::hover());
-                    let disc_r = 92.0;
-                    let disc_center = Pos2::new(preview_rect.center().x - 16.0, preview_rect.center().y);
-                    let disc_rect = Rect::from_center_size(disc_center, Vec2::splat(disc_r * 2.0));
-                    vinyl.paint_disc_in_rect(ui, disc_rect, None, None, album_cols, album_gl_tex);
-                    vinyl.paint_rigid_tonearm(ui.painter(), disc_center, disc_r);
-                });
-
-            ui.add_space(14.0);
-
-            // 2. 3-Segment Color Mode Selector: Black | Match album art | Custom
-            crate::ui::glass_shell::show_glass_frame(
-                ui,
-                14,
-                crate::ui::glass_renderer::GlassTier::ModalCard,
-                Margin::same(4),
-                None,
-                |ui| {
-                    ui.columns(3, |cols| {
-                        for (idx, mode) in VinylColorMode::ALL.iter().enumerate() {
-                            let selected = vinyl.color_mode == *mode;
-                            let btn = egui::Button::new(
-                                egui::RichText::new(mode.label())
-                                    .size(13.0)
-                                    .strong()
-                                    .color(if selected {
-                                        Color32::WHITE
-                                    } else {
-                                        Color32::from_gray(155)
-                                    }),
+                // Header
+                ui.horizontal(|ui| {
+                    ui.label(
+                        egui::RichText::new("Playback appearance")
+                            .size(21.0)
+                            .strong()
+                            .color(Color32::WHITE),
+                    );
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui
+                            .add(
+                                egui::Button::new(egui::RichText::new("Done").size(13.0).strong())
+                                    .corner_radius(CornerRadius::same(14)),
                             )
-                            .fill(if selected {
-                                Color32::from_rgb(44, 44, 52)
-                            } else {
-                                Color32::TRANSPARENT
-                            })
-                            .corner_radius(CornerRadius::same(10));
-
-                            if cols[idx]
-                                .add_sized(Vec2::new(cols[idx].available_width(), 32.0), btn)
-                                .clicked()
-                            {
-                                vinyl.color_mode = *mode;
-                            }
+                            .clicked()
+                        {
+                            *open = false;
                         }
                     });
                 });
 
-            if vinyl.color_mode == VinylColorMode::Custom {
-                ui.add_space(8.0);
+                ui.add_space(10.0);
+
+                // 1. Live Dual Preview Card: Turntable + Tonearm (left) & OpenGL Cassette Reel (right)
+                crate::ui::glass_shell::show_glass_frame(
+                    ui,
+                    20,
+                    crate::ui::glass_renderer::GlassTier::ModalCard,
+                    Margin::ZERO,
+                    None,
+                    |ui| {
+                        let (preview_rect, _) =
+                            ui.allocate_exact_size(Vec2::new(430.0, 214.0), Sense::hover());
+                        let r = 74.0;
+                        let cy = preview_rect.center().y - 6.0;
+
+                        let disc_center = Pos2::new(preview_rect.left() + 100.0, cy);
+                        let disc_rect = Rect::from_center_size(disc_center, Vec2::splat(r * 2.0));
+                        vinyl.paint_disc_in_rect(ui, disc_rect, None, None, album_cols, album_gl_tex);
+                        vinyl.paint_rigid_tonearm(ui.painter(), disc_center, r);
+
+                        let reel_center = Pos2::new(preview_rect.right() - 96.0, cy);
+                        let reel_rect = Rect::from_center_size(reel_center, Vec2::splat(r * 2.0));
+                        vinyl.paint_cassette_reel_in_rect(
+                            ui,
+                            reel_rect,
+                            None,
+                            vinyl.spin_accum_rad * 1.9,
+                            0.62,
+                            vinyl.cassette_full_art,
+                            album_cols,
+                            album_gl_tex,
+                        );
+
+                        ui.painter().text(
+                            Pos2::new(disc_center.x, preview_rect.bottom() - 14.0),
+                            Align2::CENTER_CENTER,
+                            "Vinyl + Tonearm",
+                            FontId::proportional(11.0),
+                            Color32::from_gray(175),
+                        );
+                        ui.painter().text(
+                            Pos2::new(reel_center.x, preview_rect.bottom() - 14.0),
+                            Align2::CENTER_CENTER,
+                            if vinyl.cassette_full_art {
+                                "Cassette · Full Art"
+                            } else {
+                                "Cassette · Visible Spools"
+                            },
+                            FontId::proportional(11.0),
+                            Color32::from_gray(175),
+                        );
+                    },
+                );
+
+                ui.add_space(10.0);
+
+                // 1b. Cassette Art Mode & Photorealistic Playback Toggle
                 ui.horizontal(|ui| {
-                    ui.label(egui::RichText::new("Custom vinyl press color:").size(12.5).color(Color32::from_gray(190)));
-                    ui.color_edit_button_rgb(&mut vinyl.custom_color);
+                    ui.label(egui::RichText::new("Cassette:").size(12.5).color(Color32::from_gray(195)));
+                    if ui
+                        .selectable_label(!vinyl.cassette_full_art, "Visible spools")
+                        .clicked()
+                    {
+                        vinyl.cassette_full_art = false;
+                    }
+                    if ui
+                        .selectable_label(vinyl.cassette_full_art, "Full mode art")
+                        .clicked()
+                    {
+                        vinyl.cassette_full_art = true;
+                    }
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.checkbox(&mut vinyl.photorealistic, "Photorealistic playback");
+                    });
                 });
-            }
 
-            ui.add_space(14.0);
-            ui.label(
-                egui::RichText::new("Record finish (16 styles)")
-                    .size(15.0)
-                    .strong()
-                    .color(Color32::WHITE),
-            );
-            ui.add_space(8.0);
+                ui.add_space(10.0);
 
-            // 3. Scrollable 3-Column Grid of All 16 Finishes from Vinyl.zip
-            egui::ScrollArea::vertical()
-                .max_height(280.0)
-                .show(ui, |ui| {
+                // 2. 3-Segment Color Mode Selector: Black | Match album art | Custom
+                crate::ui::glass_shell::show_glass_frame(
+                    ui,
+                    14,
+                    crate::ui::glass_renderer::GlassTier::ModalCard,
+                    Margin::same(4),
+                    None,
+                    |ui| {
+                        ui.columns(3, |cols| {
+                            for (idx, mode) in VinylColorMode::ALL.iter().enumerate() {
+                                let selected = vinyl.color_mode == *mode;
+                                let btn = egui::Button::new(
+                                    egui::RichText::new(mode.label())
+                                        .size(13.0)
+                                        .strong()
+                                        .color(if selected {
+                                            Color32::WHITE
+                                        } else {
+                                            Color32::from_gray(155)
+                                        }),
+                                )
+                                .fill(if selected {
+                                    Color32::from_rgb(44, 44, 52)
+                                } else {
+                                    Color32::TRANSPARENT
+                                })
+                                .corner_radius(CornerRadius::same(10));
+
+                                if cols[idx]
+                                    .add_sized(Vec2::new(cols[idx].available_width(), 32.0), btn)
+                                    .clicked()
+                                {
+                                    vinyl.color_mode = *mode;
+                                }
+                            }
+                        });
+                    },
+                );
+
+                if vinyl.color_mode == VinylColorMode::Custom {
+                    ui.add_space(8.0);
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            egui::RichText::new("Custom press color:")
+                                .size(12.5)
+                                .color(Color32::from_gray(190)),
+                        );
+                        ui.color_edit_button_rgb(&mut vinyl.custom_color);
+                    });
+                }
+
+                ui.add_space(12.0);
+                ui.label(
+                    egui::RichText::new("Surface finish (all 16 styles, shared by Vinyl & Cassette)")
+                        .size(14.5)
+                        .strong()
+                        .color(Color32::WHITE),
+                );
+                ui.add_space(8.0);
+
+                // 3. Scrollable 3-Column Grid of All 16 Finishes
+                egui::ScrollArea::vertical().max_height(265.0).show(ui, |ui| {
                     let card_w = 132.0;
                     let card_h = 112.0;
                     for row in VinylFinish::ALL.chunks(3) {
@@ -176,16 +238,17 @@ pub fn show_vinyl_appearance_modal(
                                     );
                                 }
 
-                                // Live GPU thumbnail of this exact finish
                                 let thumb_rect = Rect::from_center_size(
                                     Pos2::new(rect.center().x, rect.top() + 44.0),
                                     Vec2::splat(64.0),
                                 );
-                                vinyl.paint_disc_in_rect(
+                                vinyl.paint_cassette_reel_in_rect(
                                     ui,
                                     thumb_rect,
                                     Some(finish),
-                                    Some(0.45),
+                                    0.45,
+                                    0.60,
+                                    vinyl.cassette_full_art,
                                     album_cols,
                                     album_gl_tex,
                                 );

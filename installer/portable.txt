@@ -1,4 +1,7 @@
-This is the portable bitchord. While this file sits next to bitchord.exe, the app keeps
-its settings and caches in the "data" folder here, and updates itself in this folder.
+This is the portable build of ReChord Desktop.
 
-Delete this file to use the normal location (%APPDATA%\bitchord) instead.
+While this file (portable.txt) sits next to rechord.exe, ReChord keeps its settings,
+library database, Peace PEQ presets, downloads, and caches in the "data" folder here.
+Account sign-ins remain encrypted with Windows DPAPI tied to your Windows user login.
+
+Delete portable.txt to use the standard profile location (%APPDATA%\ReChordPC) instead.

@@ -58,6 +58,26 @@ pub fn show_settings_view(
         });
         ui.add_space(6.0);
 
+        if let Some(warn) = crate::storage::persistence::portable_storage_status().fallback_warning() {
+            crate::ui::glass_shell::show_glass_frame(
+                ui,
+                12,
+                crate::ui::glass_renderer::GlassTier::AccentPill,
+                Margin::same(12),
+                Some(Stroke::new(1.0, Color32::from_rgb(245, 178, 72))),
+                |ui| {
+                    ui.set_min_width(ui.available_width());
+                    ui.label(
+                        egui::RichText::new(warn)
+                            .size(12.0)
+                            .strong()
+                            .color(Color32::from_rgb(255, 214, 138)),
+                    );
+                },
+            );
+            ui.add_space(10.0);
+        }
+
         settings_card(ui, "Manage Media Library", |ui| {
             ui.horizontal_wrapped(|ui| {
                 if ui.add(egui::Button::new(egui::RichText::new("Add Folder to library").strong().color(Color32::from_rgb(14, 16, 20))).fill(palette.accent).corner_radius(CornerRadius::same(10))).clicked() { actions.add_music_folder = true; }
@@ -102,10 +122,31 @@ pub fn show_settings_view(
 
         ui.add_space(10.0);
         settings_card(ui, "Vinyl Player & Lyrics Display", |ui| {
+            if ui.checkbox(&mut config.photorealistic_playback, "Photorealistic playback").changed() {
+                actions.config_changed = true;
+            }
+            ui.label(
+                egui::RichText::new("Off (default) uses the unified mobile-style simplified tonearm and OpenGL cassette reels with black magnetic tape; On restores the photographic tonearm and overhead deck renders.")
+                    .size(11.0)
+                    .color(Color32::from_gray(150)),
+            );
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                ui.label(egui::RichText::new("Cassette art mode:").size(12.5).color(Color32::from_gray(190)));
+                if ui.selectable_label(!config.cassette_full_art, "Visible spools (partial art)").clicked() && config.cassette_full_art {
+                    config.cassette_full_art = false;
+                    actions.config_changed = true;
+                }
+                if ui.selectable_label(config.cassette_full_art, "Full mode art").clicked() && !config.cassette_full_art {
+                    config.cassette_full_art = true;
+                    actions.config_changed = true;
+                }
+            });
+            ui.add_space(4.0);
             if ui.checkbox(&mut config.romanize_cjk_lyrics, "Romanize Korean/Japanese lyrics (Hangul to Revised Romanization, Kana to Hepburn)").changed() { actions.config_changed = true; }
             if ui.checkbox(&mut config.vinyl_full_disc_mode, "Show Full Vinyl Disc & Tonearm Gimbal on Desktop").changed() { actions.config_changed = true; }
             ui.add_space(4.0);
-            if ui.add(egui::Button::new(egui::RichText::new("Customize Vinyl Appearance (All 16 Finishes)").color(Color32::from_rgb(14, 16, 20)).strong()).fill(palette.accent).corner_radius(CornerRadius::same(10))).clicked() { actions.open_vinyl_appearance = true; }
+            if ui.add(egui::Button::new(egui::RichText::new("Customize Vinyl & Cassette Appearance (All 16 Finishes)").color(Color32::from_rgb(14, 16, 20)).strong()).fill(palette.accent).corner_radius(CornerRadius::same(10))).clicked() { actions.open_vinyl_appearance = true; }
         });
 
         ui.add_space(10.0);
@@ -284,8 +325,17 @@ pub fn show_settings_view(
                 if ui.checkbox(&mut config.video_playback_enabled, "Enable music video playback").changed() { actions.config_changed = true; }
                 ui.label(egui::RichText::new("Off = video results play their audio track only").size(11.0).color(egui::Color32::from_gray(150)));
             });
-            if config.downloads_folder.trim().is_empty() {
-                ui.label(egui::RichText::new(r"No folder nominated: downloads go to your first Media Library folder, or C:\Users\<user>\Downloads\Music\ReChord.").size(11.0).color(egui::Color32::from_gray(150)));
+            if crate::storage::persistence::is_portable_active() {
+                ui.label(
+                    egui::RichText::new(format!(
+                        "Portable mode active: settings, library, PEQ presets, and caches live in \"{}\".",
+                        crate::storage::persistence::data_root_dir().display()
+                    ))
+                    .size(11.0)
+                    .color(Color32::from_rgb(140, 230, 170)),
+                );
+            } else if config.downloads_folder.trim().is_empty() {
+                ui.label(egui::RichText::new("No folder nominated: downloads go to your first Media Library folder, or Downloads/Music/ReChord.").size(11.0).color(egui::Color32::from_gray(150)));
             }
         });
 

@@ -25,6 +25,8 @@ pub const CASSETTE_VIS_MID_X_FRAC: f32 = 1339.5 / 2720.0;
 pub const CASSETTE_VIS_Y0_FRAC: f32 = 139.0 / 1530.0;
 pub const CASSETTE_VIS_H_FRAC: f32 = 1343.0 / 1530.0;
 pub const CASSETTE_VIS_ASPECT: f32 = 2129.0 / 1343.0;
+/// Symmetric bounding aspect of the default stylized diagonal mobile cassette (`3.64 R` x `3.44 R`).
+pub const STYLIZED_CASSETTE_ASPECT: f32 = 3.64 / 3.44;
 
 /// Exact measured outer bounds of `tonearm_flat.png` in units of vinyl `disc_r` (`R`)
 /// across the full `83.0 deg` (parked) .. `116.31 deg` (inner groove) sweep:
@@ -71,6 +73,14 @@ pub struct NowPlayingMetrics {
 }
 
 pub fn compute_now_playing_metrics(canvas: Rect, full_disc_mode: bool) -> NowPlayingMetrics {
+    compute_now_playing_metrics_with_style(canvas, full_disc_mode, true)
+}
+
+pub fn compute_now_playing_metrics_with_style(
+    canvas: Rect,
+    full_disc_mode: bool,
+    photorealistic_cassette: bool,
+) -> NowPlayingMetrics {
     let cw = canvas.width().max(320.0);
     let ch = canvas.height().max(360.0);
     let cx = canvas.center().x;
@@ -134,10 +144,15 @@ pub fn compute_now_playing_metrics(canvas: Rect, full_disc_mode: bool) -> NowPla
     // -------------------------------------------------------------------------
     // 2. CASSETTE HERO + RIGHT RAIL + LOWER STACK
     // -------------------------------------------------------------------------
+    let eff_cass_aspect = if photorealistic_cassette {
+        CASSETTE_VIS_ASPECT
+    } else {
+        STYLIZED_CASSETTE_ASPECT
+    };
     let max_cass_h = hero_avail_h * 0.96;
     let max_cass_w = (cw - pad_x * 2.0 - rail_gap - btn_diam).max(180.0);
-    let cass_vis_h = max_cass_h.min(max_cass_w / CASSETTE_VIS_ASPECT).max(120.0);
-    let cass_vis_w = cass_vis_h * CASSETTE_VIS_ASPECT;
+    let cass_vis_h = max_cass_h.min(max_cass_w / eff_cass_aspect).max(120.0);
+    let cass_vis_w = cass_vis_h * eff_cass_aspect;
 
     // Place the exact two-spool visual midpoint dead-center on `cx` (matching Search bar);
     // nudge left ONLY if the right vertical button rail would overflow narrow windows.
@@ -162,7 +177,11 @@ pub fn compute_now_playing_metrics(canvas: Rect, full_disc_mode: bool) -> NowPla
 
     let cassette_rail_x = (cassette_visual_rect.right() + rail_gap + btn_diam * 0.5)
         .min(canvas.right() - pad_x - btn_diam * 0.5);
-    let spools_cy = img_top + (746.0 / CASSETTE_SRC_H) * img_h;
+    let spools_cy = if photorealistic_cassette {
+        img_top + (746.0 / CASSETTE_SRC_H) * img_h
+    } else {
+        cassette_visual_rect.center().y
+    };
     let cassette_rail_top = (spools_cy - total_rail_h * 0.5)
         .min(cassette_meta_top - total_rail_h - 6.0 * s)
         .max(canvas.top() + top_pad);
