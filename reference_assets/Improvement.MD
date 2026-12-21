@@ -533,6 +533,11 @@ This section records the complete process that took the UI from the old 1.08b gl
 - Album grid and artist list jump with `scroll_to_rect` to the clicked letter's first row; the virtualised track list keeps its exact-row `vertical_scroll_offset` jump. Because every category uses the same grouping and strip code, they behave identically to Songs.
 - Unit test covers the shared index builder over category-style names (Latin, quoted, Cyrillic, Hangul).
 
+### 5.56 v1.13-Rev2: fixes and the Share snippet (2026-12-21, no cold reset)
+
+- Merged `ReChord-Desktop-v1.13-Rev2` (a true descendant titled v1.13): fixes across the library, Explore, Settings, poster layout, the video module and persistence, the replay experience, plus a new **Share** action - a ShareArrow icon and a share button under the PEQ control in the Now Playing rail that opens the 9:16 story-snippet export.
+- The tree did not compile as shipped: a truncated `ReChordLogoMark` icon arm, an unclosed rail share block referencing undefined `rail_rect` / `slot_h`, and a stray `p` painter reference. All were repaired against the previous working code.
+
 ### 5.43 60 FPS glass clock and the first-letter song index (2026-12-20, no cold reset)
 
 - **60 FPS glass clock:** from the merged `ReChord-Desktop-v1.12` tree - the glass shader animation is locked to a fixed 60 Hz clock (`16,666,667 ns`), with 30 FPS unfocused, 4 FPS on static tabs and 0 FPS idle, reducing glass-mode GPU spikes and crashes.

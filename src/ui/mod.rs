@@ -191,6 +191,45 @@ pub fn layout_menu_with_cassette_mode(
 
 /// v1.08b: circular glass icon button shared by the nav header and the
 /// Explore carousels, so every ‹ › / refresh control looks identical.
+pub const SCROLLBAR_GUTTER: f32 = 18.0;
+
+pub fn play_all_pill_button(ui: &mut egui::Ui, id_salt: &str, label: &str) -> bool {
+    let theme_t = crate::ui::theme::theme_tokens(ui.ctx());
+    let font = egui::FontId::proportional(12.0);
+    let text_w = ui
+        .painter()
+        .layout_no_wrap(label.to_string(), font.clone(), theme_t.text_primary)
+        .size()
+        .x;
+    let size = egui::vec2((text_w + 26.0).max(68.0), 28.0);
+    let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
+    let resp = ui
+        .interact(rect, ui.id().with(id_salt), egui::Sense::click())
+        .on_hover_text(label);
+    let hot = resp.hovered();
+    crate::ui::glass_shell::paint_glass_painter(
+        ui.painter(),
+        rect,
+        14.0,
+        crate::ui::glass_renderer::GlassTier::FloatingChrome,
+        hot,
+    );
+    ui.painter().rect_stroke(
+        rect,
+        egui::CornerRadius::same(14),
+        egui::Stroke::new(1.0, if hot { theme_t.border_hover } else { theme_t.border }),
+        egui::StrokeKind::Inside,
+    );
+    ui.painter().text(
+        rect.center(),
+        egui::Align2::CENTER_CENTER,
+        label,
+        font,
+        if hot { theme_t.text_primary } else { theme_t.text_secondary },
+    );
+    resp.clicked()
+}
+
 pub fn round_glass_button(ui: &mut egui::Ui, id: &str, enabled: bool, glyph: &str, tip: &str) -> bool {
     let theme_t = crate::ui::theme::theme_tokens(ui.ctx());
     let (rect, _) = ui.allocate_exact_size(egui::Vec2::splat(30.0), egui::Sense::hover());

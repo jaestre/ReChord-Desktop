@@ -1,3 +1,4 @@
+pub mod snippet_exporter;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;

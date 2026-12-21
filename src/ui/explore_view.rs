@@ -240,14 +240,14 @@ pub fn show_explore_view(
             let heading = if state.active_curated_label.is_empty() { "Song mixes & Recommendations".to_string() } else { format!("Song mixes · {}", state.active_curated_label) };
             ui.label(egui::RichText::new(heading).size(18.0).strong().color(theme_t.text_primary));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.add_space(5.0);
+                ui.add_space(crate::ui::SCROLLBAR_GUTTER);
                 let total_pages = (state.results.len().max(1) + 11) / 12;
                 if round_glass_button(ui, "mixes_next", total_pages > 1, "›", "Next page") { state.mixes_page = (state.mixes_page + 1) % total_pages; }
                 ui.add_space(3.0);
                 if round_glass_button(ui, "mixes_prev", total_pages > 1, "‹", "Previous page") { state.mixes_page = (state.mixes_page + total_pages - 1) % total_pages; }
-                if !state.results.is_empty() && ui.add(
-                    egui::Button::new(egui::RichText::new("Play all").size(11.5)),
-                ).clicked() { actions.play_all_ytm_results = true; }
+                if !state.results.is_empty() && crate::ui::play_all_pill_button(ui, "explore_play_all", "Play all") {
+                    actions.play_all_ytm_results = true;
+                }
             });
         });
         if !state.status_text.is_empty() { ui.label(egui::RichText::new(&state.status_text).size(12.0).color(palette.accent_soft)); }
@@ -303,7 +303,7 @@ fn section_header_with_arrows(ui: &mut Ui, title: &str, offset: &mut usize, max_
     ui.horizontal(|ui| {
         ui.label(egui::RichText::new(title).size(17.5).strong().color(theme_t.text_primary));
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            ui.add_space(5.0);
+            ui.add_space(crate::ui::SCROLLBAR_GUTTER);
             if let Some(expanded) = view_all { if ui.add(egui::Button::new(egui::RichText::new(if *expanded { "Collapse" } else { "View all" }).size(11.5).color(theme_t.text_secondary)).frame(false)).clicked() { *expanded = !*expanded; } }
             if round_glass_button(ui, "sect_next", max_offset > 0, "›", "More") { if *offset < max_offset { *offset += 1; } else { *offset = 0; } }
             ui.add_space(3.0);

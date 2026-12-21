@@ -441,6 +441,13 @@ impl MediaLibrary {
                     continue;
                 }
                 let path = entry.path();
+                if path.ancestors().skip(1).any(|anc| {
+                    anc.file_name()
+                        .map(|n| n.to_string_lossy().eq_ignore_ascii_case("Snippets"))
+                        .unwrap_or(false)
+                }) {
+                    continue;
+                }
                 let ext = path
                     .extension()
                     .and_then(|e| e.to_str())
