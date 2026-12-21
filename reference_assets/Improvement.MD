@@ -527,6 +527,12 @@ This section records the complete process that took the UI from the old 1.08b gl
 - `ReChord-Desktop-v1.17` is a true descendant (already titled v1.12) and was merged for its fixes. This tree compiled cleanly on the first try.
 - `cargo test --all-targets` PASS (41 tests).
 
+### 5.55 v1.13: the letter index in every category (2026-12-21, no cold reset)
+
+- The side index now shows in every Library category except **Years**, **Genres** and **Playlists**: Songs, Videos, Folders, Recently Added / Recently Played / Most Played through the shared track list (`with_index` flag), and Albums, Artists / Album Artists through the shared `build_name_index` + `letter_index_strip` helpers.
+- Album grid and artist list jump with `scroll_to_rect` to the clicked letter's first row; the virtualised track list keeps its exact-row `vertical_scroll_offset` jump. Because every category uses the same grouping and strip code, they behave identically to Songs.
+- Unit test covers the shared index builder over category-style names (Latin, quoted, Cyrillic, Hangul).
+
 ### 5.43 60 FPS glass clock and the first-letter song index (2026-12-20, no cold reset)
 
 - **60 FPS glass clock:** from the merged `ReChord-Desktop-v1.12` tree - the glass shader animation is locked to a fixed 60 Hz clock (`16,666,667 ns`), with 30 FPS unfocused, 4 FPS on static tabs and 0 FPS idle, reducing glass-mode GPU spikes and crashes.

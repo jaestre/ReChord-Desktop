@@ -2176,6 +2176,9 @@ Source: C:\Users\JAESTER\Downloads\Compressed\Tidal Project 3.13\HOW_IT_WORKS.md
 - **v1.17 fixes merged (2026-12-21, no cold reset):** `ReChord-Desktop-v1.17` (true descendant, titled v1.12) was merged for its fixes; it compiled cleanly this time. `cargo test --all-targets` PASS (41 tests); synced.
 
 
+- **v1.13 letter index everywhere (2026-12-21, no cold reset):** the build title is `ReChord PC v1.13`. The right-side letter index now appears in every Library category except Years, Genres and Playlists: Songs, Videos, Folders, Recently Added / Recently Played / Most Played (track list, gated by a `with_index` flag) and Albums, Artists / Album Artists (grid/list views, sharing `build_name_index` + `letter_index_strip` with the track list so they jump identically - the grid/list scroll to the clicked letter's first row via `scroll_to_rect`). A unit test pins the shared index builder across category-style names (album/artist/Cyrillic/Hangul). `cargo test --all-targets` PASS (42 tests).
+
+
 - **v1.11 60 FPS glass merge + letter index (2026-12-20, no cold reset):** merged `ReChord-Desktop-v1.12` (a true descendant) which adds the fixed 60 Hz glass clock (`16,666,667 ns` frame lock; 30 FPS unfocused, 4 FPS static tabs, 0 when idle) to cut glass-mode GPU spikes and crashes, plus the replay-experience shelf updates. `README.md` was restored from the repo after it had been deleted from disk. The Songs/Videos track list gained a right-side first-letter index: it groups each title's first meaningful character (Latin/Cyrillic/Greek keep their uppercased letter, digits fold to `#`, East Asian scripts group per script as あ 漢 한 ก ا א अ) and jumps the virtual list to the first matching row; it only appears when the list is long enough to need it. v1.10 was retired (local exe, draft release and tag deleted). Rebuilt (`cargo test --all-targets` PASS, 38 tests) and synced.
 
 
