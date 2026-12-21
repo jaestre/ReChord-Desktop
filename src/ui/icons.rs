@@ -649,18 +649,18 @@ pub fn draw_icon(painter: &Painter, kind: IconKind, c: Pos2, r: f32, color: Colo
             painter.line_segment([p256(144.0, 102.0), p256(144.0, 126.0)], eq_st);
         }
         IconKind::ShareArrow => {
-            let stroke = Stroke::new((r * 0.16).max(1.4), color);
-            let tail = Pos2::new(c.x - r * 0.56, c.y + r * 0.44);
-            let tip = Pos2::new(c.x + r * 0.52, c.y - r * 0.48);
-            let shaft_end = Pos2::new(c.x + r * 0.12, c.y - r * 0.14);
-            painter.line_segment([tail, shaft_end], stroke);
-            let head_a = Pos2::new(tip.x - r * 0.48, tip.y - r * 0.02);
-            let head_b = Pos2::new(tip.x + r * 0.04, tip.y + r * 0.48);
-            painter.add(egui::Shape::convex_polygon(
-                vec![tip, head_a, head_b],
-                color,
-                Stroke::NONE,
-            ));
+            // Meta/Facebook-style 3-node share glyph (one left node linked to two right nodes).
+            let sw = (r * 0.16).max(1.4);
+            let st = Stroke::new(sw, color);
+            let left = Pos2::new(c.x - r * 0.44, c.y + r * 0.04);
+            let top_r = Pos2::new(c.x + r * 0.44, c.y - r * 0.44);
+            let bot_r = Pos2::new(c.x + r * 0.44, c.y + r * 0.46);
+            painter.line_segment([left, top_r], st);
+            painter.line_segment([left, bot_r], st);
+            let nr = (r * 0.24).max(2.1);
+            painter.circle_filled(left, nr, color);
+            painter.circle_filled(top_r, nr, color);
+            painter.circle_filled(bot_r, nr, color);
         }
     }
 }

@@ -230,9 +230,7 @@ pub fn show_vinyl_now_playing(
             let eq_y = rail_rect.top() + (eq_idx as f32 + 0.5) * slot_h;
             let share_center = Pos2::new(rail_rect.center().x, eq_y + slot_h * 0.92);
             let share_rect = Rect::from_center_size(share_center, Vec2::splat(30.0 * s));
-            let s_resp = ui
-                .interact(share_rect, ui.id().with("vinyl_share_snippet_btn"), Sense::click())
-                .on_hover_text("Share (Export 9:16 Story Snippet)");
+            let s_resp = ui.interact(share_rect, ui.id().with("vinyl_share_snippet_btn"), Sense::click());
             let s_hot = s_resp.hovered();
             crate::ui::glass_shell::paint_glass_circle(
                 ui.painter(),
@@ -249,6 +247,19 @@ pub fn show_vinyl_now_playing(
                 10.5 * s,
                 if s_hot { theme_t.text_primary } else { theme_t.text_secondary },
             );
+            if s_hot {
+                let font = egui::TextStyle::Button.resolve(ui.style());
+                let label = "Share";
+                let gal = ui.painter().layout_no_wrap(label.to_string(), font.clone(), theme_t.text_primary);
+                let tip_rect = Rect::from_min_size(
+                    Pos2::new(share_rect.right() + 8.0, share_center.y - gal.size().y * 0.5 - 4.0),
+                    gal.size() + Vec2::new(14.0, 8.0),
+                );
+                let fg_p = ui.ctx().layer_painter(egui::LayerId::new(egui::Order::Tooltip, egui::Id::new("vinyl_share_tip")));
+                fg_p.rect_filled(tip_rect, CornerRadius::same(8), theme_t.surface_modal);
+                fg_p.rect_stroke(tip_rect, CornerRadius::same(8), Stroke::new(1.0, theme_t.border_hover), egui::StrokeKind::Inside);
+                fg_p.text(tip_rect.center(), Align2::CENTER_CENTER, label, font, theme_t.text_primary);
+            }
             if s_resp.clicked() {
                 actions.share_snippet = true;
             }

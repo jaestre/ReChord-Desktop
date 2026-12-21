@@ -1785,12 +1785,25 @@ impl ReChordApp {
         };
         let snippets_dir = self.config.effective_snippets_dir_for(&self.library.watched_folders);
         let start_secs = self.player.position_ms() as f64 / 1000.0;
+        let frame_style = match self.layout {
+            PlayerLayout::Cassette => rechord_pc::video::snippet_exporter::SnippetFrameStyle::Cassette,
+            PlayerLayout::Poster => rechord_pc::video::snippet_exporter::SnippetFrameStyle::Poster,
+            _ => rechord_pc::video::snippet_exporter::SnippetFrameStyle::Vinyl,
+        };
+        let source_label = if track.source_label.trim().is_empty() {
+            "Local Music".to_string()
+        } else {
+            track.source_label.clone()
+        };
         let req = rechord_pc::video::snippet_exporter::SnippetExportRequest {
             track: track.clone(),
             start_secs,
             duration_secs: 15,
             output_dir: snippets_dir,
             cover_rgba: None,
+            frame_style,
+            source_label,
+            layout_snapshot_rgba: None,
         };
         let tx = self.bg_tx.clone();
         self.loading_job_label = Some(format!("Exporting 9:16 Story snippet for \"{}\"...", track.title));
@@ -5777,12 +5790,25 @@ impl eframe::App for ReChordApp {
                 if let Some(track) = self.player.current_track().cloned() {
                     let snippets_dir = self.config.effective_snippets_dir_for(&self.library.watched_folders);
                     let start_secs = self.player.position_ms() as f64 / 1000.0;
+                    let frame_style = match self.layout {
+                        PlayerLayout::Cassette => rechord_pc::video::snippet_exporter::SnippetFrameStyle::Cassette,
+                        PlayerLayout::Poster => rechord_pc::video::snippet_exporter::SnippetFrameStyle::Poster,
+                        _ => rechord_pc::video::snippet_exporter::SnippetFrameStyle::Vinyl,
+                    };
+                    let source_label = if track.source_label.trim().is_empty() {
+                        "Local Music".to_string()
+                    } else {
+                        track.source_label.clone()
+                    };
                     let req = rechord_pc::video::snippet_exporter::SnippetExportRequest {
                         track: track.clone(),
                         start_secs,
                         duration_secs: 15,
                         output_dir: snippets_dir,
                         cover_rgba: None,
+                        frame_style,
+                        source_label,
+                        layout_snapshot_rgba: None,
                     };
                     let tx = self.bg_tx.clone();
                     self.loading_job_label = Some(format!("Exporting 9:16 Story snippet for \"{}\"...", track.title));
