@@ -113,7 +113,7 @@ fn main() -> eframe::Result<()> {
  "ReChord PC",
  options,
  Box::new(|cc| {
- apply_rechord_theme(&cc.egui_ctx);
+ apply_rechord_theme(&cc.egui_ctx, false);
  install_multiscript_fonts(&cc.egui_ctx);
  let gl = cc
  .gl
@@ -302,6 +302,8 @@ struct ReChordApp {
  home_ytm_loading: bool,
  home_ytm_loaded: bool,
  home_ytm_status: String,
+ /// Last theme applied to egui chrome (light vs dark), reapplied on change.
+ applied_light: Option<bool>,
  listening_history: rechord_pc::ui::replay_experience::ListeningHistoryStore,
  replay_modal: rechord_pc::ui::replay_experience::ReplayModalState,
 
@@ -540,6 +542,7 @@ impl ReChordApp {
  home_ytm_loading: false,
  home_ytm_loaded: false,
  home_ytm_status: String::new(),
+ applied_light: None,
  listening_history,
  replay_modal: rechord_pc::ui::replay_experience::ReplayModalState::default(),
  shared_peq,
@@ -1726,6 +1729,7 @@ impl ReChordApp {
  /// Identity is `artist_key`, so spelling variants share one photo; a photo
  /// that is already cached is never queried or replaced again.
  fn spawn_artist_photo_load(&mut self, artist: &str) {
+ if self.cover_pending.len() >= 24 { return; }
  let name = artist.trim().to_string();
  let photo_key = artist_key(&name);
  if name.is_empty() || self.artist_photo_tex.contains_key(&photo_key) { return; }
@@ -1759,9 +1763,30 @@ impl ReChordApp {
  });
  }
 
+ /// Pre-loads every album cover and artist photo into memory with bounded
+ /// concurrency: the art cache is complete before the UI needs it and nothing
+ /// is offloaded until the app closes.
+ fn warm_art_cache(&mut self, ctx: &egui::Context) {
+ if self.cover_pending.len() >= 24 { return; }
+ let albums = rechord_pc::ui::library_view::cached_album_groups(ctx, &self.library);
+ for g in albums.iter() {
+ if self.cover_pending.len() >= 24 { return; }
+ if !self.library_cover_tex.contains_key(&g.cover_key()) {
+ if let Some(tr) = g.cover_track() { self.spawn_library_cover_load(g.cover_key(), &tr); }
+ }
+ }
+ let artists = rechord_pc::ui::library_view::cached_artist_summaries(ctx, &self.library);
+ for a in artists.iter() {
+ if self.cover_pending.len() >= 24 { return; }
+ self.spawn_artist_photo_load(&a.name);
+ }
+ }
+
  /// v1.05: loads an album-grid/page cover off-thread - embedded art first,
  /// then the TIDAL/YouTube artwork URL - keyed "libcover:<album key>".
  fn spawn_library_cover_load(&mut self, album_key: String, track: &TrackEntry) {
+ // Bounded concurrency: the warm-up trickles the rest in later frames.
+ if self.cover_pending.len() >= 24 { return; }
  let key = format!("libcover:{album_key}");
  if self.library_cover_tex.contains_key(&album_key) || self.cover_pending.contains(&key) || self.cover_failed.contains(&key) {
  return;
@@ -3718,49 +3743,13 @@ impl ReChordApp {
  }
  self.explore_ui.card_textures.insert(title.to_string(), tex);
  } else if let Some(album_key) = key.strip_prefix("libcover:") {
- if !self.library_cover_tex.contains_key(album_key) {
- // Bounded texture cache: evict the oldest cover that is NOT on
- // screen right now, so a visible cover never blinks out and gets
- // re-requested (the old arbitrary-cap eviction looped forever).
- const CAP: usize = 512;
- if self.library_cover_tex.len() >= CAP {
- for _ in 0..self.library_cover_order.len() {
- let Some(cand) = self.library_cover_order.pop_front() else { break };
- if !self.cover_pinned.contains(&cand) {
- self.library_cover_tex.remove(&cand);
- break;
- }
- self.library_cover_order.push_back(cand);
- }
- }
- if self.library_cover_tex.len() < CAP {
- self.library_cover_order.push_back(album_key.to_string());
+ // Art textures are never offloaded: once loaded they stay in memory
+ // until the app closes (the disk cache makes reloads cheap anyway).
  self.library_cover_tex.insert(album_key.to_string(), tex);
- }
- }
  } else if let Some(artist) = key.strip_prefix("artistphoto:") {
- // Freeze rule: a cached artist photo is never replaced, and an
- // on-screen one is never evicted.
+ // Freeze rule: a cached artist photo is never replaced.
  if !self.artist_photo_tex.contains_key(artist) {
- const CAP: usize = 512;
- let pin_key = format!("artistphoto:{artist}");
- while self.artist_photo_tex.len() >= CAP {
- let mut evicted = false;
- for _ in 0..self.artist_photo_order.len() {
- let Some(cand) = self.artist_photo_order.pop_front() else { break };
- if !self.cover_pinned.contains(&cand) && cand != pin_key {
- self.artist_photo_tex.remove(&cand);
- evicted = true;
- break;
- }
- self.artist_photo_order.push_back(cand);
- }
- if !evicted { break; }
- }
- if self.artist_photo_tex.len() < CAP {
- self.artist_photo_order.push_back(pin_key);
  self.artist_photo_tex.insert(artist.to_string(), tex);
- }
  }
  }
  }
@@ -3907,6 +3896,24 @@ impl eframe::App for ReChordApp {
  self.elapsed_anim_secs += dt;
 
  self.player.poll_frame();
+
+ // Theme is the single appearance switch: Glass turns the glass stage on
+ // (with its living aurora), Light swaps the egui chrome to light.
+ {
+ use rechord_pc::storage::persistence::ThemeMode;
+ self.config.glass_ui_enabled = matches!(self.config.theme_mode, ThemeMode::Glass);
+ if self.config.glass_ui_enabled {
+ self.config.animated_glass_backdrop = true;
+ }
+ let want_light = matches!(self.config.theme_mode, ThemeMode::Light);
+ if self.applied_light != Some(want_light) {
+ self.applied_light = Some(want_light);
+ rechord_pc::ui::theme::apply_rechord_theme(ctx, want_light);
+ self.refresh_palette();
+ }
+ }
+ // Keep the art cache complete: every cover/photo ends up in memory.
+ self.warm_art_cache(ctx);
 
  // Browser-style page navigation: mouse side buttons (X1/X2 mapped by
  // egui-winit to PointerButton::Extra1/Extra2) + Alt+Arrow keys.

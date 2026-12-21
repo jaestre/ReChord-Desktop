@@ -176,7 +176,7 @@ pub fn show_settings_view(
             ui.add_space(8.0);
 
             // 1. Photorealistic playback (FIRST item in Desktop only features)
-            if ui.checkbox(&mut config.photorealistic_playback, "1. Photorealistic playback").changed() {
+            if ui.checkbox(&mut config.photorealistic_playback, "Photorealistic playback").changed() {
                 actions.config_changed = true;
             }
             ui.label(
@@ -187,7 +187,7 @@ pub fn show_settings_view(
             ui.add_space(6.0);
 
             // 2. Unfolding vinyl sleeves on album & song artwork
-            if ui.checkbox(&mut config.unfolding_vinyl_sleeves, "2. Unfolding vinyl sleeves on album & song artwork").changed() {
+            if ui.checkbox(&mut config.unfolding_vinyl_sleeves, "Unfolding vinyl sleeves on album & song artwork").changed() {
                 actions.config_changed = true;
             }
             ui.label(
@@ -199,7 +199,7 @@ pub fn show_settings_view(
 
             // 3. Interface shell: Windows (desktop rail) vs Android (bottom tabs)
             ui.horizontal(|ui| {
-                ui.label(egui::RichText::new("3. Interface shell:").size(12.5).strong().color(Color32::from_gray(195)));
+                ui.label(egui::RichText::new("Interface shell:").size(12.5).strong().color(Color32::from_gray(195)));
                 let mut choice = ui_state.pending_ui_mode.unwrap_or(config.android_ui);
                 egui::ComboBox::from_id_salt("ui_mode_combo")
                     .selected_text(if choice { "Android" } else { "Windows" })
@@ -217,13 +217,13 @@ pub fn show_settings_view(
             ui.add_space(6.0);
 
             // 4. Full Unclipped Vinyl Platter & Gimbal Framing
-            if ui.checkbox(&mut config.vinyl_full_disc_mode, "4. Show full unclipped vinyl disc & tonearm gimbal on desktop stage").changed() {
+            if ui.checkbox(&mut config.vinyl_full_disc_mode, "Show full unclipped vinyl disc & tonearm gimbal on desktop stage").changed() {
                 actions.config_changed = true;
             }
             ui.add_space(4.0);
 
             // 5. Inline 1-5 Star Rating Row on Now Playing
-            if ui.checkbox(&mut config.desktop_star_rating_bar, "5. Show 1–5 star rating row on Now Playing").changed() {
+            if ui.checkbox(&mut config.desktop_star_rating_bar, "Show 1–5 star rating row on Now Playing").changed() {
                 actions.config_changed = true;
             }
             ui.add_space(6.0);
@@ -233,7 +233,7 @@ pub fn show_settings_view(
             ui.add_space(6.0);
 
             // 7. Windows WASAPI Exclusive Bit-Perfect USB DAC Transport
-            ui.label(egui::RichText::new("7. Windows WASAPI Exclusive USB DAC Transport").size(12.5).strong().color(Color32::WHITE));
+            ui.label(egui::RichText::new("Windows WASAPI Exclusive USB DAC Transport").size(12.5).strong().color(Color32::WHITE));
             if ui.checkbox(&mut config.prefer_exclusive_usb, "Prefer WASAPI Exclusive Bit-Perfect Mode for External USB DACs").changed() {
                 actions.config_changed = true;
             }
@@ -255,7 +255,7 @@ pub fn show_settings_view(
                     config.video_playback_enabled = on;
                     actions.config_changed = true;
                 }
-                ui.label(egui::RichText::new("8. Music Video Playback").size(12.5).strong().color(egui::Color32::WHITE));
+                ui.label(egui::RichText::new("Music Video Playback").size(12.5).strong().color(egui::Color32::WHITE));
                 ui.label(egui::RichText::new(if config.video_playback_enabled { "ON" } else { "OFF" }).size(12.0).strong().color(if config.video_playback_enabled { egui::Color32::from_rgb(92, 224, 148) } else { egui::Color32::from_gray(150) }));
             });
             ui.label(
@@ -267,9 +267,9 @@ pub fn show_settings_view(
 
             // 9. Portable Mode (`portable.txt`) Status
             let port_msg = if crate::storage::persistence::is_portable_active() {
-                format!("9. Portable storage: ACTIVE (\"{}\")", crate::storage::persistence::data_root_dir().display())
+                format!("Portable storage: ACTIVE (\"{}\")", crate::storage::persistence::data_root_dir().display())
             } else {
-                format!("9. Portable storage: Standard profile (\"{}\") — place portable.txt beside executable to enable", crate::storage::persistence::data_root_dir().display())
+                format!("Portable storage: Standard profile (\"{}\") — place portable.txt beside executable to enable", crate::storage::persistence::data_root_dir().display())
             };
             ui.label(egui::RichText::new(port_msg).size(11.5).color(palette.accent_soft));
         });
