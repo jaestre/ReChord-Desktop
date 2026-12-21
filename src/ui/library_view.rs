@@ -192,11 +192,12 @@ fn reveal_in_explorer(track: &TrackEntry) {
 }
 
 fn paint_cover(ui: &Ui, rect: Rect, group: &AlbumGroup, covers: &HashMap<String, TextureHandle>, palette: &AdaptivePalette, actions: &mut LibraryActions) {
+    let theme_t = crate::ui::theme::theme_tokens(ui.ctx());
     if let Some(tex) = covers.get(&group.cover_key()) {
         ui.painter().image(tex.id(), rect, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
     } else {
         ui.painter().rect_filled(rect, CornerRadius::same(10), palette.button_fill);
-        ui.painter().rect_stroke(rect, CornerRadius::same(10), Stroke::new(1.0_f32, Color32::from_white_alpha(18)), egui::StrokeKind::Inside);
+        ui.painter().rect_stroke(rect, CornerRadius::same(10), Stroke::new(1.0_f32, theme_t.border), egui::StrokeKind::Inside);
         ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, album_initials(&group.name), egui::FontId::proportional(rect.width() * 0.22), Color32::from_white_alpha(190));
         // Only visible albums request a cover, so scrolling never spawns hundreds of downloads.
         if rect.intersects(ui.clip_rect()) && actions.cover_requests.len() < 12 {
@@ -228,28 +229,30 @@ fn track_context_menu(resp: &egui::Response, track: &TrackEntry, ui_state: &mut 
 
 /// v1.9 one row of a category drill-down list.
 fn browse_row(ui: &mut Ui, icon: IconKind, label: &str, sub: &str, palette: &AdaptivePalette) -> egui::Response {
+    let theme_t = crate::ui::theme::theme_tokens(ui.ctx());
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 52.0), Sense::click());
     let p = ui.painter();
     crate::ui::glass_shell::paint_glass_painter(p, rect, 10.0, crate::ui::glass_renderer::GlassTier::Card, resp.hovered());
     let boxr = Rect::from_center_size(Pos2::new(rect.left() + 28.0, rect.center().y), Vec2::splat(32.0));
     p.rect_filled(boxr, CornerRadius::same(8), Color32::from_rgba_unmultiplied(44, 64, 112, 118));
-    draw_icon(p, icon, boxr.center(), 8.0, Color32::from_gray(220));
-    p.text(Pos2::new(rect.left() + 54.0, rect.center().y - 7.0), egui::Align2::LEFT_CENTER, label, egui::FontId::proportional(14.5), Color32::WHITE);
-    p.text(Pos2::new(rect.left() + 54.0, rect.center().y + 10.0), egui::Align2::LEFT_CENTER, sub, egui::FontId::proportional(10.5), Color32::from_gray(145));
-    draw_icon(p, IconKind::ChevronRight, Pos2::new(rect.right() - 20.0, rect.center().y), 6.5, Color32::from_gray(130));
+    draw_icon(p, icon, boxr.center(), 8.0, theme_t.text_primary);
+    p.text(Pos2::new(rect.left() + 54.0, rect.center().y - 7.0), egui::Align2::LEFT_CENTER, label, egui::FontId::proportional(14.5), theme_t.text_primary);
+    p.text(Pos2::new(rect.left() + 54.0, rect.center().y + 10.0), egui::Align2::LEFT_CENTER, sub, egui::FontId::proportional(10.5), theme_t.text_muted);
+    draw_icon(p, IconKind::ChevronRight, Pos2::new(rect.right() - 20.0, rect.center().y), 6.5, theme_t.text_muted);
     resp
 }
 
 /// v1.9 category tile: icon chip, label and count in a rounded obsidian card.
 fn category_tile(ui: &mut Ui, icon: IconKind, label: &str, sub: &str) -> egui::Response {
+    let theme_t = crate::ui::theme::theme_tokens(ui.ctx());
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 64.0), Sense::click());
     let p = ui.painter();
     crate::ui::glass_shell::paint_glass_painter(p, rect, 10.0, crate::ui::glass_renderer::GlassTier::Card, resp.hovered());
     let chip = Rect::from_center_size(Pos2::new(rect.left() + 30.0, rect.center().y), Vec2::splat(34.0));
     p.rect_filled(chip, CornerRadius::same(9), Color32::from_rgba_unmultiplied(44, 64, 112, 118));
-    draw_icon(p, icon, chip.center(), 8.0, Color32::from_gray(225));
-    p.text(Pos2::new(rect.left() + 56.0, rect.center().y - 8.0), egui::Align2::LEFT_CENTER, label, egui::FontId::proportional(14.5), Color32::WHITE);
-    p.text(Pos2::new(rect.left() + 56.0, rect.center().y + 10.0), egui::Align2::LEFT_CENTER, sub, egui::FontId::proportional(10.5), Color32::from_gray(145));
+    draw_icon(p, icon, chip.center(), 8.0, theme_t.text_primary);
+    p.text(Pos2::new(rect.left() + 56.0, rect.center().y - 8.0), egui::Align2::LEFT_CENTER, label, egui::FontId::proportional(14.5), theme_t.text_primary);
+    p.text(Pos2::new(rect.left() + 56.0, rect.center().y + 10.0), egui::Align2::LEFT_CENTER, sub, egui::FontId::proportional(10.5), theme_t.text_muted);
     resp
 }
 
@@ -302,16 +305,17 @@ pub fn cached_artist_summaries(ctx: &egui::Context, library: &MediaLibrary) -> s
 }
 
 pub fn show_library_view(ui: &mut Ui, library: &mut MediaLibrary, ui_state: &mut LibraryUiState, active_track_id: Option<&str>, badges: &HiResBadges, palette: &AdaptivePalette, covers: &HashMap<String, TextureHandle>, android_tabs: bool, nav: &mut NavHeader, artist_photos: &HashMap<String, TextureHandle>) -> LibraryActions {
+    let theme_t = crate::ui::theme::theme_tokens(ui.ctx());
     let mut actions = LibraryActions::default();
     if !android_tabs {
         ui.horizontal(|ui| {
             nav.show(ui);
             if !ui_state.browse_landing {
-                ui.label(egui::RichText::new(format!("Library / {}", ui_state.section.label())).size(15.0).color(Color32::WHITE));
+                ui.label(egui::RichText::new(format!("Library / {}", ui_state.section.label())).size(15.0).color(theme_t.text_primary));
             }
             ui.add_space(10.0);
             let cached_albums_hdr = cached_album_groups(ui.ctx(), library);
-            ui.label(egui::RichText::new(format!("{} tracks · {} albums", library.tracks.len(), cached_albums_hdr.len())).size(12.5).color(Color32::from_gray(150)));
+            ui.label(egui::RichText::new(format!("{} tracks · {} albums", library.tracks.len(), cached_albums_hdr.len())).size(12.5).color(theme_t.text_muted));
         });
     }
     if !ui_state.status_message.is_empty() { ui.label(egui::RichText::new(&ui_state.status_message).size(12.0).color(Color32::from_rgb(92, 224, 148))); }
@@ -348,7 +352,7 @@ pub fn show_library_view(ui: &mut Ui, library: &mut MediaLibrary, ui_state: &mut
                     ui_state.browse_years = false;
                     ui_state.browse_folders = false;
                 }
-                ui.label(egui::RichText::new(title).size(20.0).strong().color(Color32::WHITE));
+                ui.label(egui::RichText::new(title).size(20.0).strong().color(theme_t.text_primary));
             });
             ui.add_space(4.0);
             let mut counts: std::collections::BTreeMap<String, usize> = std::collections::BTreeMap::new();
@@ -366,7 +370,7 @@ pub fn show_library_view(ui: &mut Ui, library: &mut MediaLibrary, ui_state: &mut
                 if !key.is_empty() { *counts.entry(key).or_insert(0) += 1; }
             }
             if counts.is_empty() {
-                ui.label(egui::RichText::new("Nothing tagged here yet.").size(13.0).color(Color32::from_gray(150)));
+                ui.label(egui::RichText::new("Nothing tagged here yet.").size(13.0).color(theme_t.text_muted));
             }
             let salt = if ui_state.browse_genres { "browse_genres" } else if ui_state.browse_years { "browse_years" } else { "browse_folders" };
             egui::ScrollArea::vertical().id_salt(salt).show(ui, |ui| {
@@ -396,7 +400,7 @@ pub fn show_library_view(ui: &mut Ui, library: &mut MediaLibrary, ui_state: &mut
                 }
                 ui.add_space(12.0);
             }
-            ui.label(egui::RichText::new("MEDIA LIBRARY · ALL 12 CATEGORIES").size(11.0).strong().color(Color32::from_gray(145)));
+            ui.label(egui::RichText::new("MEDIA LIBRARY · ALL 12 CATEGORIES").size(11.0).strong().color(theme_t.text_muted));
             ui.add_space(6.0);
             let albums = cached_album_groups(ui.ctx(), library).len();
             let artists = cached_artist_summaries(ui.ctx(), library).len();
@@ -466,7 +470,7 @@ pub fn show_library_view(ui: &mut Ui, library: &mut MediaLibrary, ui_state: &mut
                     }
                 }
                 ui.add_space(10.0);
-                ui.label(egui::RichText::new("FEATURED VINYL ALBUMS").size(11.0).strong().color(Color32::from_gray(145)));
+                ui.label(egui::RichText::new("FEATURED VINYL ALBUMS").size(11.0).strong().color(theme_t.text_muted));
                 ui.add_space(6.0);
                 let all_albums_feat = cached_album_groups(ui.ctx(), library);
                 let featured: Vec<AlbumGroup> = all_albums_feat.iter().take(2).cloned().collect();
@@ -484,10 +488,10 @@ pub fn show_library_view(ui: &mut Ui, library: &mut MediaLibrary, ui_state: &mut
                         paint_sleeve(p, sleeve, cover, &g.name.chars().next().unwrap_or('R').to_string(), RECHORD_ORANGE.gamma_multiply(0.8), Color32::from_rgb(70, 40, 130), palette);
                         let unfolding_feat = crate::ui::glass_shell::are_unfolding_sleeves_enabled(ui.ctx());
                         let tx = if unfolding_feat { sleeve.right() + sleeve.height() * 0.5 + 16.0 } else { sleeve.right() + 16.0 };
-                        p.text(Pos2::new(tx, card.top() + 26.0), egui::Align2::LEFT_CENTER, truncate_lib(&g.name, 22), egui::FontId::proportional(14.5), Color32::WHITE);
-                        p.text(Pos2::new(tx, card.top() + 46.0), egui::Align2::LEFT_CENTER, truncate_lib(&g.artist, 24), egui::FontId::proportional(10.5), Color32::from_gray(150));
+                        p.text(Pos2::new(tx, card.top() + 26.0), egui::Align2::LEFT_CENTER, truncate_lib(&g.name, 22), egui::FontId::proportional(14.5), theme_t.text_primary);
+                        p.text(Pos2::new(tx, card.top() + 46.0), egui::Align2::LEFT_CENTER, truncate_lib(&g.artist, 24), egui::FontId::proportional(10.5), theme_t.text_muted);
                         let meta = g.tracks.first().map(|tr| format!("{} · {} tracks", tr.quality_short(), g.tracks.len())).unwrap_or_default();
-                        p.text(Pos2::new(tx, card.top() + 66.0), egui::Align2::LEFT_CENTER, meta, egui::FontId::proportional(10.0), Color32::from_gray(140));
+                        p.text(Pos2::new(tx, card.top() + 66.0), egui::Align2::LEFT_CENTER, meta, egui::FontId::proportional(10.0), theme_t.text_muted);
                         if resp.clicked() { ui_state.open_album_page(g.cover_key()); }
                     }
                 });
@@ -504,7 +508,7 @@ pub fn show_library_view(ui: &mut Ui, library: &mut MediaLibrary, ui_state: &mut
             ui.horizontal(|ui| {
                 for sec in LibrarySection::ALL {
                     let sel = ui_state.section == sec;
-                    if ui.add(egui::Button::new(egui::RichText::new(sec.label()).size(11.5).color(if sel { Color32::WHITE } else { Color32::from_gray(170) })).fill(if sel { palette.accent.gamma_multiply(0.28) } else { Color32::TRANSPARENT }).corner_radius(CornerRadius::same(12))).clicked() {
+                    if ui.add(egui::Button::new(egui::RichText::new(sec.label()).size(11.5).color(if sel { theme_t.text_primary } else { theme_t.text_secondary })).fill(if sel { palette.accent.gamma_multiply(0.28) } else { Color32::TRANSPARENT }).corner_radius(CornerRadius::same(12))).clicked() {
                         ui_state.open_section(sec);
                     }
                 }
@@ -524,21 +528,21 @@ pub fn show_library_view(ui: &mut Ui, library: &mut MediaLibrary, ui_state: &mut
             ui_state.smart_filter = None;
         }
         egui::Frame::new()
-            .fill(Color32::from_rgb(30, 33, 40))
+            .fill(theme_t.control_fill)
             .corner_radius(CornerRadius::same(10))
-            .stroke(Stroke::new(1.0_f32, Color32::from_white_alpha(16)))
+            .stroke(Stroke::new(1.0_f32, theme_t.border))
             .inner_margin(Margin::symmetric(10, 3))
             .show(ui, |ui| {
                 ui.add(egui::TextEdit::singleline(&mut ui_state.search_query).hint_text("Search song, artist, album, FLAC...").frame(false).desired_width(200.0));
             });
         if matches!(ui_state.section, LibrarySection::Songs | LibrarySection::Videos) {
-            ui.label(egui::RichText::new("Sort by:").size(12.0).color(Color32::from_gray(175)));
+            ui.label(egui::RichText::new("Sort by:").size(12.0).color(theme_t.text_secondary));
             let prev_sort = ui_state.sort_mode;
             egui::ComboBox::from_id_salt("library_sort_combo").selected_text(ui_state.sort_mode.label()).width(172.0).show_ui(ui, |ui| { for mode in LibrarySortMode::ALL { ui.selectable_value(&mut ui_state.sort_mode, mode, mode.label()); } });
             if ui_state.sort_mode != prev_sort { actions.sort_mode_changed = Some(ui_state.sort_mode); }
             if ui.selectable_label(ui_state.favorites_only, "♥ Favorites").clicked() { ui_state.favorites_only = !ui_state.favorites_only; }
             if ui.selectable_label(ui_state.hi_res_only, "Hi-Res Only").clicked() { ui_state.hi_res_only = !ui_state.hi_res_only; }
-            ui.label(egui::RichText::new("Min ★:").size(12.0).color(Color32::from_gray(170)));
+            ui.label(egui::RichText::new("Min ★:").size(12.0).color(theme_t.text_secondary));
             for s in 0..=5_u8 { if ui.selectable_label(ui_state.min_stars == s, if s == 0 { "All".to_string() } else { format!("{s}★+") }).clicked() { ui_state.min_stars = s; } }
         }
     });
@@ -612,8 +616,8 @@ pub fn show_library_view(ui: &mut Ui, library: &mut MediaLibrary, ui_state: &mut
                     }
                 }
                 ui.horizontal(|ui| {
-                    ui.label(egui::RichText::new(format!("{} genres", counts.len())).size(14.0).strong().color(Color32::WHITE));
-                    if untagged > 0 { ui.label(egui::RichText::new(format!("· {untagged} untagged")).size(12.0).color(Color32::from_gray(155))); }
+                    ui.label(egui::RichText::new(format!("{} genres", counts.len())).size(14.0).strong().color(theme_t.text_primary));
+                    if untagged > 0 { ui.label(egui::RichText::new(format!("· {untagged} untagged")).size(12.0).color(theme_t.text_muted)); }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if ui.button("Auto-Map & Tag Genres").clicked() {
                             actions.request_genre_automap = true;
@@ -622,7 +626,7 @@ pub fn show_library_view(ui: &mut Ui, library: &mut MediaLibrary, ui_state: &mut
                 });
                 ui.add_space(6.0);
                 if counts.is_empty() {
-                    ui.label(egui::RichText::new("No genres tagged yet — click \"Auto-Map & Tag Genres\" or edit track metadata.").size(13.0).color(Color32::from_gray(155)));
+                    ui.label(egui::RichText::new("No genres tagged yet — click \"Auto-Map & Tag Genres\" or edit track metadata.").size(13.0).color(theme_t.text_muted));
                 } else {
                     egui::ScrollArea::vertical().id_salt("library_genres_list").show(ui, |ui| {
                         let mut sorted: Vec<(String, usize, usize)> = counts.into_iter().map(|(k, (n, arts))| (k, n, arts.len())).collect();
@@ -701,7 +705,7 @@ pub fn show_library_view(ui: &mut Ui, library: &mut MediaLibrary, ui_state: &mut
             ui.horizontal(|ui| { ui.label(egui::RichText::new(format!("{} song{} in this playlist", current.len(), if current.len() == 1 { "" } else { "s" })).strong()); ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| { if ui.button("Done").clicked() { close_clicked = true; } }); });
             ui.add_space(4.0);
             egui::ScrollArea::vertical().id_salt("pl_edit_current").max_height(165.0).show(ui, |ui| {
-                if current.is_empty() { ui.label(egui::RichText::new("This playlist is empty.").color(Color32::from_gray(165))); }
+                if current.is_empty() { ui.label(egui::RichText::new("This playlist is empty.").color(theme_t.text_secondary)); }
                 for t in &current { ui.horizontal(|ui| { ui.label(egui::RichText::new(truncate_lib(&format!("{} \u{2014} {}", t.title, t.artist), 62))); ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| { if ui.small_button("Remove").clicked() { to_remove.push(t.id.clone()); } }); }); }
             });
             ui.separator(); ui.label(egui::RichText::new("Add songs from your library:").strong());
@@ -709,10 +713,10 @@ pub fn show_library_view(ui: &mut Ui, library: &mut MediaLibrary, ui_state: &mut
             ui.add_space(4.0);
             egui::ScrollArea::vertical().id_salt("pl_edit_add").max_height(185.0).show(ui, |ui| {
                 let q = ui_state.edit_filter.trim().to_ascii_lowercase();
-                if q.is_empty() { ui.label(egui::RichText::new("Type above to search your library.").color(Color32::from_gray(165))); }
+                if q.is_empty() { ui.label(egui::RichText::new("Type above to search your library.").color(theme_t.text_secondary)); }
                 else {
                     let cands: Vec<TrackEntry> = library.tracks.iter().filter(|t| !current_ids.contains(&t.id) && format!("{} {} {}", t.title, t.artist, t.album).to_ascii_lowercase().contains(&q)).take(60).cloned().collect();
-                    if cands.is_empty() { ui.label(egui::RichText::new("No matching songs to add.").color(Color32::from_gray(165))); }
+                    if cands.is_empty() { ui.label(egui::RichText::new("No matching songs to add.").color(theme_t.text_secondary)); }
                     for t in &cands { ui.horizontal(|ui| { ui.label(egui::RichText::new(truncate_lib(&format!("{} \u{2014} {}", t.title, t.artist), 62))); ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| { if ui.small_button("Add").clicked() { to_add.push(t.id.clone()); } }); }); }
                 }
             });
@@ -733,12 +737,13 @@ pub fn show_library_view(ui: &mut Ui, library: &mut MediaLibrary, ui_state: &mut
 // ---------------------------------------------------------------------------
 #[allow(clippy::too_many_arguments)]
 fn show_track_list(ui: &mut Ui, filtered: &[TrackEntry], active_track_id: Option<&str>, ui_state: &mut LibraryUiState, badges: &HiResBadges, palette: &AdaptivePalette, actions: &mut LibraryActions, playlist_names: &[String], library: &mut MediaLibrary) {
+    let theme_t = crate::ui::theme::theme_tokens(ui.ctx());
     if filtered.is_empty() {
         ui.add_space(28.0);
         ui.vertical_centered(|ui| {
-            ui.label(egui::RichText::new("No matching songs in your Media Library yet.").size(16.0).color(Color32::from_gray(175)));
+            ui.label(egui::RichText::new("No matching songs in your Media Library yet.").size(16.0).color(theme_t.text_secondary));
             ui.add_space(6.0);
-            ui.label(egui::RichText::new("Add folders (audio + video) in Settings > Manage Media Library to import.", ).size(13.0).color(Color32::from_gray(140)));
+            ui.label(egui::RichText::new("Add folders (audio + video) in Settings > Manage Media Library to import.", ).size(13.0).color(theme_t.text_muted));
         });
         return;
     }
@@ -786,23 +791,23 @@ fn show_track_list(ui: &mut Ui, filtered: &[TrackEntry], active_track_id: Option
                 ui.painter().rect_filled(row_rect, CornerRadius::ZERO, RECHORD_ORANGE.gamma_multiply(0.10));
                 ui.painter().rect_filled(Rect::from_min_size(row_rect.left_top(), Vec2::new(3.0, row_rect.height())), CornerRadius::ZERO, RECHORD_ORANGE);
             } else if is_selected { ui.painter().rect_filled(row_rect, CornerRadius::same(6), palette.accent.gamma_multiply(0.14)); }
-            else if row_hovered { ui.painter().rect_filled(row_rect, CornerRadius::same(6), Color32::from_white_alpha(8)); }
+            else if row_hovered { ui.painter().rect_filled(row_rect, CornerRadius::same(6), theme_t.control_hover); }
 
             let mut row_ui = ui.new_child(egui::UiBuilder::new().max_rect(row_rect.shrink(4.0)).layout(egui::Layout::left_to_right(egui::Align::Center)));
             let play_clicked = {
                 let (pic_rect, pic_resp) = row_ui.allocate_exact_size(Vec2::splat(28.0), Sense::click());
-                if is_playing_this || row_hovered { draw_icon(row_ui.painter(), IconKind::Play, pic_rect.center(), 9.0, Color32::WHITE); }
-                else { row_ui.painter().text(pic_rect.center(), egui::Align2::CENTER_CENTER, format!("{}", idx + 1), egui::FontId::proportional(12.0), Color32::from_gray(150)); }
+                if is_playing_this || row_hovered { draw_icon(row_ui.painter(), IconKind::Play, pic_rect.center(), 9.0, theme_t.text_primary); }
+                else { row_ui.painter().text(pic_rect.center(), egui::Align2::CENTER_CENTER, format!("{}", idx + 1), egui::FontId::proportional(12.0), theme_t.text_muted); }
                 pic_resp.clicked()
             };
             if play_clicked { actions.play_tracks_at = Some((filtered.to_vec(), idx)); }
             row_ui.add_space(8.0);
             row_ui.vertical(|ui| {
-                ui.add(egui::Label::new(egui::RichText::new(truncate_lib(&track.title, 44)).size(13.5).strong().color(Color32::WHITE)).sense(Sense::click()));
+                ui.add(egui::Label::new(egui::RichText::new(truncate_lib(&track.title, 44)).size(13.5).strong().color(theme_t.text_primary)).sense(Sense::click()));
                 ui.horizontal(|ui| {
-                    ui.label(egui::RichText::new(format!("{} \u{00b7} {}", truncate_lib(&track.artist, 26), truncate_lib(&track.album, 26))).size(11.0).color(Color32::from_gray(160)));
-                    if let Some(tag) = track.source_tag() { source_tag_badge(ui, tag); } else { ui.label(egui::RichText::new(track.quality_short()).size(11.0).color(Color32::from_gray(160))); }
-                    if track.play_count > 0 { ui.label(egui::RichText::new(format!("\u{00b7} {} plays", track.play_count)).size(11.0).color(Color32::from_gray(160))); }
+                    ui.label(egui::RichText::new(format!("{} \u{00b7} {}", truncate_lib(&track.artist, 26), truncate_lib(&track.album, 26))).size(11.0).color(theme_t.text_muted));
+                    if let Some(tag) = track.source_tag() { source_tag_badge(ui, tag); } else { ui.label(egui::RichText::new(track.quality_short()).size(11.0).color(theme_t.text_muted)); }
+                    if track.play_count > 0 { ui.label(egui::RichText::new(format!("\u{00b7} {} plays", track.play_count)).size(11.0).color(theme_t.text_muted)); }
                 });
             });
 
@@ -819,13 +824,13 @@ fn show_track_list(ui: &mut Ui, filtered: &[TrackEntry], active_track_id: Option
                     }
                 }
                 let (hr, hresp) = ui.allocate_exact_size(Vec2::splat(26.0), Sense::click());
-                draw_icon(ui.painter(), if track.favorite { IconKind::HeartFilled } else { IconKind::HeartOutline }, hr.center(), 10.0, if track.favorite { Color32::from_rgb(245, 92, 118) } else { Color32::from_gray(180) });
+                draw_icon(ui.painter(), if track.favorite { IconKind::HeartFilled } else { IconKind::HeartOutline }, hr.center(), 10.0, if track.favorite { Color32::from_rgb(245, 92, 118) } else { theme_t.text_secondary });
                 if hresp.on_hover_text("Toggle Favorite").clicked() { action_clicked = true; fav_toggle_id = Some(track.id.clone()); }
                 let (pr, presp) = ui.allocate_exact_size(Vec2::splat(28.0), Sense::click());
-                draw_icon(ui.painter(), IconKind::PlayNext, pr.center(), 11.0, Color32::from_gray(210));
+                draw_icon(ui.painter(), IconKind::PlayNext, pr.center(), 11.0, theme_t.text_primary);
                 if presp.on_hover_text("Play Next").clicked() { action_clicked = true; actions.play_next = Some(track.clone()); }
                 let (ar, aresp) = ui.allocate_exact_size(Vec2::splat(28.0), Sense::click());
-                draw_icon(ui.painter(), IconKind::AddQueue, ar.center(), 11.0, Color32::from_gray(210));
+                draw_icon(ui.painter(), IconKind::AddQueue, ar.center(), 11.0, theme_t.text_primary);
                 if aresp.on_hover_text("Add to Queue").clicked() { action_clicked = true; actions.add_to_queue = Some(track.clone()); }
                 if !playlist_names.is_empty() {
                     egui::ComboBox::from_id_salt(("pl_add", idx)).selected_text("+").width(32.0).show_ui(ui, |ui| {
@@ -835,11 +840,11 @@ fn show_track_list(ui: &mut Ui, filtered: &[TrackEntry], active_track_id: Option
                 for s in (1..=5_u8).rev() {
                     let (sr, sresp) = ui.allocate_exact_size(Vec2::new(16.0, 22.0), Sense::click());
                     let filled = s <= track.star_rating;
-                    ui.painter().text(sr.center(), egui::Align2::CENTER_CENTER, if filled { "\u{2605}" } else { "\u{2606}" }, egui::FontId::proportional(12.0), if filled { Color32::from_rgb(245, 200, 74) } else { Color32::from_gray(150) });
+                    ui.painter().text(sr.center(), egui::Align2::CENTER_CENTER, if filled { "\u{2605}" } else { "\u{2606}" }, egui::FontId::proportional(12.0), if filled { Color32::from_rgb(245, 200, 74) } else { theme_t.text_muted });
                     if sresp.on_hover_text(format!("Rate {s} stars")).clicked() { action_clicked = true; star_set = Some((track.id.clone(), if track.star_rating == s { 0 } else { s })); }
                 }
                 if track.is_hi_res_video() { badges.show_video(ui, 22.0); } else { source_quality_badge(ui, &track.format, track.bit_depth, track.sample_rate, badges); }
-                ui.label(egui::RichText::new(track.duration_mm_ss()).size(11.5).color(Color32::from_gray(155)));
+                ui.label(egui::RichText::new(track.duration_mm_ss()).size(11.5).color(theme_t.text_muted));
             });
 
             // v1.05 rebuild: double click plays, single click only highlights,
@@ -864,8 +869,8 @@ fn show_track_list(ui: &mut Ui, filtered: &[TrackEntry], active_track_id: Option
     let (r, resp) = ui.allocate_exact_size(Vec2::new(strip_w, letter_h), Sense::click());
     let p = ui.painter();
     let hot = resp.hovered();
-    if hot { p.rect_filled(r, CornerRadius::same(4), Color32::from_white_alpha(24)); }
-    p.text(r.center(), egui::Align2::CENTER_CENTER, grp, font.clone(), if hot { palette.accent } else { Color32::from_gray(170) });
+    if hot { p.rect_filled(r, CornerRadius::same(4), theme_t.control_hover); }
+    p.text(r.center(), egui::Align2::CENTER_CENTER, grp, font.clone(), if hot { palette.accent } else { theme_t.text_secondary });
     if resp.clicked() { ui.data_mut(|d| d.insert_temp(jump_key, Some(*first_row))); }
     }
     });
@@ -930,9 +935,10 @@ fn index_rank(g: &str) -> (u8, u32) {
     }
 }
 
-fn show_album_grid(ui: &mut Ui, albums: &[AlbumGroup], ui_state: &mut LibraryUiState, covers: &HashMap<String, TextureHandle>, palette: &AdaptivePalette, actions: &mut LibraryActions) {    if albums.is_empty() {
+fn show_album_grid(ui: &mut Ui, albums: &[AlbumGroup], ui_state: &mut LibraryUiState, covers: &HashMap<String, TextureHandle>, palette: &AdaptivePalette, actions: &mut LibraryActions) {
+    let theme_t = crate::ui::theme::theme_tokens(ui.ctx());    if albums.is_empty() {
         ui.add_space(28.0);
-        ui.vertical_centered(|ui| { ui.label(egui::RichText::new("No albums to show yet.").size(16.0).color(Color32::from_gray(175))); });
+        ui.vertical_centered(|ui| { ui.label(egui::RichText::new("No albums to show yet.").size(16.0).color(theme_t.text_secondary)); });
         return;
     }
     let (card_w, gap) = (168.0_f32, 12.0_f32);
@@ -944,7 +950,7 @@ fn show_album_grid(ui: &mut Ui, albums: &[AlbumGroup], ui_state: &mut LibraryUiS
                 let letter = first.name.chars().next().map(|c| c.to_uppercase().to_string()).unwrap_or_else(|| "#".into());
                 if letter != last_letter {
                     ui.add_space(6.0);
-                    ui.label(egui::RichText::new(&letter).size(17.0).strong().color(Color32::from_gray(210)));
+                    ui.label(egui::RichText::new(&letter).size(17.0).strong().color(theme_t.text_primary));
                     last_letter = letter;
                 }
             }
@@ -992,6 +998,7 @@ fn show_album_grid(ui: &mut Ui, albums: &[AlbumGroup], ui_state: &mut LibraryUiS
 }
 
 fn show_artists_list(ui: &mut Ui, library: &MediaLibrary, ui_state: &mut LibraryUiState, palette: &AdaptivePalette, search: &str, covers: &HashMap<String, TextureHandle>, artist_photos: &HashMap<String, TextureHandle>, actions: &mut LibraryActions) {
+    let theme_t = crate::ui::theme::theme_tokens(ui.ctx());
     let q = search.trim().to_lowercase();
     let cached_artists = cached_artist_summaries(ui.ctx(), library);
     let artists: Vec<&ArtistSummary> = cached_artists
@@ -999,7 +1006,7 @@ fn show_artists_list(ui: &mut Ui, library: &MediaLibrary, ui_state: &mut Library
         .filter(|a| q.is_empty() || a.name.to_lowercase().contains(&q))
         .collect();
     if artists.is_empty() {
-        ui.label(egui::RichText::new("No artists in your library yet.").size(15.0).color(Color32::from_gray(175)));
+        ui.label(egui::RichText::new("No artists in your library yet.").size(15.0).color(theme_t.text_secondary));
         return;
     }
     let cached_albums = cached_album_groups(ui.ctx(), library);
@@ -1015,7 +1022,7 @@ fn show_artists_list(ui: &mut Ui, library: &MediaLibrary, ui_state: &mut Library
                         continue;
                     }
                     let photo_key = artist_key(&a.name);
-                    if resp.hovered() { ui.painter().rect_filled(rect, CornerRadius::same(10), Color32::from_white_alpha(10)); }
+                    if resp.hovered() { ui.painter().rect_filled(rect, CornerRadius::same(10), theme_t.control_hover); }
                     let circle = Rect::from_center_size(Pos2::new(rect.center().x, rect.top() + 54.0), Vec2::splat(104.0));
                     let radius = CornerRadius::same((circle.width() / 2.0) as u8);
                     if let Some(tex) = artist_photos.get(&photo_key) {
@@ -1024,9 +1031,9 @@ fn show_artists_list(ui: &mut Ui, library: &MediaLibrary, ui_state: &mut Library
                         ui.put(circle, egui::Image::new((tex.id(), circle.size())).corner_radius(radius));
                     } else {
                         ui.painter().circle_filled(circle.center(), circle.width() / 2.0, mix_color(palette.button_fill, palette.accent, 0.30));
-                        ui.painter().text(circle.center(), egui::Align2::CENTER_CENTER, album_initials(&a.name), egui::FontId::proportional(28.0), Color32::WHITE);
+                        ui.painter().text(circle.center(), egui::Align2::CENTER_CENTER, album_initials(&a.name), egui::FontId::proportional(28.0), theme_t.text_primary);
                     }
-                    ui.painter().circle_stroke(circle.center(), circle.width() / 2.0, Stroke::new(1.0_f32, Color32::from_white_alpha(22)));
+                    ui.painter().circle_stroke(circle.center(), circle.width() / 2.0, Stroke::new(1.0_f32, theme_t.border));
                     // On-screen photos are pinned so eviction never blinks them out.
                     actions.pinned_covers.push(format!("artistphoto:{photo_key}"));
                     // Only request photos/covers for VISIBLE artist tiles (using cached_albums -> O(1) lookup, no cloning!)
@@ -1038,8 +1045,8 @@ fn show_artists_list(ui: &mut Ui, library: &MediaLibrary, ui_state: &mut Library
                             if let Some(t) = g.cover_track() { actions.cover_requests.push((a.cover_key.clone(), t.clone())); }
                         }
                     }
-                    ui.painter().text(Pos2::new(rect.center().x, rect.top() + 116.0), egui::Align2::CENTER_TOP, truncate_lib(&a.name, 16), egui::FontId::proportional(12.5), Color32::WHITE);
-                    ui.painter().text(Pos2::new(rect.center().x, rect.top() + 134.0), egui::Align2::CENTER_TOP, format!("{} albums · {} songs", a.albums, a.songs), egui::FontId::proportional(9.5), Color32::from_gray(150));
+                    ui.painter().text(Pos2::new(rect.center().x, rect.top() + 116.0), egui::Align2::CENTER_TOP, truncate_lib(&a.name, 16), egui::FontId::proportional(12.5), theme_t.text_primary);
+                    ui.painter().text(Pos2::new(rect.center().x, rect.top() + 134.0), egui::Align2::CENTER_TOP, format!("{} albums · {} songs", a.albums, a.songs), egui::FontId::proportional(9.5), theme_t.text_muted);
                     if resp.clicked() { ui_state.open_artist_page(a.name.clone()); }
                 }
             });
@@ -1049,6 +1056,7 @@ fn show_artists_list(ui: &mut Ui, library: &MediaLibrary, ui_state: &mut Library
 }
 
 fn show_playlists_page(ui: &mut Ui, library: &mut MediaLibrary, ui_state: &mut LibraryUiState, badges: &HiResBadges, palette: &AdaptivePalette, actions: &mut LibraryActions) {
+    let theme_t = crate::ui::theme::theme_tokens(ui.ctx());
     // Detail page for the selected playlist / Smart Mix.
     if let Some(name) = ui_state.selected_playlist.clone() {
         if ui.button("◀ Playlists").clicked() { if !ui_state.sub_back() { ui_state.selected_playlist = None; } return; }
@@ -1059,13 +1067,13 @@ fn show_playlists_page(ui: &mut Ui, library: &mut MediaLibrary, ui_state: &mut L
         ui.add_space(4.0);
         ui.horizontal(|ui| {
             ui.vertical(|ui| {
-                ui.label(egui::RichText::new(&name).size(22.0).strong().color(Color32::WHITE));
-                ui.label(egui::RichText::new(format!("{} songs \u{00b7} {}{}", tracks.len(), fmt_total(tracks.iter().map(|t| t.duration_secs).sum()), if is_smart { " \u{00b7} Smart Mix" } else { "" })).size(12.0).color(Color32::from_gray(160)));
+                ui.label(egui::RichText::new(&name).size(22.0).strong().color(theme_t.text_primary));
+                ui.label(egui::RichText::new(format!("{} songs \u{00b7} {}{}", tracks.len(), fmt_total(tracks.iter().map(|t| t.duration_secs).sum()), if is_smart { " \u{00b7} Smart Mix" } else { "" })).size(12.0).color(theme_t.text_muted));
             });
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if ui.button("+ Queue").clicked() { actions.queue_tracks.extend(tracks.clone()); }
                 if ui.button("⤨ Shuffle").clicked() { actions.play_album_shuffled = Some(tracks.clone()); }
-                if ui.add(egui::Button::new(egui::RichText::new("▶ Play all").strong().color(Color32::from_rgb(14, 16, 20))).fill(palette.accent)).clicked() { actions.play_tracks_at = Some((tracks.clone(), 0)); }
+                if ui.add(egui::Button::new(egui::RichText::new("▶ Play all").strong().color(theme_t.accent_ink)).fill(palette.accent)).clicked() { actions.play_tracks_at = Some((tracks.clone(), 0)); }
             });
         });
         ui.add_space(6.0); ui.separator(); ui.add_space(4.0);
@@ -1084,21 +1092,21 @@ fn show_playlists_page(ui: &mut Ui, library: &mut MediaLibrary, ui_state: &mut L
     });
     ui.add_space(6.0);
     egui::ScrollArea::vertical().id_salt("playlists_page_scroll").auto_shrink([false, false]).show(ui, |ui| {
-        ui.label(egui::RichText::new("Smart Mixes").size(13.5).strong().color(Color32::from_gray(225)));
+        ui.label(egui::RichText::new("Smart Mixes").size(13.5).strong().color(theme_t.text_primary));
         ui.add_space(4.0);
         for kind in SmartPlaylistKind::ALL {
             if kind == SmartPlaylistKind::HiResAudiophileShowcase { continue; }
             let mix = library.build_smart_playlist(kind);
             let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 34.0), Sense::click());
-            if resp.hovered() { ui.painter().rect_filled(rect, CornerRadius::same(8), Color32::from_white_alpha(10)); }
-            ui.painter().text(Pos2::new(rect.left() + 10.0, rect.center().y), egui::Align2::LEFT_CENTER, truncate_lib(&mix.title, 40), egui::FontId::proportional(12.5), Color32::from_gray(215));
-            ui.painter().text(Pos2::new(rect.right() - 10.0, rect.center().y), egui::Align2::RIGHT_CENTER, format!("{}", mix.tracks.len()), egui::FontId::proportional(11.0), Color32::from_gray(145));
+            if resp.hovered() { ui.painter().rect_filled(rect, CornerRadius::same(8), theme_t.control_hover); }
+            ui.painter().text(Pos2::new(rect.left() + 10.0, rect.center().y), egui::Align2::LEFT_CENTER, truncate_lib(&mix.title, 40), egui::FontId::proportional(12.5), theme_t.text_primary);
+            ui.painter().text(Pos2::new(rect.right() - 10.0, rect.center().y), egui::Align2::RIGHT_CENTER, format!("{}", mix.tracks.len()), egui::FontId::proportional(11.0), theme_t.text_muted);
             if resp.clicked() { ui_state.open_playlist_page(mix.title.clone()); }
         }
         ui.add_space(8.0); ui.separator(); ui.add_space(4.0);
-        ui.label(egui::RichText::new("Playlists").size(13.5).strong().color(Color32::from_gray(225)));
+        ui.label(egui::RichText::new("Playlists").size(13.5).strong().color(theme_t.text_primary));
         ui.add_space(4.0);
-        if library.playlists.is_empty() { ui.label(egui::RichText::new("No playlists yet - create one above.").size(12.0).color(Color32::from_gray(150))); }
+        if library.playlists.is_empty() { ui.label(egui::RichText::new("No playlists yet - create one above.").size(12.0).color(theme_t.text_muted)); }
         for pl in &library.playlists {
             let pl_name = pl.name.clone();
             ui.horizontal(|ui| {
@@ -1106,17 +1114,17 @@ fn show_playlists_page(ui: &mut Ui, library: &mut MediaLibrary, ui_state: &mut L
                 let menu_slot_w = 30.0;
                 let row_w = (ui.available_width() - menu_slot_w).max(60.0);
                 let (rect, resp) = ui.allocate_exact_size(Vec2::new(row_w, 30.0), Sense::click());
-                if resp.hovered() { ui.painter().rect_filled(rect, CornerRadius::same(8), Color32::from_white_alpha(10)); }
-                ui.painter().text(Pos2::new(rect.left() + 10.0, rect.center().y), egui::Align2::LEFT_CENTER, truncate_lib(&pl.name, 30), egui::FontId::proportional(12.5), Color32::from_gray(220));
-                ui.painter().text(Pos2::new(rect.right() - 12.0, rect.center().y), egui::Align2::RIGHT_CENTER, format!("{}", pl.track_ids.len()), egui::FontId::proportional(10.5), Color32::from_gray(145));
+                if resp.hovered() { ui.painter().rect_filled(rect, CornerRadius::same(8), theme_t.control_hover); }
+                ui.painter().text(Pos2::new(rect.left() + 10.0, rect.center().y), egui::Align2::LEFT_CENTER, truncate_lib(&pl.name, 30), egui::FontId::proportional(12.5), theme_t.text_primary);
+                ui.painter().text(Pos2::new(rect.right() - 12.0, rect.center().y), egui::Align2::RIGHT_CENTER, format!("{}", pl.track_ids.len()), egui::FontId::proportional(10.5), theme_t.text_muted);
                 if resp.clicked() { ui_state.open_playlist_page(pl_name.clone()); }
 
                 ui.scope(|ui| {
                     ui.spacing_mut().button_padding = Vec2::new(4.0, 2.0);
                     let btn_id = ui.id().with(("pl_dots_page", &pl_name));
                     let (btn_rect, btn_resp) = ui.allocate_exact_size(Vec2::new(26.0, 28.0), Sense::click());
-                    if btn_resp.hovered() { ui.painter().rect_filled(btn_rect, CornerRadius::same(6), Color32::from_white_alpha(16)); }
-                    paint_vertical_dots(ui.painter(), btn_rect.center(), Color32::from_gray(205));
+                    if btn_resp.hovered() { ui.painter().rect_filled(btn_rect, CornerRadius::same(6), theme_t.control_hover); }
+                    paint_vertical_dots(ui.painter(), btn_rect.center(), theme_t.text_secondary);
                     if btn_resp.clicked() { ui.memory_mut(|m| m.toggle_popup(btn_id)); }
                     egui::popup_below_widget(ui, btn_id, &btn_resp, egui::PopupCloseBehavior::CloseOnClick, |ui| {
                         ui.set_min_width(136.0);
@@ -1135,6 +1143,7 @@ fn show_playlists_page(ui: &mut Ui, library: &mut MediaLibrary, ui_state: &mut L
 }
 
 fn show_album_page(ui: &mut Ui, group: &AlbumGroup, ui_state: &mut LibraryUiState, covers: &HashMap<String, TextureHandle>, palette: &AdaptivePalette, badges: &HiResBadges, actions: &mut LibraryActions) {
+    let theme_t = crate::ui::theme::theme_tokens(ui.ctx());
     if ui.button("◀ Albums").clicked() { if !ui_state.sub_back() { ui_state.open_album = None; } }
     ui.add_space(6.0);
     ui.horizontal(|ui| {
@@ -1142,12 +1151,12 @@ fn show_album_page(ui: &mut Ui, group: &AlbumGroup, ui_state: &mut LibraryUiStat
         paint_cover(ui, cover_rect, group, covers, palette, actions);
         ui.add_space(12.0);
         ui.vertical(|ui| {
-            ui.label(egui::RichText::new(&group.name).size(24.0).strong().color(Color32::WHITE));
-            ui.label(egui::RichText::new(&group.artist).size(14.0).color(Color32::from_gray(190)));
-            ui.label(egui::RichText::new(format!("{} songs · {}", group.tracks.len(), fmt_total(group.total_duration_secs()))).size(12.0).color(Color32::from_gray(160)));
+            ui.label(egui::RichText::new(&group.name).size(24.0).strong().color(theme_t.text_primary));
+            ui.label(egui::RichText::new(&group.artist).size(14.0).color(theme_t.text_secondary));
+            ui.label(egui::RichText::new(format!("{} songs · {}", group.tracks.len(), fmt_total(group.total_duration_secs()))).size(12.0).color(theme_t.text_muted));
             ui.add_space(8.0);
             ui.horizontal(|ui| {
-                if ui.add(egui::Button::new(egui::RichText::new("▶ Play all").strong().color(Color32::from_rgb(14, 16, 20))).fill(palette.accent).corner_radius(CornerRadius::same(10))).clicked() {
+                if ui.add(egui::Button::new(egui::RichText::new("▶ Play all").strong().color(theme_t.accent_ink)).fill(palette.accent).corner_radius(CornerRadius::same(10))).clicked() {
                     actions.play_tracks_at = Some((group.tracks.clone(), 0));
                 }
                 if ui.button("⤨ Shuffle").clicked() { actions.play_album_shuffled = Some(group.tracks.clone()); }
@@ -1164,6 +1173,7 @@ fn show_album_page(ui: &mut Ui, group: &AlbumGroup, ui_state: &mut LibraryUiStat
 }
 
 fn show_artist_page(ui: &mut Ui, artist: &str, library: &mut MediaLibrary, ui_state: &mut LibraryUiState, covers: &HashMap<String, TextureHandle>, palette: &AdaptivePalette, badges: &HiResBadges, actions: &mut LibraryActions, artist_photos: &HashMap<String, TextureHandle>) {
+    let theme_t = crate::ui::theme::theme_tokens(ui.ctx());
     if ui.button("◀ Library").clicked() { if !ui_state.sub_back() { ui_state.open_artist = None; } }
     let groups = library.artist_album_groups(artist);
     let song_count: usize = groups.iter().map(|g| g.tracks.len()).sum();
@@ -1173,7 +1183,7 @@ fn show_artist_page(ui: &mut Ui, artist: &str, library: &mut MediaLibrary, ui_st
     egui::Frame::new()
         .fill(mix_color(palette.card_fill, palette.accent, 0.20))
         .corner_radius(CornerRadius::same(16))
-        .stroke(Stroke::new(1.0_f32, Color32::from_white_alpha(22)))
+        .stroke(Stroke::new(1.0_f32, theme_t.border))
         .inner_margin(Margin::same(14))
         .show(ui, |ui| {
             ui.horizontal(|ui| {
@@ -1185,14 +1195,14 @@ fn show_artist_page(ui: &mut Ui, artist: &str, library: &mut MediaLibrary, ui_st
                     ui.painter().text(av_rect.center(), egui::Align2::CENTER_CENTER, album_initials(artist), egui::FontId::proportional(34.0), Color32::from_white_alpha(210));
                     actions.artist_photo_requests.push(artist.to_string());
                 }
-                ui.painter().rect_stroke(av_rect, CornerRadius::same(14), Stroke::new(1.0_f32, Color32::from_white_alpha(34)), egui::StrokeKind::Inside);
+                ui.painter().rect_stroke(av_rect, CornerRadius::same(14), Stroke::new(1.0_f32, theme_t.border), egui::StrokeKind::Inside);
                 ui.add_space(12.0);
                 ui.vertical(|ui| {
-                    ui.label(egui::RichText::new(artist).size(28.0).strong().color(Color32::WHITE));
-                    ui.label(egui::RichText::new(format!("{} albums · {} songs · {}", groups.len(), song_count, fmt_total(total))).size(12.5).color(Color32::from_gray(190)));
+                    ui.label(egui::RichText::new(artist).size(28.0).strong().color(theme_t.text_primary));
+                    ui.label(egui::RichText::new(format!("{} albums · {} songs · {}", groups.len(), song_count, fmt_total(total))).size(12.5).color(theme_t.text_secondary));
                     ui.add_space(6.0);
                     ui.horizontal(|ui| {
-                        if ui.add(egui::Button::new(egui::RichText::new("▶ Play all").strong().color(Color32::from_rgb(14, 16, 20))).fill(palette.accent).corner_radius(CornerRadius::same(10))).clicked() {
+                        if ui.add(egui::Button::new(egui::RichText::new("▶ Play all").strong().color(theme_t.accent_ink)).fill(palette.accent).corner_radius(CornerRadius::same(10))).clicked() {
                             let all: Vec<TrackEntry> = groups.iter().flat_map(|g| g.tracks.clone()).collect();
                             actions.play_tracks_at = Some((all, 0));
                         }
@@ -1205,17 +1215,17 @@ fn show_artist_page(ui: &mut Ui, artist: &str, library: &mut MediaLibrary, ui_st
             });
         });
     ui.add_space(8.0);
-    ui.label(egui::RichText::new("In your library").size(16.0).strong().color(Color32::WHITE));
+    ui.label(egui::RichText::new("In your library").size(16.0).strong().color(theme_t.text_primary));
     ui.add_space(4.0);
     egui::ScrollArea::vertical().id_salt("artist_page_scroll").auto_shrink([false, false]).show(ui, |ui| {
         for g in &groups {
             ui.horizontal(|ui| {
                 let (thumb, _) = ui.allocate_exact_size(Vec2::splat(44.0), Sense::hover());
                 paint_cover(ui, thumb, g, covers, palette, actions);
-                if ui.add(egui::Label::new(egui::RichText::new(&g.name).size(14.0).strong().color(Color32::WHITE)).sense(Sense::click())).clicked() {
+                if ui.add(egui::Label::new(egui::RichText::new(&g.name).size(14.0).strong().color(theme_t.text_primary)).sense(Sense::click())).clicked() {
                     ui_state.open_album_page(g.cover_key());
                 }
-                ui.label(egui::RichText::new(g.year.clone().unwrap_or_default()).size(11.0).color(Color32::from_gray(150)));
+                ui.label(egui::RichText::new(g.year.clone().unwrap_or_default()).size(11.0).color(theme_t.text_muted));
             });
             for (i, t) in g.tracks.iter().enumerate() {
                 show_simple_track_row(ui, t, i, ui_state, badges, palette, actions);
@@ -1226,15 +1236,16 @@ fn show_artist_page(ui: &mut Ui, artist: &str, library: &mut MediaLibrary, ui_st
 }
 
 fn show_simple_track_row(ui: &mut Ui, track: &TrackEntry, index: usize, ui_state: &mut LibraryUiState, badges: &HiResBadges, palette: &AdaptivePalette, actions: &mut LibraryActions) {
+    let theme_t = crate::ui::theme::theme_tokens(ui.ctx());
     let is_selected = ui_state.selected_track_id.as_deref() == Some(track.id.as_str());
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 34.0), Sense::click());
     if is_selected { ui.painter().rect_filled(rect, CornerRadius::same(6), palette.accent.gamma_multiply(0.18)); }
-    else if resp.hovered() { ui.painter().rect_filled(rect, CornerRadius::same(6), Color32::from_white_alpha(12)); }
+    else if resp.hovered() { ui.painter().rect_filled(rect, CornerRadius::same(6), theme_t.control_hover); }
     let num = track.track_number.map(|n| n.to_string()).unwrap_or_else(|| format!("{}", index + 1));
-    ui.painter().text(Pos2::new(rect.left() + 10.0, rect.center().y), egui::Align2::LEFT_CENTER, num, egui::FontId::proportional(11.5), Color32::from_gray(150));
-    ui.painter().text(Pos2::new(rect.left() + 38.0, rect.center().y), egui::Align2::LEFT_CENTER, truncate_lib(&track.title, 48), egui::FontId::proportional(13.0), Color32::WHITE);
-    ui.painter().text(Pos2::new(rect.left() + rect.width() * 0.55, rect.center().y), egui::Align2::LEFT_CENTER, truncate_lib(&track.artist, 24), egui::FontId::proportional(11.0), Color32::from_gray(160));
-    ui.painter().text(Pos2::new(rect.right() - 50.0, rect.center().y), egui::Align2::RIGHT_CENTER, track.duration_mm_ss(), egui::FontId::proportional(11.0), Color32::from_gray(160));
+    ui.painter().text(Pos2::new(rect.left() + 10.0, rect.center().y), egui::Align2::LEFT_CENTER, num, egui::FontId::proportional(11.5), theme_t.text_muted);
+    ui.painter().text(Pos2::new(rect.left() + 38.0, rect.center().y), egui::Align2::LEFT_CENTER, truncate_lib(&track.title, 48), egui::FontId::proportional(13.0), theme_t.text_primary);
+    ui.painter().text(Pos2::new(rect.left() + rect.width() * 0.55, rect.center().y), egui::Align2::LEFT_CENTER, truncate_lib(&track.artist, 24), egui::FontId::proportional(11.0), theme_t.text_muted);
+    ui.painter().text(Pos2::new(rect.right() - 50.0, rect.center().y), egui::Align2::RIGHT_CENTER, track.duration_mm_ss(), egui::FontId::proportional(11.0), theme_t.text_muted);
     let tag_rect = Rect::from_center_size(Pos2::new(rect.right() - 16.0, rect.center().y), Vec2::new(18.0, 18.0));
     if track.is_hi_res_audio() { badges.put_audio_at(ui, tag_rect); }
     track_context_menu(&resp, track, ui_state);
@@ -1246,6 +1257,7 @@ fn show_simple_track_row(ui: &mut Ui, track: &TrackEntry, index: usize, ui_state
 }
 
 fn draw_edit_and_properties_windows(ctx: &egui::Context, library: &mut MediaLibrary, ui_state: &mut LibraryUiState, actions: &mut LibraryActions, palette: &AdaptivePalette) {
+    let theme_t = crate::ui::theme::theme_tokens(ctx);
     // Edit information
     if let Some(id) = ui_state.editing_track.clone() {
         if let Some(track) = library.tracks.iter().find(|t| t.id == id).cloned() {
@@ -1274,13 +1286,13 @@ fn draw_edit_and_properties_windows(ctx: &egui::Context, library: &mut MediaLibr
                 });
                 if let Some(path) = &track.file_path {
                     ui.add_space(8.0);
-                    ui.label(egui::RichText::new("File location").size(11.5).color(Color32::from_gray(160)));
-                    ui.label(egui::RichText::new(path).size(11.0).color(Color32::from_gray(190)));
+                    ui.label(egui::RichText::new("File location").size(11.5).color(theme_t.text_muted));
+                    ui.label(egui::RichText::new(path).size(11.0).color(theme_t.text_secondary));
                     if ui.link("Open file location").clicked() { reveal_in_explorer(&track); }
                 }
                 ui.add_space(8.0);
                 ui.horizontal(|ui| {
-                    if ui.add(egui::Button::new(egui::RichText::new("Save").strong().color(Color32::from_rgb(14, 16, 20))).fill(palette.accent)).clicked() { save = true; }
+                    if ui.add(egui::Button::new(egui::RichText::new("Save").strong().color(theme_t.accent_ink)).fill(palette.accent)).clicked() { save = true; }
                     if ui.button("Cancel").clicked() { cancel = true; }
                 });
             });
@@ -1310,7 +1322,7 @@ fn draw_edit_and_properties_windows(ctx: &egui::Context, library: &mut MediaLibr
             let mut open = true;
             egui::Window::new("Properties").collapsible(false).resizable(false).open(&mut open).anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO).show(ctx, |ui| {
                 egui::Grid::new("props_track_grid").num_columns(2).spacing([24.0, 8.0]).show(ui, |ui| {
-                    let kv = |ui: &mut egui::Ui, k: &str, v: String| { ui.label(egui::RichText::new(k).size(11.5).color(Color32::from_gray(155))); ui.label(egui::RichText::new(v).size(12.0).color(Color32::WHITE)); ui.end_row(); };
+                    let kv = |ui: &mut egui::Ui, k: &str, v: String| { ui.label(egui::RichText::new(k).size(11.5).color(theme_t.text_muted)); ui.label(egui::RichText::new(v).size(12.0).color(theme_t.text_primary)); ui.end_row(); };
                     kv(ui, "Title", t.title.clone());
                     kv(ui, "Artist", t.artist.clone());
                     kv(ui, "Album", t.album.clone());

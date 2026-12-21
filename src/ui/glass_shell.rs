@@ -297,19 +297,22 @@ pub fn paint_glass_circle(
             return;
         }
     }
+    let theme_t = crate::ui::theme::theme_tokens(p.ctx());
     p.circle_filled(
         center,
         radius,
         if active {
             accent.gamma_multiply(0.28)
+        } else if hovered {
+            theme_t.control_hover
         } else {
-            Color32::from_rgba_unmultiplied(30, 48, 76, 180)
+            theme_t.control_fill
         },
     );
     p.circle_stroke(
         center,
         radius,
-        Stroke::new(1.0, if active { accent } else { Color32::from_white_alpha(28) }),
+        Stroke::new(1.0, if active { accent } else if hovered { theme_t.border_hover } else { theme_t.border }),
     );
 }
 
@@ -336,9 +339,10 @@ pub fn show_glass_frame<R>(
             frame = frame.stroke(st);
         }
     } else {
+        let (fill, default_rim) = tier_colors_for_context(ui.ctx(), tier, false, None);
         frame = frame
-            .fill(Color32::from_rgb(18, 26, 48))
-            .stroke(stroke_override.unwrap_or_else(|| Stroke::new(1.0, Color32::from_rgb(36, 50, 84))));
+            .fill(fill)
+            .stroke(stroke_override.unwrap_or_else(|| Stroke::new(1.0, default_rim)));
     }
     let resp = frame.show(ui, add_contents);
     if let Some(g) = glass_opt {
@@ -376,9 +380,10 @@ pub fn show_modal_glass_body<R>(
     if glass_opt.is_some() {
         frame = frame.fill(Color32::TRANSPARENT);
     } else {
+        let (fill, rim_col) = tier_colors_for_context(ui.ctx(), GlassTier::Modal, false, None);
         frame = frame
-            .fill(Color32::from_rgba_unmultiplied(20, 26, 42, 240))
-            .stroke(Stroke::new(1.0, Color32::from_white_alpha(28)));
+            .fill(fill)
+            .stroke(Stroke::new(1.0, rim_col));
     }
     let inner = frame.show(ui, add_contents);
     if let Some(g) = glass_opt {

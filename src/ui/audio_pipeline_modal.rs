@@ -3,6 +3,7 @@ use egui::{Align2, Color32, CornerRadius, FontId, Margin, Pos2, Stroke, Ui, Vec2
 use crate::audio::telemetry::{PeqDspMode, PipelineSnapshot};
 
 pub fn show_audio_pipeline_modal(ctx: &egui::Context, open: &mut bool, snap: &PipelineSnapshot) {
+    let theme_t = crate::ui::theme::theme_tokens(ctx);
     if !*open {
         return;
     }
@@ -28,12 +29,12 @@ pub fn show_audio_pipeline_modal(ctx: &egui::Context, open: &mut bool, snap: &Pi
                     egui::RichText::new("Audio Pipeline")
                         .size(20.0)
                         .strong()
-                        .color(Color32::WHITE),
+                        .color(theme_t.text_primary),
                 );
                 ui.label(
                     egui::RichText::new("Live signal path, decoder to output")
                         .size(12.5)
-                        .color(Color32::from_gray(165)),
+                        .color(theme_t.text_secondary),
                 );
             });
 
@@ -62,24 +63,24 @@ pub fn show_audio_pipeline_modal(ctx: &egui::Context, open: &mut bool, snap: &Pi
                             ui.label(
                                 egui::RichText::new("FIDELITY")
                                     .size(10.5)
-                                    .color(Color32::from_gray(150)),
+                                    .color(theme_t.text_muted),
                             );
                             ui.label(
                                 egui::RichText::new(headline)
                                     .size(16.5)
                                     .strong()
-                                    .color(Color32::WHITE),
+                                    .color(theme_t.text_primary),
                             );
                             ui.add_space(4.0);
                             egui::Frame::new()
-                                .fill(Color32::from_white_alpha(18))
+                                .fill(theme_t.control_hover)
                                 .corner_radius(CornerRadius::same(10))
                                 .inner_margin(Margin::symmetric(10, 3))
                                 .show(ui, |ui| {
                                     ui.label(
                                         egui::RichText::new(snap.backend.badge_label())
                                             .size(11.5)
-                                            .color(Color32::from_gray(225)),
+                                            .color(theme_t.text_primary),
                                     );
                                 });
                         });
@@ -103,7 +104,7 @@ pub fn show_audio_pipeline_modal(ctx: &egui::Context, open: &mut bool, snap: &Pi
                     ui.label(
                         egui::RichText::new(summary)
                             .size(11.5)
-                            .color(Color32::from_gray(180)),
+                            .color(theme_t.text_secondary),
                     );
                 });
 
@@ -115,7 +116,7 @@ pub fn show_audio_pipeline_modal(ctx: &egui::Context, open: &mut bool, snap: &Pi
                     draw_pipeline_node(
                         ui,
                         "TRACK INFO",
-                        Color32::WHITE,
+                        theme_t.text_primary,
                         true,
                         &[
                             ("Source", snap.source_label.clone()),
@@ -148,7 +149,7 @@ pub fn show_audio_pipeline_modal(ctx: &egui::Context, open: &mut bool, snap: &Pi
                         if snap.is_bit_truncated() {
                             Color32::from_rgb(245, 178, 72)
                         } else {
-                            Color32::WHITE
+                            theme_t.text_primary
                         },
                         true,
                         &[
@@ -257,6 +258,7 @@ pub fn show_audio_pipeline_modal(ctx: &egui::Context, open: &mut bool, snap: &Pi
 }
 
 fn draw_fidelity_gauge(ui: &mut Ui, score: u8, accent: Color32) {
+    let theme_t = crate::ui::theme::theme_tokens(ui.ctx());
     let size = Vec2::splat(88.0);
     let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
     let painter = ui.painter();
@@ -279,7 +281,7 @@ fn draw_fidelity_gauge(ui: &mut Ui, score: u8, accent: Color32) {
 
     painter.add(egui::Shape::line(
         arc_points(1.0),
-        Stroke::new(6.0, Color32::from_white_alpha(28)),
+        Stroke::new(6.0, theme_t.border),
     ));
     painter.add(egui::Shape::line(
         arc_points(score as f32 / 100.0),
@@ -291,14 +293,14 @@ fn draw_fidelity_gauge(ui: &mut Ui, score: u8, accent: Color32) {
         Align2::CENTER_CENTER,
         format!("{score}"),
         FontId::proportional(24.0),
-        Color32::WHITE,
+        theme_t.text_primary,
     );
     painter.text(
         center + Vec2::new(0.0, 15.0),
         Align2::CENTER_CENTER,
         "/ 100",
         FontId::proportional(11.0),
-        Color32::from_gray(160),
+        theme_t.text_muted,
     );
 }
 
@@ -309,6 +311,7 @@ fn draw_pipeline_node(
     draw_connector: bool,
     rows: &[(&str, String)],
 ) {
+    let theme_t = crate::ui::theme::theme_tokens(ui.ctx());
     let start_pos = ui.cursor().min;
     ui.horizontal_top(|ui| {
         let rail_x = start_pos.x + 14.0;
@@ -318,7 +321,7 @@ fn draw_pipeline_node(
                 egui::RichText::new(title)
                     .size(11.0)
                     .strong()
-                    .color(Color32::from_gray(160)),
+                    .color(theme_t.text_muted),
             );
             ui.add_space(2.0);
             for (k, v) in rows {
@@ -326,9 +329,9 @@ fn draw_pipeline_node(
                     ui.label(
                         egui::RichText::new(format!("{k}:"))
                             .strong()
-                            .color(Color32::WHITE),
+                            .color(theme_t.text_primary),
                     );
-                    ui.label(egui::RichText::new(v).color(Color32::from_gray(205)));
+                    ui.label(egui::RichText::new(v).color(theme_t.text_secondary));
                 });
             }
             ui.add_space(12.0);

@@ -68,7 +68,7 @@ pub fn show_persistent_bottom_bar(
     if let Some(tex) = cover_tex {
         ui.put(art, Image::new((tex, Vec2::splat(52.0))).corner_radius(CornerRadius::same(6)));
     } else {
-        painter.rect_filled(art, CornerRadius::same(6), Color32::from_rgb(30, 40, 62));
+        painter.rect_filled(art, CornerRadius::same(6), tokens.control_fill);
         draw_icon(&painter, IconKind::MusicNote, art.center(), 10.0, palette.accent);
     }
     let meta_click = if whole_bar_jump {
@@ -93,9 +93,9 @@ pub fn show_persistent_bottom_bar(
             _ => codec,
         }
     };
-    painter.text(Pos2::new(text_x, full.center().y - 20.0), Align2::LEFT_CENTER, truncate_chars(title, 30), FontId::proportional(14.5), Color32::WHITE);
-    painter.text(Pos2::new(text_x, full.center().y - 2.0), Align2::LEFT_CENTER, truncate_chars(artist, 34), FontId::proportional(11.5), Color32::from_gray(165));
-    painter.text(Pos2::new(text_x, full.center().y + 15.0), Align2::LEFT_CENTER, format_line, FontId::proportional(10.0), Color32::from_gray(135));
+    painter.text(Pos2::new(text_x, full.center().y - 20.0), Align2::LEFT_CENTER, truncate_chars(title, 30), FontId::proportional(14.5), tokens.text_primary);
+    painter.text(Pos2::new(text_x, full.center().y - 2.0), Align2::LEFT_CENTER, truncate_chars(artist, 34), FontId::proportional(11.5), tokens.text_secondary);
+    painter.text(Pos2::new(text_x, full.center().y + 15.0), Align2::LEFT_CENTER, format_line, FontId::proportional(10.0), tokens.text_muted);
 
     // ---------------------------------------------------------------------
     // CENTER: transport + progress
@@ -115,11 +115,11 @@ pub fn show_persistent_bottom_bar(
         let r = Rect::from_center_size(pos, Vec2::splat(if idx == 2 { 32.0 } else { 30.0 }));
         let resp = ui.interact(r, ui.id().with(("bar_ctrl", idx)), Sense::click()).on_hover_text(*tip);
         if idx == 2 {
-            painter.circle_filled(pos, 16.0, Color32::WHITE);
-            draw_icon(&painter, *icon, pos, if is_playing { 8.5 } else { 9.5 }, Color32::from_rgb(14, 18, 30));
+            painter.circle_filled(pos, 16.0, tokens.text_primary);
+            draw_icon(&painter, *icon, pos, if is_playing { 8.5 } else { 9.5 }, tokens.canvas);
         } else {
-            if resp.hovered() { painter.circle_filled(pos, 15.0, Color32::from_white_alpha(12)); }
-            draw_icon(&painter, *icon, pos, 9.0, if *active { orange } else { Color32::from_gray(175) });
+            if resp.hovered() { painter.circle_filled(pos, 15.0, tokens.control_hover); }
+            draw_icon(&painter, *icon, pos, 9.0, if *active { orange } else { tokens.text_secondary });
         }
         if resp.clicked() {
             match idx {
@@ -145,9 +145,9 @@ pub fn show_persistent_bottom_bar(
         CornerRadius::same(2),
         orange,
     );
-    painter.circle_filled(Pos2::new(scrub.left() + fill_w, scrub_y), 5.0, Color32::WHITE);
-    painter.text(Pos2::new(scrub.left() - 10.0, scrub_y), Align2::RIGHT_CENTER, elapsed_str, FontId::proportional(10.5), Color32::from_gray(150));
-    painter.text(Pos2::new(scrub.right() + 10.0, scrub_y), Align2::LEFT_CENTER, duration_str, FontId::proportional(10.5), Color32::from_gray(150));
+    painter.circle_filled(Pos2::new(scrub.left() + fill_w, scrub_y), 5.0, tokens.text_primary);
+    painter.text(Pos2::new(scrub.left() - 10.0, scrub_y), Align2::RIGHT_CENTER, elapsed_str, FontId::proportional(10.5), tokens.text_muted);
+    painter.text(Pos2::new(scrub.right() + 10.0, scrub_y), Align2::LEFT_CENTER, duration_str, FontId::proportional(10.5), tokens.text_muted);
     if (scrub_resp.clicked() || scrub_resp.dragged()) && scrub_resp.interact_pointer_pos().is_some() {
         let px = scrub_resp.interact_pointer_pos().unwrap().x;
         actions.seek_changed = Some(((px - scrub.left()) / scrub.width()).clamp(0.0, 1.0));
@@ -167,9 +167,9 @@ pub fn show_persistent_bottom_bar(
         orange,
     );
     let knob_x = vol.left() + vol.width() * volume_01.clamp(0.0, 1.0);
-    painter.circle_filled(Pos2::new(knob_x, row_y), 5.5, Color32::WHITE);
+    painter.circle_filled(Pos2::new(knob_x, row_y), 5.5, tokens.text_primary);
     painter.text(Pos2::new(vol.left() - 14.0, row_y), Align2::RIGHT_CENTER, "", FontId::proportional(1.0), Color32::TRANSPARENT);
-    draw_icon(&painter, IconKind::SpeakerHigh, Pos2::new(vol.left() - 16.0, row_y), 8.0, Color32::from_gray(185));
+    draw_icon(&painter, IconKind::SpeakerHigh, Pos2::new(vol.left() - 16.0, row_y), 8.0, tokens.text_secondary);
     if (vol_resp.clicked() || vol_resp.dragged()) && vol_resp.interact_pointer_pos().is_some() {
         let px = vol_resp.interact_pointer_pos().unwrap().x;
         actions.volume_changed = Some(((px - vol.left()) / vol.width()).clamp(0.0, 1.0));
@@ -183,8 +183,8 @@ pub fn show_persistent_bottom_bar(
     for (idx, (x, icon, tip, active)) in icon_btns.iter().enumerate() {
         let r = Rect::from_center_size(Pos2::new(*x, row_y), Vec2::splat(28.0));
         let resp = ui.interact(r, ui.id().with(("bar_rbtn", idx)), Sense::click()).on_hover_text(*tip);
-        if resp.hovered() { painter.rect_filled(r, CornerRadius::same(8), Color32::from_white_alpha(10)); }
-        draw_icon(&painter, *icon, r.center(), 9.0, if *active { orange } else if resp.hovered() { Color32::WHITE } else { Color32::from_gray(175) });
+        if resp.hovered() { painter.rect_filled(r, CornerRadius::same(8), tokens.control_hover); }
+        draw_icon(&painter, *icon, r.center(), 9.0, if *active { orange } else if resp.hovered() { tokens.text_primary } else { tokens.text_secondary });
         if resp.clicked() {
             match idx {
                 0 => actions.toggle_lyrics_drawer = true,
@@ -212,7 +212,7 @@ pub fn show_persistent_bottom_bar(
     );
     let chip_resp = ui.interact(chip, ui.id().with("bar_out_chip"), Sense::click()).on_hover_text("Switch Audio Output");
     crate::ui::glass_shell::paint_glass_painter(&painter, chip, 12.0, crate::ui::glass_renderer::GlassTier::AccentPill, chip_resp.hovered());
-    painter.text(chip.center(), Align2::CENTER_CENTER, backend, FontId::proportional(10.5), Color32::from_rgb(190, 220, 245));
+    painter.text(chip.center(), Align2::CENTER_CENTER, backend, FontId::proportional(10.5), tokens.text_primary);
     if chip_resp.clicked() { actions.open_audio_output = true; }
 
     // Source quality sticker at the far right of the chip row.

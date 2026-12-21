@@ -17,6 +17,7 @@ pub fn show_vinyl_appearance_modal(
     palette: &AdaptivePalette,
     album_gl_tex: Option<glow::Texture>,
 ) {
+    let theme_t = crate::ui::theme::theme_tokens(ctx);
     if !*open {
         return;
     }
@@ -49,7 +50,7 @@ pub fn show_vinyl_appearance_modal(
                         egui::RichText::new("Playback appearance")
                             .size(21.0)
                             .strong()
-                            .color(Color32::WHITE),
+                            .color(theme_t.text_primary),
                     );
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if ui
@@ -102,7 +103,7 @@ pub fn show_vinyl_appearance_modal(
                             Align2::CENTER_CENTER,
                             "Vinyl + Tonearm",
                             FontId::proportional(11.0),
-                            Color32::from_gray(175),
+                            theme_t.text_secondary,
                         );
                         ui.painter().text(
                             Pos2::new(reel_center.x, preview_rect.bottom() - 14.0),
@@ -113,7 +114,7 @@ pub fn show_vinyl_appearance_modal(
                                 "Cassette · Visible Spools"
                             },
                             FontId::proportional(11.0),
-                            Color32::from_gray(175),
+                            theme_t.text_secondary,
                         );
                     },
                 );
@@ -122,7 +123,7 @@ pub fn show_vinyl_appearance_modal(
 
                 // 1b. Cassette Art Mode & Photorealistic Playback Toggle
                 ui.horizontal(|ui| {
-                    ui.label(egui::RichText::new("Cassette:").size(12.5).color(Color32::from_gray(195)));
+                    ui.label(egui::RichText::new("Cassette:").size(12.5).color(theme_t.text_secondary));
                     if ui
                         .selectable_label(!vinyl.cassette_full_art, "Visible spools")
                         .clicked()
@@ -158,9 +159,9 @@ pub fn show_vinyl_appearance_modal(
                                         .size(13.0)
                                         .strong()
                                         .color(if selected {
-                                            Color32::WHITE
+                                            theme_t.text_primary
                                         } else {
-                                            Color32::from_gray(155)
+                                            theme_t.text_muted
                                         }),
                                 )
                                 .fill(if selected {
@@ -187,7 +188,7 @@ pub fn show_vinyl_appearance_modal(
                         ui.label(
                             egui::RichText::new("Custom press color:")
                                 .size(12.5)
-                                .color(Color32::from_gray(190)),
+                                .color(theme_t.text_secondary),
                         );
                         ui.color_edit_button_rgb(&mut vinyl.custom_color);
                     });
@@ -198,7 +199,7 @@ pub fn show_vinyl_appearance_modal(
                     egui::RichText::new("Surface finish (all 16 styles, shared by Vinyl & Cassette)")
                         .size(14.5)
                         .strong()
-                        .color(Color32::WHITE),
+                        .color(theme_t.text_primary),
                 );
                 ui.add_space(8.0);
 
@@ -215,11 +216,11 @@ pub fn show_vinyl_appearance_modal(
                                     ui.allocate_exact_size(Vec2::new(card_w, card_h), Sense::click());
 
                                 let stroke = if selected {
-                                    Stroke::new(2.0, Color32::WHITE)
+                                    Stroke::new(2.0, theme_t.text_primary)
                                 } else if resp.hovered() {
                                     Stroke::new(1.0, Color32::from_white_alpha(80))
                                 } else {
-                                    Stroke::new(1.0, Color32::from_white_alpha(20))
+                                    Stroke::new(1.0, theme_t.border)
                                 };
 
                                 crate::ui::glass_shell::paint_glass_painter(
@@ -261,7 +262,7 @@ pub fn show_vinyl_appearance_modal(
                                     Align2::CENTER_CENTER,
                                     finish.label(),
                                     FontId::proportional(12.5),
-                                    Color32::WHITE,
+                                    theme_t.text_primary,
                                 );
 
                                 if resp.clicked() {

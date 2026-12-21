@@ -52,15 +52,16 @@ pub fn show_setup_page(
     config: &mut crate::storage::persistence::AppConfig,
     watched_folders: &[String],
 ) -> SetupActions {
+    let theme_t = crate::ui::theme::theme_tokens(ctx);
     let mut actions = SetupActions::default();
     let logo = setup_logo_texture(ctx);
     egui::Modal::new(egui::Id::new("rechord_first_run_setup"))
         .backdrop_color(Color32::from_black_alpha(248))
         .frame(
             egui::Frame::new()
-                .fill(Color32::from_rgb(18, 20, 26))
+                .fill(theme_t.surface_card)
                 .corner_radius(CornerRadius::same(22))
-                .stroke(Stroke::new(1.0, Color32::from_white_alpha(28)))
+                .stroke(Stroke::new(1.0, theme_t.border))
                 .inner_margin(Margin::same(28)),
         )
         .show(ctx, |ui| {
@@ -75,7 +76,7 @@ pub fn show_setup_page(
                     RichText::new("Welcome to ReChord")
                         .size(27.0)
                         .strong()
-                        .color(Color32::WHITE),
+                        .color(theme_t.text_primary),
                 );
                 ui.add_space(5.0);
                 ui.label(
@@ -85,7 +86,7 @@ pub fn show_setup_page(
                          streaming, Explore, lyrics and Listen Together.",
                     )
                     .size(13.0)
-                    .color(Color32::from_gray(172)),
+                    .color(theme_t.text_secondary),
                 );
             });
             ui.add_space(16.0);
@@ -97,17 +98,17 @@ pub fn show_setup_page(
                 .inner_margin(Margin::same(16))
                 .show(ui, |ui| {
                     ui.horizontal(|ui| {
-                        ui.label(RichText::new("YouTube Music").size(16.0).strong().color(Color32::WHITE));
+                        ui.label(RichText::new("YouTube Music").size(16.0).strong().color(theme_t.text_primary));
                         if has_ytm {
                             ui.label(RichText::new("Linked").color(Color32::from_rgb(92, 224, 148)));
                         } else {
-                            ui.label(RichText::new("Not linked").size(12.0).color(Color32::from_gray(155)));
+                            ui.label(RichText::new("Not linked").size(12.0).color(theme_t.text_muted));
                         }
                     });
                     ui.label(
                         RichText::new("Log in with your Google account. ReChord opens music.youtube.com, then imports the browser session into the Windows DPAPI vault.")
                             .size(12.0)
-                            .color(Color32::from_gray(165)),
+                            .color(theme_t.text_secondary),
                     );
                     ui.add_space(8.0);
                     ui.horizontal(|ui| {
@@ -116,7 +117,7 @@ pub fn show_setup_page(
                                 egui::Button::new(
                                     RichText::new("Sign in with Google")
                                         .strong()
-                                        .color(Color32::from_rgb(14, 16, 20)),
+                                        .color(theme_t.accent_ink),
                                 )
                                 .fill(palette.accent)
                                 .corner_radius(CornerRadius::same(9)),
@@ -134,21 +135,21 @@ pub fn show_setup_page(
             egui::Frame::new()
                 .fill(Color32::from_rgb(30, 34, 42))
                 .corner_radius(CornerRadius::same(14))
-                .stroke(Stroke::new(1.0, Color32::from_white_alpha(18)))
+                .stroke(Stroke::new(1.0, theme_t.border))
                 .inner_margin(Margin::same(16))
                 .show(ui, |ui| {
                     ui.horizontal(|ui| {
-                        ui.label(RichText::new("Spotify").size(16.0).strong().color(Color32::WHITE));
+                        ui.label(RichText::new("Spotify").size(16.0).strong().color(theme_t.text_primary));
                         if has_spotify {
                             ui.label(RichText::new("Linked").color(Color32::from_rgb(30, 215, 96)));
                         } else {
-                            ui.label(RichText::new("Not linked").size(12.0).color(Color32::from_gray(155)));
+                            ui.label(RichText::new("Not linked").size(12.0).color(theme_t.text_muted));
                         }
                     });
                     ui.label(
                         RichText::new("Optional alternative: paste a Spotify OAuth access token instead of linking YouTube Music.")
                             .size(12.0)
-                            .color(Color32::from_gray(165)),
+                            .color(theme_t.text_secondary),
                     );
                     ui.add_space(6.0);
                     ui.horizontal(|ui| {
@@ -180,17 +181,17 @@ pub fn show_setup_page(
             egui::Frame::new()
                 .fill(Color32::from_rgb(30, 34, 42))
                 .corner_radius(CornerRadius::same(14))
-                .stroke(Stroke::new(1.0, Color32::from_white_alpha(18)))
+                .stroke(Stroke::new(1.0, theme_t.border))
                 .inner_margin(Margin::same(16))
                 .show(ui, |ui| {
-                    ui.label(RichText::new("Downloads folder").size(16.0).strong().color(Color32::WHITE));
+                    ui.label(RichText::new("Downloads folder").size(16.0).strong().color(theme_t.text_primary));
                     ui.label(
                         RichText::new(format!(
                             "Songs download to: {}",
                             config.effective_downloads_dir_for(watched_folders).display()
                         ))
                         .size(12.0)
-                        .color(Color32::from_gray(165)),
+                        .color(theme_t.text_secondary),
                     );
                     ui.add_space(6.0);
                     ui.horizontal(|ui| {
@@ -216,7 +217,7 @@ pub fn show_setup_page(
             } else if has_ytm || has_spotify {
                 ("Account linked - continuing...", Color32::from_rgb(92, 224, 148))
             } else {
-                ("Link YouTube Music or Spotify to continue.", Color32::from_gray(160))
+                ("Link YouTube Music or Spotify to continue.", theme_t.text_muted)
             };
             ui.vertical_centered(|ui| {
                 ui.label(RichText::new(msg).size(12.0).color(col));

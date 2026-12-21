@@ -31,11 +31,12 @@ pub struct SearchActions {
 }
 
 pub fn show_search_view(ui: &mut Ui, state: &mut SearchUiState, library: &MediaLibrary, badges: &HiResBadges, palette: &AdaptivePalette, nav: &mut NavHeader) -> SearchActions {
+    let theme_t = crate::ui::theme::theme_tokens(ui.ctx());
     let mut actions = SearchActions::default();
     ui.add_space(6.0);
     ui.horizontal(|ui| {
         nav.show(ui);
-        ui.label(egui::RichText::new("Search").size(24.0).strong().color(Color32::WHITE));
+        ui.label(egui::RichText::new("Search").size(24.0).strong().color(theme_t.text_primary));
     });
     ui.add_space(10.0);
     ui.horizontal(|ui| {
@@ -54,7 +55,7 @@ pub fn show_search_view(ui: &mut Ui, state: &mut SearchUiState, library: &MediaL
         egui::ComboBox::from_id_salt("search_source_filter_combo").selected_text(state.source_filter.label()).width(142.0).show_ui(ui, |ui| { for f in SearchSourceFilter::ALL { ui.selectable_value(&mut state.source_filter, f, f.label()); } });
         let (btn_rect, btn_resp) = ui.allocate_exact_size(Vec2::splat(36.0), Sense::click());
         ui.painter().rect_filled(btn_rect, CornerRadius::same(10), if btn_resp.hovered() { palette.accent } else { palette.accent.gamma_multiply(0.88) });
-        draw_icon(ui.painter(), IconKind::SearchGlass, btn_rect.center(), 10.5, Color32::from_rgb(14, 16, 20));
+        draw_icon(ui.painter(), IconKind::SearchGlass, btn_rect.center(), 10.5, theme_t.accent_ink);
         if (btn_resp.on_hover_text("Run search").clicked() || enter) && !state.query.trim().is_empty() && !matches!(state.source_filter, SearchSourceFilter::LocalLibrary | SearchSourceFilter::VideosOnly) {
             actions.trigger_remote_search = Some(state.query.clone());
         }
@@ -75,7 +76,7 @@ pub fn show_search_view(ui: &mut Ui, state: &mut SearchUiState, library: &MediaL
     let q_trimmed = state.query.trim();
     if q_trimmed.is_empty() && state.remote_results.is_empty() && state.tidal_results.is_empty() {
         ui.add_space(28.0);
-        ui.vertical_centered(|ui| { ui.label(egui::RichText::new("Search across your Local Media Library, Videos, YouTube Music, and Loaded Add-ons.").size(14.0).color(Color32::from_gray(160))); });
+        ui.vertical_centered(|ui| { ui.label(egui::RichText::new("Search across your Local Media Library, Videos, YouTube Music, and Loaded Add-ons.").size(14.0).color(theme_t.text_muted)); });
         return actions;
     }
     let show_local = matches!(state.source_filter, SearchSourceFilter::AllSources | SearchSourceFilter::LocalLibrary | SearchSourceFilter::VideosOnly);
@@ -85,25 +86,25 @@ pub fn show_search_view(ui: &mut Ui, state: &mut SearchUiState, library: &MediaL
         if show_local && !q_trimmed.is_empty() {
             let local_hits = library.filter_and_sort_tracks(q_trimmed, false, false, state.source_filter == SearchSourceFilter::VideosOnly, 0, None, crate::library::LibrarySortMode::TitleAsc);
             if !local_hits.is_empty() {
-                ui.label(egui::RichText::new(format!("Local Library ({})", local_hits.len())).size(15.0).strong().color(Color32::WHITE)); ui.add_space(6.0);
+                ui.label(egui::RichText::new(format!("Local Library ({})", local_hits.len())).size(15.0).strong().color(theme_t.text_primary)); ui.add_space(6.0);
                 for track in local_hits.iter().take(60) {
                     crate::ui::glass_shell::show_glass_frame(ui, 10, crate::ui::glass_renderer::GlassTier::Card, Margin::symmetric(12, 8), None, |ui| {
                         ui.horizontal(|ui| {
                             if ui.button("▶").clicked() { actions.play_local_track = Some(track.clone()); }
-                            ui.vertical(|ui| { ui.label(egui::RichText::new(&track.title).size(13.5).strong().color(Color32::WHITE)); ui.horizontal(|ui| { ui.label(egui::RichText::new(format!("{} · {}", track.artist, track.album)).size(11.5).color(Color32::from_gray(160))); if let Some(tag) = track.source_tag() { source_tag_badge(ui, tag); } else { ui.label(egui::RichText::new(track.quality_short()).size(11.5).color(Color32::from_gray(160))); } }); });
-                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| { ui.label(egui::RichText::new(track.duration_mm_ss()).size(11.5).color(Color32::from_gray(155))); if track.is_hi_res_video() { badges.show_video(ui, 22.0); } else if track.is_hi_res_audio() { badges.show_audio(ui, 22.0); } });
+                            ui.vertical(|ui| { ui.label(egui::RichText::new(&track.title).size(13.5).strong().color(theme_t.text_primary)); ui.horizontal(|ui| { ui.label(egui::RichText::new(format!("{} · {}", track.artist, track.album)).size(11.5).color(theme_t.text_muted)); if let Some(tag) = track.source_tag() { source_tag_badge(ui, tag); } else { ui.label(egui::RichText::new(track.quality_short()).size(11.5).color(theme_t.text_muted)); } }); });
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| { ui.label(egui::RichText::new(track.duration_mm_ss()).size(11.5).color(theme_t.text_muted)); if track.is_hi_res_video() { badges.show_video(ui, 22.0); } else if track.is_hi_res_audio() { badges.show_audio(ui, 22.0); } });
                         });
                     }); ui.add_space(5.0);
                 } ui.add_space(10.0);
             }
         }
         if show_remote && !state.remote_results.is_empty() {
-            ui.label(egui::RichText::new(format!("YouTube Music ({})", state.remote_results.len())).size(15.0).strong().color(Color32::WHITE)); ui.add_space(6.0);
+            ui.label(egui::RichText::new(format!("YouTube Music ({})", state.remote_results.len())).size(15.0).strong().color(theme_t.text_primary)); ui.add_space(6.0);
             for item in state.remote_results.iter().filter(|it| state.source_filter != SearchSourceFilter::VideosOnly || it.is_video) {
                 let is_buf = state.caching_video_id.as_deref() == Some(item.video_id.as_str());
                 crate::ui::glass_shell::show_glass_frame(ui, 10, crate::ui::glass_renderer::GlassTier::Card, Margin::symmetric(12, 8), None, |ui| {
                     ui.horizontal(|ui| {
-                        ui.vertical(|ui| { ui.label(egui::RichText::new(&item.title).size(13.5).strong().color(Color32::WHITE)); ui.horizontal(|ui| { if item.is_video { ui.label(egui::RichText::new("VIDEO").size(10.0).strong().color(Color32::from_rgb(255, 120, 120))); } ui.label(egui::RichText::new(format!("{} · {} · {}", item.artist, item.album, item.duration_str)).size(11.5).color(Color32::from_gray(160))); ui.add(StreamBadge); }); });
+                        ui.vertical(|ui| { ui.label(egui::RichText::new(&item.title).size(13.5).strong().color(theme_t.text_primary)); ui.horizontal(|ui| { if item.is_video { ui.label(egui::RichText::new("VIDEO").size(10.0).strong().color(Color32::from_rgb(255, 120, 120))); } ui.label(egui::RichText::new(format!("{} · {} · {}", item.artist, item.album, item.duration_str)).size(11.5).color(theme_t.text_muted)); ui.add(StreamBadge); }); });
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             let action_blue = Color32::from_rgb(78, 198, 240);
                             let icon_size = Vec2::splat(32.0);
@@ -119,7 +120,7 @@ pub fn show_search_view(ui: &mut Ui, state: &mut SearchUiState, library: &MediaL
                             draw_icon(ui.painter(), IconKind::PlayNext, pn_rect.center(), radius, action_blue);
                             if pn_resp.on_hover_text("Play Next").clicked() { actions.play_next_remote_item = Some(item.clone()); }
                             let (play_rect, play_resp) = ui.allocate_exact_size(icon_size, Sense::click());
-                            draw_icon(ui.painter(), IconKind::Play, play_rect.center(), radius, if is_buf { Color32::from_gray(115) } else { action_blue });
+                            draw_icon(ui.painter(), IconKind::Play, play_rect.center(), radius, if is_buf { theme_t.text_muted } else { action_blue });
                             if play_resp.on_hover_text(if is_buf { "Buffering..." } else { "Play" }).clicked() && !is_buf { actions.play_remote_item = Some(item.clone()); }
                         });
                     });
@@ -127,12 +128,12 @@ pub fn show_search_view(ui: &mut Ui, state: &mut SearchUiState, library: &MediaL
             } ui.add_space(10.0);
         }
         if show_tidal && !state.tidal_results.is_empty() {
-            ui.label(egui::RichText::new(format!("Add-ons ({})", state.tidal_results.len())).size(15.0).strong().color(Color32::WHITE)); ui.add_space(6.0);
+            ui.label(egui::RichText::new(format!("Add-ons ({})", state.tidal_results.len())).size(15.0).strong().color(theme_t.text_primary)); ui.add_space(6.0);
             for item in &state.tidal_results {
                 let is_busy = state.tidal_busy_item.as_deref() == Some(item.opaque_id.as_str());
                 crate::ui::glass_shell::show_glass_frame(ui, 10, crate::ui::glass_renderer::GlassTier::Card, Margin::symmetric(12, 8), None, |ui| {
                     ui.horizontal(|ui| {
-                        ui.vertical(|ui| { ui.label(egui::RichText::new(&item.title).size(13.5).strong().color(Color32::WHITE)); ui.label(egui::RichText::new(format!("{} · {} {}", item.artist, item.format, item.audio_quality)).size(11.5).color(Color32::from_gray(160))); });
+                        ui.vertical(|ui| { ui.label(egui::RichText::new(&item.title).size(13.5).strong().color(theme_t.text_primary)); ui.label(egui::RichText::new(format!("{} · {} {}", item.artist, item.format, item.audio_quality)).size(11.5).color(theme_t.text_muted)); });
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             let action_blue = Color32::from_rgb(78, 198, 240);
                             let icon_size = Vec2::splat(32.0);
@@ -148,7 +149,7 @@ pub fn show_search_view(ui: &mut Ui, state: &mut SearchUiState, library: &MediaL
                             draw_icon(ui.painter(), IconKind::PlayNext, pn_rect.center(), radius, action_blue);
                             if pn_resp.on_hover_text("Play Next").clicked() { actions.tidal_play_next = Some(item.clone()); }
                             let (play_rect, play_resp) = ui.allocate_exact_size(icon_size, Sense::click());
-                            draw_icon(ui.painter(), IconKind::Play, play_rect.center(), radius, if is_busy { Color32::from_gray(115) } else { action_blue });
+                            draw_icon(ui.painter(), IconKind::Play, play_rect.center(), radius, if is_busy { theme_t.text_muted } else { action_blue });
                             if play_resp.on_hover_text(if is_busy { "Working..." } else { "Play" }).clicked() && !is_busy { actions.tidal_stream = Some(item.clone()); }
                             if is_hires_quality(&item.audio_quality) { badges.show_audio(ui, 22.0); }
                         });
