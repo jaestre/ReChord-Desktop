@@ -32,6 +32,31 @@ fn all_four_themes_have_distinct_surfaces_and_legible_contrast() {
 }
 
 #[test]
+fn inner_glass_frames_and_screens_use_theme_tokens_not_hardcoded_navy() {
+    let gs = include_str!("../src/ui/glass_shell.rs");
+    assert!(!gs.contains("Color32::from_rgb(18, 26, 48)"), "show_glass_frame must use theme_tokens, not hardcoded navy");
+    assert!(!gs.contains("Color32::from_rgba_unmultiplied(20, 26, 42, 240)"), "show_modal_glass_body must use theme_tokens, not hardcoded navy");
+
+    for (name, src) in [
+        ("settings_view.rs", include_str!("../src/ui/settings_view.rs")),
+        ("bottom_bar.rs", include_str!("../src/ui/bottom_bar.rs")),
+        ("library_view.rs", include_str!("../src/ui/library_view.rs")),
+        ("explore_view.rs", include_str!("../src/ui/explore_view.rs")),
+        ("search_view.rs", include_str!("../src/ui/search_view.rs")),
+        ("addons_view.rs", include_str!("../src/ui/addons_view.rs")),
+        ("right_drawer.rs", include_str!("../src/ui/right_drawer.rs")),
+        ("setup_view.rs", include_str!("../src/ui/setup_view.rs")),
+        ("audio_output_sheet.rs", include_str!("../src/ui/audio_output_sheet.rs")),
+        ("audio_pipeline_modal.rs", include_str!("../src/ui/audio_pipeline_modal.rs")),
+        ("listen_together_modal.rs", include_str!("../src/ui/listen_together_modal.rs")),
+        ("overflow_menu.rs", include_str!("../src/ui/overflow_menu.rs")),
+        ("vinyl_appearance_view.rs", include_str!("../src/ui/vinyl_appearance_view.rs")),
+    ] {
+        assert!(src.contains("theme_tokens("), "{name} must read UiThemeTokens");
+    }
+}
+
+#[test]
 fn genre_tag_normalization_handles_id3v1_and_delimiters() {
     assert_eq!(normalize_genre_tag("(17)").as_deref(), Some("Rock"));
     assert_eq!(normalize_genre_tag("J-Pop; Anime").as_deref(), Some("J-Pop"));

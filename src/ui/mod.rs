@@ -30,6 +30,7 @@ pub fn layout_menu(
     fill: egui::Color32,
     accent: egui::Color32,
 ) -> Option<PlayerLayout> {
+    let theme_t = crate::ui::theme::theme_tokens(ui.ctx());
     if button_resp.clicked() {
         ui.memory_mut(|m| m.toggle_popup(popup_id));
     }
@@ -68,7 +69,7 @@ pub fn layout_menu(
                             egui::Align2::LEFT_CENTER,
                             label,
                             egui::FontId::proportional(12.5),
-                            if active { accent } else { egui::Color32::from_gray(210) },
+                            if active { accent } else { theme_t.text_primary },
                         );
                         if active {
                             p.circle_filled(egui::Pos2::new(r.right() - 12.0, r.center().y), 3.0, accent);
@@ -98,6 +99,7 @@ pub fn layout_menu_with_cassette_mode(
     fill: egui::Color32,
     accent: egui::Color32,
 ) -> Option<(PlayerLayout, Option<bool>)> {
+    let theme_t = crate::ui::theme::theme_tokens(ui.ctx());
     if button_resp.clicked() {
         ui.memory_mut(|m| m.toggle_popup(popup_id));
     }
@@ -136,7 +138,7 @@ pub fn layout_menu_with_cassette_mode(
                         egui::Align2::LEFT_CENTER,
                         label,
                         egui::FontId::proportional(12.5),
-                        if active { accent } else { egui::Color32::from_gray(210) },
+                        if active { accent } else { theme_t.text_primary },
                     );
                     if active {
                         p.circle_filled(egui::Pos2::new(r.right() - 12.0, r.center().y), 3.0, accent);
@@ -166,7 +168,7 @@ pub fn layout_menu_with_cassette_mode(
                                 egui::Align2::LEFT_CENTER,
                                 sub,
                                 egui::FontId::proportional(11.5),
-                                if sub_active { accent } else { egui::Color32::from_gray(190) },
+                                if sub_active { accent } else { theme_t.text_secondary },
                             );
                             if sub_active {
                                 p.circle_filled(egui::Pos2::new(text_r.right() - 10.0, sr.center().y), 2.5, accent);
@@ -190,18 +192,19 @@ pub fn layout_menu_with_cassette_mode(
 /// v1.08b: circular glass icon button shared by the nav header and the
 /// Explore carousels, so every ‹ › / refresh control looks identical.
 pub fn round_glass_button(ui: &mut egui::Ui, id: &str, enabled: bool, glyph: &str, tip: &str) -> bool {
+    let theme_t = crate::ui::theme::theme_tokens(ui.ctx());
     let (rect, _) = ui.allocate_exact_size(egui::Vec2::splat(30.0), egui::Sense::hover());
     let center = rect.center();
     let resp = ui.interact(rect, ui.id().with(id), egui::Sense::click()).on_hover_text(tip);
     let p = ui.painter();
-    crate::ui::glass_shell::paint_glass_circle(p, center, 15.0, false, enabled && resp.hovered(), egui::Color32::WHITE);
+    crate::ui::glass_shell::paint_glass_circle(p, center, 15.0, false, enabled && resp.hovered(), theme_t.text_primary);
     p.text(
         center,
         egui::Align2::CENTER_CENTER,
         glyph,
         egui::FontId::proportional(17.0),
         if enabled {
-            if resp.hovered() { egui::Color32::WHITE } else { egui::Color32::from_gray(205) }
+            if resp.hovered() { theme_t.text_primary } else { theme_t.text_secondary }
         } else {
             egui::Color32::from_white_alpha(70)
         },

@@ -47,6 +47,7 @@ pub fn show_settings_view(
     ui_state: &mut SettingsUiState, discord_status: &str, listen_status: &str, _any_addon_downloads: bool,
     palette: &AdaptivePalette, nav: &mut NavHeader, addons: &mut AddonRegistry,
 ) -> SettingsActions {
+    let theme_t = crate::ui::theme::theme_tokens(ui.ctx());
     let mut actions = SettingsActions::default();
     // v1.08b: the scroll bar runs at the outer edge of the full-width tiles.
     egui::ScrollArea::vertical().auto_shrink([false, false])
@@ -80,16 +81,16 @@ pub fn show_settings_view(
 
         settings_card(ui, "Manage Media Library", |ui| {
             ui.horizontal_wrapped(|ui| {
-                if ui.add(egui::Button::new(egui::RichText::new("Add Folder to library").strong().color(Color32::from_rgb(14, 16, 20))).fill(palette.accent).corner_radius(CornerRadius::same(10))).clicked() { actions.add_music_folder = true; }
+                if ui.add(egui::Button::new(egui::RichText::new("Add Folder to library").strong().color(theme_t.accent_ink)).fill(palette.accent).corner_radius(CornerRadius::same(10))).clicked() { actions.add_music_folder = true; }
                 if ui.add(egui::Button::new("Rescan Folders").corner_radius(CornerRadius::same(10))).clicked() { actions.rescan_folders = true; }
             });
             if watched_folders.is_empty() {
-                ui.add_space(4.0); ui.label(egui::RichText::new("No local music or video folders added yet.").size(11.5).color(Color32::from_gray(150)));
+                ui.add_space(4.0); ui.label(egui::RichText::new("No local music or video folders added yet.").size(11.5).color(theme_t.text_muted));
             } else {
                 ui.add_space(6.0);
                 for folder in watched_folders {
                     ui.horizontal(|ui| {
-                        ui.label(egui::RichText::new(folder).size(12.0).color(Color32::from_gray(210)));
+                        ui.label(egui::RichText::new(folder).size(12.0).color(theme_t.text_primary));
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| { if ui.small_button("×").on_hover_text("Remove folder from Media Library").clicked() { actions.remove_music_folder = Some(folder.clone()); } });
                     });
                 }
@@ -103,7 +104,7 @@ pub fn show_settings_view(
                 }
             });
             if !ui_state.spotify_status.is_empty() {
-                ui.label(egui::RichText::new(&ui_state.spotify_status).size(11.5).color(Color32::from_gray(190)));
+                ui.label(egui::RichText::new(&ui_state.spotify_status).size(11.5).color(theme_t.text_secondary));
             }
         });
 
@@ -111,7 +112,7 @@ pub fn show_settings_view(
         settings_card(ui, "Appearance", |ui| {
             // Theme first: the Android-style segmented slider that replaced the
             // smoked-glass / liquid-glass toggles (System, Light, Dark, Glass).
-            ui.label(egui::RichText::new("Theme").size(12.5).strong().color(egui::Color32::WHITE));
+            ui.label(egui::RichText::new("Theme").size(12.5).strong().color(theme_t.text_primary));
             ui.add_space(3.0);
             if theme_slider(ui, &mut config.theme_mode, palette) {
                 config.glass_ui_enabled = matches!(config.theme_mode, crate::storage::persistence::ThemeMode::Glass);
@@ -120,7 +121,7 @@ pub fn show_settings_view(
             if config.theme_mode == crate::storage::persistence::ThemeMode::Glass {
                 ui.add_space(3.0);
                 ui.horizontal(|ui| {
-                    ui.label(egui::RichText::new("Glass frost intensity:").size(12.0).color(Color32::from_gray(185)));
+                    ui.label(egui::RichText::new("Glass frost intensity:").size(12.0).color(theme_t.text_secondary));
                     if ui.add(egui::Slider::new(&mut config.glass_blur_intensity, 0.6..=3.4).show_value(true)).changed() {
                         actions.config_changed = true;
                     }
@@ -128,7 +129,7 @@ pub fn show_settings_view(
             }
             ui.add_space(6.0);
             ui.horizontal(|ui| {
-                ui.label(egui::RichText::new("Tape deck / Cassette art mode:").size(12.5).color(Color32::from_gray(190)));
+                ui.label(egui::RichText::new("Tape deck / Cassette art mode:").size(12.5).color(theme_t.text_secondary));
                 ui.visuals_mut().selection.bg_fill = palette.accent.gamma_multiply(0.30);
                 ui.visuals_mut().selection.stroke = egui::Stroke::new(1.0, palette.accent);
                 if ui.selectable_label(!config.cassette_full_art, "Visible spools (partial art)").clicked() && config.cassette_full_art {
@@ -147,15 +148,15 @@ pub fn show_settings_view(
             if ui.checkbox(&mut config.blur_unfocused_lyrics, "Blur unfocused lyrics").changed() {
                 actions.config_changed = true;
             }
-            ui.label(egui::RichText::new("Keeps the spotlight on the currently active line and frosts inactive lines.").size(11.0).color(Color32::from_gray(150)));
+            ui.label(egui::RichText::new("Keeps the spotlight on the currently active line and frosts inactive lines.").size(11.0).color(theme_t.text_muted));
             ui.add_space(4.0);
             if ui.checkbox(&mut config.disable_blend_effects, "Disable artwork blend effects").changed() {
                 actions.config_changed = true;
             }
-            ui.label(egui::RichText::new("Shows player icons, text, and dark menus in plain white instead of tinting them with the artwork.").size(11.0).color(Color32::from_gray(150)));
+            ui.label(egui::RichText::new("Shows player icons, text, and dark menus in plain white instead of tinting them with the artwork.").size(11.0).color(theme_t.text_muted));
             ui.add_space(6.0);
             ui.horizontal_wrapped(|ui| {
-                if ui.add(egui::Button::new(egui::RichText::new("Customize Vinyl & Tape Deck (All 16 Finishes)").color(Color32::from_rgb(14, 16, 20)).strong()).fill(palette.accent).corner_radius(CornerRadius::same(10))).clicked() {
+                if ui.add(egui::Button::new(egui::RichText::new("Customize Vinyl & Tape Deck (All 16 Finishes)").color(theme_t.accent_ink).strong()).fill(palette.accent).corner_radius(CornerRadius::same(10))).clicked() {
                     actions.open_vinyl_appearance = true;
                 }
                 if ui.button("Audio Output & Fidelity").clicked() { actions.open_audio_output = true; }
@@ -171,7 +172,7 @@ pub fn show_settings_view(
                     "Catalog of features exclusive to ReChord Desktop (not present in ReChord Android). Parametric EQ remains untouched in its dedicated Equalizer tab."
                 )
                 .size(11.5)
-                .color(Color32::from_gray(165)),
+                .color(theme_t.text_secondary),
             );
             ui.add_space(8.0);
 
@@ -182,7 +183,7 @@ pub fn show_settings_view(
             ui.label(
                 egui::RichText::new("Replaces the Android-matched simplified tonearm and OpenGL tape reels with photographic turntable tonearm and overhead reel-to-reel deck renders.")
                     .size(11.0)
-                    .color(Color32::from_gray(150)),
+                    .color(theme_t.text_muted),
             );
             ui.add_space(6.0);
 
@@ -193,13 +194,13 @@ pub fn show_settings_view(
             ui.label(
                 egui::RichText::new("Unfolds a vinyl record out of album and song sleeves across Home, Library, and Explore (Off = Android 1:1 clean rounded-square covers).")
                     .size(11.0)
-                    .color(Color32::from_gray(150)),
+                    .color(theme_t.text_muted),
             );
             ui.add_space(6.0);
 
             // 3. Interface shell: Windows (desktop rail) vs Android (bottom tabs)
             ui.horizontal(|ui| {
-                ui.label(egui::RichText::new("Interface shell:").size(12.5).strong().color(Color32::from_gray(195)));
+                ui.label(egui::RichText::new("Interface shell:").size(12.5).strong().color(theme_t.text_secondary));
                 let mut choice = ui_state.pending_ui_mode.unwrap_or(config.android_ui);
                 egui::ComboBox::from_id_salt("ui_mode_combo")
                     .selected_text(if choice { "Android" } else { "Windows" })
@@ -233,7 +234,7 @@ pub fn show_settings_view(
             ui.add_space(6.0);
 
             // 7. Windows WASAPI Exclusive Bit-Perfect USB DAC Transport
-            ui.label(egui::RichText::new("Windows WASAPI Exclusive USB DAC Transport").size(12.5).strong().color(Color32::WHITE));
+            ui.label(egui::RichText::new("Windows WASAPI Exclusive USB DAC Transport").size(12.5).strong().color(theme_t.text_primary));
             if ui.checkbox(&mut config.prefer_exclusive_usb, "Prefer WASAPI Exclusive Bit-Perfect Mode for External USB DACs").changed() {
                 actions.config_changed = true;
             }
@@ -255,13 +256,13 @@ pub fn show_settings_view(
                     config.video_playback_enabled = on;
                     actions.config_changed = true;
                 }
-                ui.label(egui::RichText::new("Music Video Playback").size(12.5).strong().color(egui::Color32::WHITE));
-                ui.label(egui::RichText::new(if config.video_playback_enabled { "ON" } else { "OFF" }).size(12.0).strong().color(if config.video_playback_enabled { egui::Color32::from_rgb(92, 224, 148) } else { egui::Color32::from_gray(150) }));
+                ui.label(egui::RichText::new("Music Video Playback").size(12.5).strong().color(theme_t.text_primary));
+                ui.label(egui::RichText::new(if config.video_playback_enabled { "ON" } else { "OFF" }).size(12.0).strong().color(if config.video_playback_enabled { egui::Color32::from_rgb(92, 224, 148) } else { theme_t.text_muted }));
             });
             ui.label(
                 egui::RichText::new("Off = video results play their audio track only. Video downloads are always capped at 720p.")
                     .size(11.0)
-                    .color(Color32::from_gray(150)),
+                    .color(theme_t.text_muted),
             );
             ui.add_space(6.0);
 
@@ -276,12 +277,12 @@ pub fn show_settings_view(
 
         ui.add_space(10.0);
         settings_card(ui, "Linked Accounts", |ui| {
-            ui.label(egui::RichText::new("Credentials are encrypted with Windows DPAPI bound to your Windows user profile and never stored in plaintext config files.").size(11.5).color(Color32::from_gray(160)));
+            ui.label(egui::RichText::new("Credentials are encrypted with Windows DPAPI bound to your Windows user profile and never stored in plaintext config files.").size(11.5).color(theme_t.text_muted));
             ui.add_space(8.0);
             ui.horizontal(|ui| {
                 let ytm_ok = vault.has_ytm();
-                ui.label(egui::RichText::new("YouTube Music").strong().color(Color32::WHITE));
-                ui.label(egui::RichText::new(if ytm_ok { "● Linked · Encrypted" } else { "Not linked" }).size(12.0).color(if ytm_ok { Color32::from_rgb(235, 78, 82) } else { Color32::from_gray(150) }));
+                ui.label(egui::RichText::new("YouTube Music").strong().color(theme_t.text_primary));
+                ui.label(egui::RichText::new(if ytm_ok { "● Linked · Encrypted" } else { "Not linked" }).size(12.0).color(if ytm_ok { Color32::from_rgb(235, 78, 82) } else { theme_t.text_muted }));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if ytm_ok {
                         if ui.small_button("Logout").clicked() { vault.ytm_cookie_header.clear(); let _ = save_vault(vault); ui_state.pending_ytm_link = false; actions.vault_changed = true; ui_state.status_notice = "YouTube Music logged out.".into(); }
@@ -295,8 +296,8 @@ pub fn show_settings_view(
             ui.add_space(6.0);
             ui.horizontal(|ui| {
                 let sp_ok = vault.has_spotify();
-                ui.label(egui::RichText::new("Spotify").strong().color(Color32::WHITE));
-                ui.label(egui::RichText::new(if sp_ok { "● Linked · Encrypted" } else { "Not linked" }).size(12.0).color(if sp_ok { Color32::from_rgb(30, 215, 96) } else { Color32::from_gray(150) }));
+                ui.label(egui::RichText::new("Spotify").strong().color(theme_t.text_primary));
+                ui.label(egui::RichText::new(if sp_ok { "● Linked · Encrypted" } else { "Not linked" }).size(12.0).color(if sp_ok { Color32::from_rgb(30, 215, 96) } else { theme_t.text_muted }));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if sp_ok {
                         if ui.small_button("Logout").clicked() { vault.spotify_access_token.clear(); let _ = save_vault(vault); actions.vault_changed = true; ui_state.status_notice = "Spotify logged out.".into(); }
@@ -335,9 +336,9 @@ pub fn show_settings_view(
 
             if ui_state.confirming_discord_link {
                 ui.add_space(8.0);
-                egui::Frame::new().fill(Color32::from_rgb(18, 20, 26)).corner_radius(CornerRadius::same(10)).stroke(Stroke::new(1.0, Color32::from_rgb(104, 118, 255).gamma_multiply(0.6))).inner_margin(Margin::same(10)).show(ui, |ui| {
-                    ui.label(egui::RichText::new("Connect Discord Rich Presence?").strong().color(Color32::WHITE));
-                    ui.label(egui::RichText::new("Uses local Discord Desktop IPC only — never asks for or reads your Discord password, OAuth token, or messages. Shares only track title, artist, and audio quality tier (no local DAC hardware names or private video filenames).").size(11.5).color(Color32::from_gray(175)));
+                egui::Frame::new().fill(theme_t.surface_card).corner_radius(CornerRadius::same(10)).stroke(Stroke::new(1.0, Color32::from_rgb(104, 118, 255).gamma_multiply(0.6))).inner_margin(Margin::same(10)).show(ui, |ui| {
+                    ui.label(egui::RichText::new("Connect Discord Rich Presence?").strong().color(theme_t.text_primary));
+                    ui.label(egui::RichText::new("Uses local Discord Desktop IPC only — never asks for or reads your Discord password, OAuth token, or messages. Shares only track title, artist, and audio quality tier (no local DAC hardware names or private video filenames).").size(11.5).color(theme_t.text_secondary));
                     ui.add_space(6.0);
                     ui.horizontal(|ui| {
                         if ui.button("Connect").clicked() {
@@ -354,9 +355,9 @@ pub fn show_settings_view(
 
             if let Some(svc) = ui_state.linking_service {
                 ui.add_space(8.0);
-                egui::Frame::new().fill(Color32::from_rgb(18, 20, 26)).corner_radius(CornerRadius::same(10)).stroke(Stroke::new(1.0, palette.accent.gamma_multiply(0.5))).inner_margin(Margin::same(10)).show(ui, |ui| {
-                    ui.label(egui::RichText::new(svc.title()).strong().color(Color32::WHITE));
-                    ui.label(egui::RichText::new(svc.prompt()).size(11.5).color(Color32::from_gray(170)));
+                egui::Frame::new().fill(theme_t.surface_card).corner_radius(CornerRadius::same(10)).stroke(Stroke::new(1.0, palette.accent.gamma_multiply(0.5))).inner_margin(Margin::same(10)).show(ui, |ui| {
+                    ui.label(egui::RichText::new(svc.title()).strong().color(theme_t.text_primary));
+                    ui.label(egui::RichText::new(svc.prompt()).size(11.5).color(theme_t.text_secondary));
                     ui.add_space(4.0);
                     ui.horizontal(|ui| {
                         ui.add(egui::TextEdit::singleline(&mut ui_state.temp_secret_input).password(svc != LinkServiceKind::Discord).desired_width(320.0));
@@ -414,14 +415,14 @@ pub fn show_settings_view(
                     .color(Color32::from_rgb(140, 230, 170)),
                 );
             } else if config.downloads_folder.trim().is_empty() {
-                ui.label(egui::RichText::new("No folder nominated: downloads go to your first Media Library folder, or Downloads/Music/ReChord.").size(11.0).color(egui::Color32::from_gray(150)));
+                ui.label(egui::RichText::new("No folder nominated: downloads go to your first Media Library folder, or Downloads/Music/ReChord.").size(11.0).color(theme_t.text_muted));
             }
         });
 
         ui.add_space(10.0);
         settings_card(ui, "Add-Ons", |ui| {
             addons.normalize_priorities();
-            ui.label(egui::RichText::new("Top-to-bottom order decides which add-on loads and resolves streams first. Toggle ON/OFF and reorder here.").size(11.0).color(Color32::from_gray(150)));
+            ui.label(egui::RichText::new("Top-to-bottom order decides which add-on loads and resolves streams first. Toggle ON/OFF and reorder here.").size(11.0).color(theme_t.text_muted));
             ui.add_space(4.0);
             let (mut move_up, mut move_down, mut toggled): (Option<String>, Option<String>, Option<String>) = (None, None, None);
             let total = addons.addons.len();
@@ -430,9 +431,9 @@ pub fn show_settings_view(
                     if paint_addon_toggle_switch(ui, addon.enabled) { toggled = Some(addon.id.clone()); }
                     if addon.icon.eq_ignore_ascii_case("tidal") {
                         let (ir, _) = ui.allocate_exact_size(egui::Vec2::splat(14.0), egui::Sense::hover());
-                        draw_icon(ui.painter(), IconKind::Tidal, ir.center(), 5.5, Color32::WHITE);
+                        draw_icon(ui.painter(), IconKind::Tidal, ir.center(), 5.5, theme_t.text_primary);
                     }
-                    ui.label(egui::RichText::new(format!("#{} {} v{}", idx + 1, addon.name, addon.version)).size(12.0).color(if addon.enabled { Color32::WHITE } else { Color32::from_gray(150) }));
+                    ui.label(egui::RichText::new(format!("#{} {} v{}", idx + 1, addon.name, addon.version)).size(12.0).color(if addon.enabled { theme_t.text_primary } else { theme_t.text_muted }));
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if ui.add_enabled(idx + 1 < total, egui::Button::new("↓")).on_hover_text("Load later").clicked() { move_down = Some(addon.id.clone()); }
                         if ui.add_enabled(idx > 0, egui::Button::new("↑")).on_hover_text("Load earlier").clicked() { move_up = Some(addon.id.clone()); }
@@ -454,17 +455,19 @@ pub fn show_settings_view(
 }
 
 fn settings_card(ui: &mut Ui, title: &str, add_contents: impl FnOnce(&mut Ui)) {
+    let theme_t = crate::ui::theme::theme_tokens(ui.ctx());
     crate::ui::glass_shell::show_glass_frame(ui, 12, crate::ui::glass_renderer::GlassTier::Card, Margin::same(14), None, |ui| {
         // v1.08b: tiles fill the shell so the scroll bar sits at the edge.
         ui.set_min_width(ui.available_width());
 
         // Every card heading is bold.
-        ui.label(egui::RichText::new(title).size(15.0).strong().color(Color32::WHITE)); ui.add_space(6.0); add_contents(ui);
+        ui.label(egui::RichText::new(title).size(15.0).strong().color(theme_t.text_primary)); ui.add_space(6.0); add_contents(ui);
     });
 }
 
 /// Android-style segmented theme slider: System | Light | Dark | Glass.
 fn theme_slider(ui: &mut Ui, mode: &mut crate::storage::persistence::ThemeMode, palette: &AdaptivePalette) -> bool {
+    let theme_t = crate::ui::theme::theme_tokens(ui.ctx());
     use crate::storage::persistence::ThemeMode;
     let mut changed = false;
     crate::ui::glass_shell::show_glass_frame(ui, 15, crate::ui::glass_renderer::GlassTier::Card, Margin::symmetric(5, 5), None, |ui| {
@@ -479,9 +482,9 @@ fn theme_slider(ui: &mut Ui, mode: &mut crate::storage::persistence::ThemeMode, 
                     p.rect_filled(r, egui::CornerRadius::same(11), palette.accent.gamma_multiply(0.30));
                     p.rect_stroke(r, egui::CornerRadius::same(11), egui::Stroke::new(1.0, palette.accent), egui::StrokeKind::Inside);
                 } else if resp.hovered() {
-                    p.rect_filled(r, egui::CornerRadius::same(11), Color32::from_white_alpha(12));
+                    p.rect_filled(r, egui::CornerRadius::same(11), theme_t.control_hover);
                 }
-                p.text(r.center(), egui::Align2::CENTER_CENTER, m.label(), egui::FontId::proportional(12.5), if active { egui::Color32::WHITE } else { egui::Color32::from_gray(190) });
+                p.text(r.center(), egui::Align2::CENTER_CENTER, m.label(), egui::FontId::proportional(12.5), if active { theme_t.text_primary } else { theme_t.text_secondary });
                 if resp.clicked() && !active {
                     *mode = m;
                     changed = true;

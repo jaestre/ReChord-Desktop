@@ -130,35 +130,37 @@ pub fn show_overflow_menu(ctx: &egui::Context, open: &mut bool, anchor: Option<e
 }
 
 fn menu_row(ui: &mut Ui, label: &str) -> bool {
+    let theme_t = crate::ui::theme::theme_tokens(ui.ctx());
     let w = ui.available_width();
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, 36.0), Sense::click());
     if resp.hovered() {
         ui.painter()
-            .rect_filled(rect, CornerRadius::same(10), Color32::from_white_alpha(18));
+            .rect_filled(rect, CornerRadius::same(10), theme_t.control_hover);
     }
     ui.painter().text(
         egui::Pos2::new(rect.left() + 12.0, rect.center().y),
         Align2::LEFT_CENTER,
         label,
         egui::FontId::proportional(14.0),
-        Color32::WHITE,
+        theme_t.text_primary,
     );
     resp.clicked()
 }
 
 fn quick_col_btn(ui: &mut Ui, label: &str) -> bool {
+    let theme_t = crate::ui::theme::theme_tokens(ui.ctx());
     let w = ui.available_width();
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, 46.0), Sense::click());
     if resp.hovered() {
         ui.painter()
-            .rect_filled(rect, CornerRadius::same(10), Color32::from_white_alpha(18));
+            .rect_filled(rect, CornerRadius::same(10), theme_t.control_hover);
     }
     ui.painter().text(
         rect.center(),
         Align2::CENTER_CENTER,
         label,
         egui::FontId::proportional(13.0),
-        Color32::from_gray(230),
+        theme_t.text_primary,
     );
     resp.clicked()
 }

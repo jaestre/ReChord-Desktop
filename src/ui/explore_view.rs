@@ -81,6 +81,7 @@ pub fn show_explore_view(
     badges: &HiResBadges, palette: &AdaptivePalette, nav: &mut NavHeader,
     covers: &std::collections::HashMap<String, egui::TextureHandle>,
 ) -> ExploreActions {
+    let theme_t = crate::ui::theme::theme_tokens(ui.ctx());
     let mut actions = ExploreActions::default();
     egui::ScrollArea::vertical().id_salt("explore_rich_scroll").auto_shrink([false, false]).show(ui, |ui| {
         ui.add_space(6.0);
@@ -117,9 +118,9 @@ pub fn show_explore_view(
                     let (rect, resp) = col_ui.allocate_exact_size(Vec2::new(w, w + 48.0), Sense::click());
                     let art_rect = Rect::from_min_size(rect.min, Vec2::splat(w));
                     let p = col_ui.painter();
-                    p.rect_filled(art_rect, CornerRadius::same(12), Color32::from_rgb(24, 27, 34));
-                    p.rect_stroke(art_rect, CornerRadius::same(12), Stroke::new(1.0, Color32::from_white_alpha(14)), egui::StrokeKind::Inside);
-                    p.text(art_rect.center(), Align2::CENTER_CENTER, if state.featured_loading { "Loading live artwork…" } else { "Click Refresh for live picks" }, FontId::proportional(12.0), Color32::from_gray(140));
+                    p.rect_filled(art_rect, CornerRadius::same(12), theme_t.surface_card_hover);
+                    p.rect_stroke(art_rect, CornerRadius::same(12), Stroke::new(1.0, theme_t.border), egui::StrokeKind::Inside);
+                    p.text(art_rect.center(), Align2::CENTER_CENTER, if state.featured_loading { "Loading live artwork…" } else { "Click Refresh for live picks" }, FontId::proportional(12.0), theme_t.text_muted);
                     if resp.clicked() { actions.refresh_featured = true; }
                 }
             });
@@ -145,9 +146,9 @@ pub fn show_explore_view(
                     }
                     let tag_label = if it.tag.is_empty() { "FEATURED".to_string() } else { it.tag.clone() };
                     painter.text(Pos2::new(rect.left() + 2.0, art_rect.bottom() + 6.0), Align2::LEFT_TOP, tag_label, FontId::proportional(9.5), palette.accent);
-                    painter.text(Pos2::new(rect.left() + 2.0, art_rect.bottom() + 20.0), Align2::LEFT_TOP, truncate_ex(&it.title, 26), FontId::proportional(13.0), Color32::WHITE);
-                    painter.text(Pos2::new(rect.left() + 2.0, art_rect.bottom() + 38.0), Align2::LEFT_TOP, truncate_ex(&it.artist, 30), FontId::proportional(11.0), Color32::from_gray(155));
-                    if resp.hovered() { painter.rect_stroke(art_rect, CornerRadius::same(12), Stroke::new(1.5, Color32::WHITE), egui::StrokeKind::Inside); }
+                    painter.text(Pos2::new(rect.left() + 2.0, art_rect.bottom() + 20.0), Align2::LEFT_TOP, truncate_ex(&it.title, 26), FontId::proportional(13.0), theme_t.text_primary);
+                    painter.text(Pos2::new(rect.left() + 2.0, art_rect.bottom() + 38.0), Align2::LEFT_TOP, truncate_ex(&it.artist, 30), FontId::proportional(11.0), theme_t.text_muted);
+                    if resp.hovered() { painter.rect_stroke(art_rect, CornerRadius::same(12), Stroke::new(1.5, theme_t.text_primary), egui::StrokeKind::Inside); }
                     if resp.clicked() {
                         if !it.video_id.is_empty() && !it.video_id.starts_with("browse:") {
                             actions.play_ytm_item = Some(YtmSearchItem { video_id: it.video_id.clone(), title: it.title.clone(), artist: it.artist.clone(), album: String::new(), duration_str: String::new(), duration_secs: 0.0, thumbnail_url: it.thumb_url.clone(), is_video: false });
@@ -177,7 +178,7 @@ pub fn show_explore_view(
 
         ui.add_space(14.0);
         // 4. DECADES
-        ui.label(egui::RichText::new("Decades").size(16.0).strong().color(Color32::WHITE));
+        ui.label(egui::RichText::new("Decades").size(16.0).strong().color(theme_t.text_primary));
         ui.add_space(6.0);
         ui.horizontal_wrapped(|ui| {
             for &dec in DECADES {
@@ -226,8 +227,8 @@ pub fn show_explore_view(
                         .map(|tex| tex.id());
                     paint_sleeve(&painter, sleeve, cover_id, &t.title.chars().next().unwrap_or('R').to_string(), palette.accent.gamma_multiply(0.8), Color32::from_rgb(70, 40, 130), palette);
                     let name_max_w = (sleeve.right() + sleeve_side / 3.0 - (card.left() + 12.0)).max(30.0);
-                    painter.text(Pos2::new(card.left() + 12.0, sleeve.bottom() + 8.0), Align2::LEFT_TOP, truncate_to_width(&painter, &t.title, FontId::proportional(12.5), name_max_w), FontId::proportional(12.5), Color32::WHITE);
-                    painter.text(Pos2::new(card.left() + 12.0, sleeve.bottom() + 25.0), Align2::LEFT_TOP, truncate_to_width(&painter, &primary_artist_name(&t.artist), FontId::proportional(10.5), name_max_w), FontId::proportional(10.5), Color32::from_gray(150));
+                    painter.text(Pos2::new(card.left() + 12.0, sleeve.bottom() + 8.0), Align2::LEFT_TOP, truncate_to_width(&painter, &t.title, FontId::proportional(12.5), name_max_w), FontId::proportional(12.5), theme_t.text_primary);
+                    painter.text(Pos2::new(card.left() + 12.0, sleeve.bottom() + 25.0), Align2::LEFT_TOP, truncate_to_width(&painter, &primary_artist_name(&t.artist), FontId::proportional(10.5), name_max_w), FontId::proportional(10.5), theme_t.text_muted);
                     if resp.clicked() { actions.play_local_track = Some(t.clone()); }
                 }
             });
@@ -237,7 +238,7 @@ pub fn show_explore_view(
         // 7. SONG MIXES & RECOMMENDATIONS (3 Columns × 4 Rows WITH real square thumbnails!)
         ui.horizontal(|ui| {
             let heading = if state.active_curated_label.is_empty() { "Song mixes & Recommendations".to_string() } else { format!("Song mixes · {}", state.active_curated_label) };
-            ui.label(egui::RichText::new(heading).size(18.0).strong().color(Color32::WHITE));
+            ui.label(egui::RichText::new(heading).size(18.0).strong().color(theme_t.text_primary));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.add_space(5.0);
                 let total_pages = (state.results.len().max(1) + 11) / 12;
@@ -252,7 +253,7 @@ pub fn show_explore_view(
         if !state.status_text.is_empty() { ui.label(egui::RichText::new(&state.status_text).size(12.0).color(palette.accent_soft)); }
         ui.add_space(8.0);
         if state.results.is_empty() {
-            ui.label(egui::RichText::new("Click any Featured card, Genre, Mood, Decade, or HiRes/New/Videos list above to load live Add-on & YouTube Music Song Mixes.").size(13.0).color(Color32::from_gray(155)));
+            ui.label(egui::RichText::new("Click any Featured card, Genre, Mood, Decade, or HiRes/New/Videos list above to load live Add-on & YouTube Music Song Mixes.").size(13.0).color(theme_t.text_muted));
         } else {
             let page_start = (state.mixes_page * 12).min(state.results.len());
             let page_slice = &state.results[page_start..(page_start + 12).min(state.results.len())];
@@ -268,14 +269,14 @@ pub fn show_explore_view(
                                 ui.put(thumb_rect, egui::Image::new((tex.id(), thumb_rect.size())).corner_radius(CornerRadius::same(6)));
                             } else {
                                 ui.painter().rect_filled(thumb_rect, CornerRadius::same(6), Color32::from_rgb(32, 36, 46));
-                                ui.painter().text(thumb_rect.center(), Align2::CENTER_CENTER, if is_buffering { "…" } else { "▶" }, FontId::proportional(13.0), Color32::WHITE);
+                                ui.painter().text(thumb_rect.center(), Align2::CENTER_CENTER, if is_buffering { "…" } else { "▶" }, FontId::proportional(13.0), theme_t.text_primary);
                             }
                             if thumb_resp.clicked() && !is_buffering { actions.play_ytm_item = Some(item.clone()); }
                             ui.vertical(|ui| {
-                                if ui.add(egui::Label::new(egui::RichText::new(truncate_ex(&item.title, 24)).size(12.5).strong().color(Color32::WHITE)).sense(Sense::click())).clicked() && !is_buffering {
+                                if ui.add(egui::Label::new(egui::RichText::new(truncate_ex(&item.title, 24)).size(12.5).strong().color(theme_t.text_primary)).sense(Sense::click())).clicked() && !is_buffering {
                                     actions.play_ytm_item = Some(item.clone());
                                 }
-                                ui.label(egui::RichText::new(truncate_ex(&format!("{} · {}", item.artist, item.duration_str), 28)).size(10.5).color(Color32::from_gray(155)));
+                                ui.label(egui::RichText::new(truncate_ex(&format!("{} · {}", item.artist, item.duration_str), 28)).size(10.5).color(theme_t.text_muted));
                             });
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                 ui.add_space(5.0);
@@ -292,16 +293,18 @@ pub fn show_explore_view(
 }
 
 fn status_chip(ui: &mut Ui, name: &str, linked: bool, color: Color32, open_settings: &mut bool) {
+    let theme_t = crate::ui::theme::theme_tokens(ui.ctx());
     let text = if linked { format!("● {name} Linked") } else { format!("○ Link {name}") };
-    let btn = egui::Button::new(egui::RichText::new(text).size(11.5).color(if linked { color } else { Color32::from_gray(175) })).fill(Color32::from_rgb(24, 27, 34)).stroke(Stroke::new(1.0, if linked { color.gamma_multiply(0.6) } else { Color32::from_white_alpha(16) })).corner_radius(CornerRadius::same(12));
+    let btn = egui::Button::new(egui::RichText::new(text).size(11.5).color(if linked { color } else { theme_t.text_secondary })).fill(theme_t.surface_card_hover).stroke(Stroke::new(1.0, if linked { color.gamma_multiply(0.6) } else { theme_t.border })).corner_radius(CornerRadius::same(12));
     if ui.add(btn).on_hover_text("Manage encrypted linked accounts in Settings").clicked() { *open_settings = true; }
 }
 fn section_header_with_arrows(ui: &mut Ui, title: &str, offset: &mut usize, max_offset: usize, view_all: Option<&mut bool>) {
+    let theme_t = crate::ui::theme::theme_tokens(ui.ctx());
     ui.horizontal(|ui| {
-        ui.label(egui::RichText::new(title).size(17.5).strong().color(Color32::WHITE));
+        ui.label(egui::RichText::new(title).size(17.5).strong().color(theme_t.text_primary));
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             ui.add_space(5.0);
-            if let Some(expanded) = view_all { if ui.add(egui::Button::new(egui::RichText::new(if *expanded { "Collapse" } else { "View all" }).size(11.5).color(Color32::from_gray(185))).frame(false)).clicked() { *expanded = !*expanded; } }
+            if let Some(expanded) = view_all { if ui.add(egui::Button::new(egui::RichText::new(if *expanded { "Collapse" } else { "View all" }).size(11.5).color(theme_t.text_secondary)).frame(false)).clicked() { *expanded = !*expanded; } }
             if round_glass_button(ui, "sect_next", max_offset > 0, "›", "More") { if *offset < max_offset { *offset += 1; } else { *offset = 0; } }
             ui.add_space(3.0);
             if round_glass_button(ui, "sect_prev", max_offset > 0, "‹", "Previous") { if *offset > 0 { *offset -= 1; } else { *offset = max_offset; } }
@@ -315,18 +318,20 @@ fn pill_carousel_row<'a>(ui: &mut Ui, items: &'a [&'a str], offset: usize, expan
     picked
 }
 fn pill_btn(ui: &mut Ui, label: &str, active: bool, palette: &AdaptivePalette) -> bool {
-    let btn = egui::Button::new(egui::RichText::new(label).size(12.0).color(if active { Color32::from_rgb(14, 16, 20) } else { Color32::WHITE })).fill(if active { palette.accent } else { Color32::from_rgb(30, 38, 56) }).stroke(Stroke::new(1.0, Color32::from_white_alpha(18)));
+    let theme_t = crate::ui::theme::theme_tokens(ui.ctx());
+    let btn = egui::Button::new(egui::RichText::new(label).size(12.0).color(if active { theme_t.accent_ink } else { theme_t.text_primary })).fill(if active { palette.accent } else { Color32::from_rgb(30, 38, 56) }).stroke(Stroke::new(1.0, theme_t.border));
     ui.add_sized(Vec2::new(0.0, 34.0), btn).clicked()
 }
 fn curated_quick_tile(ui: &mut Ui, label: &str, hires_logo: Option<bool>, badges: &HiResBadges, accent_gold: bool) -> bool {
+    let theme_t = crate::ui::theme::theme_tokens(ui.ctx());
     // Same pill format as the Decades/Moods buttons, kept a size larger.
     let font = FontId::proportional(13.0);
-    let text_w = ui.painter().layout_no_wrap(label.to_string(), font.clone(), Color32::WHITE).size().x;
+    let text_w = ui.painter().layout_no_wrap(label.to_string(), font.clone(), theme_t.text_primary).size().x;
     let icon_w = if hires_logo.is_some() { 26.0 } else { 0.0 };
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(text_w + icon_w + 30.0, 38.0), Sense::click());
     let painter = ui.painter().clone();
     painter.rect_filled(rect, CornerRadius::same(19), if accent_gold { Color32::from_rgb(38, 34, 22) } else { Color32::from_rgb(30, 38, 56) });
-    painter.rect_stroke(rect, CornerRadius::same(19), Stroke::new(1.0, if accent_gold { Color32::from_rgb(225, 186, 68).gamma_multiply(0.55) } else { Color32::from_white_alpha(18) }), egui::StrokeKind::Inside);
+    painter.rect_stroke(rect, CornerRadius::same(19), Stroke::new(1.0, if accent_gold { Color32::from_rgb(225, 186, 68).gamma_multiply(0.55) } else { theme_t.border }), egui::StrokeKind::Inside);
     let mut x = rect.left() + 14.0;
     let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
     // Painted directly: `put_*_at` allocates layout space and shifted the
@@ -336,7 +341,7 @@ fn curated_quick_tile(ui: &mut Ui, label: &str, hires_logo: Option<bool>, badges
         Some(false) => { painter.image(badges.video_tex.id(), Rect::from_min_size(Pos2::new(x, rect.center().y - 10.0), Vec2::splat(20.0)), uv, Color32::WHITE); x += 26.0; }
         None => {}
     }
-    painter.text(Pos2::new(x, rect.center().y), Align2::LEFT_CENTER, label, font, Color32::WHITE);
+    painter.text(Pos2::new(x, rect.center().y), Align2::LEFT_CENTER, label, font, theme_t.text_primary);
     resp.clicked()
 }
 fn truncate_ex(s: &str, max_chars: usize) -> String { if s.chars().count() <= max_chars { s.to_string() } else { let mut out: String = s.chars().take(max_chars.saturating_sub(1)).collect(); out.push('…'); out } }

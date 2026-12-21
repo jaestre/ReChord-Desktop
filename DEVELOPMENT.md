@@ -2173,6 +2173,9 @@ Source: C:\Users\JAESTER\Downloads\Compressed\Tidal Project 3.13\HOW_IT_WORKS.md
 - **v1.16 fixes merged (2026-12-21, no cold reset):** `ReChord-Desktop-v1.16` (again a true descendant, already titled v1.12) was merged for its new fixes. It did not compile as shipped: two match arms (`LoadingProgress`, `GenreMapDone`) had been spliced inside a `tx.send(...)` call and were missing from the background-event match. The send was repaired and the arms restored. `cargo test --all-targets` PASS (40 tests); synced.
 
 
+- **v1.17 fixes merged (2026-12-21, no cold reset):** `ReChord-Desktop-v1.17` (true descendant, titled v1.12) was merged for its fixes; it compiled cleanly this time. `cargo test --all-targets` PASS (41 tests); synced.
+
+
 - **v1.11 60 FPS glass merge + letter index (2026-12-20, no cold reset):** merged `ReChord-Desktop-v1.12` (a true descendant) which adds the fixed 60 Hz glass clock (`16,666,667 ns` frame lock; 30 FPS unfocused, 4 FPS static tabs, 0 when idle) to cut glass-mode GPU spikes and crashes, plus the replay-experience shelf updates. `README.md` was restored from the repo after it had been deleted from disk. The Songs/Videos track list gained a right-side first-letter index: it groups each title's first meaningful character (Latin/Cyrillic/Greek keep their uppercased letter, digits fold to `#`, East Asian scripts group per script as あ 漢 한 ก ا א अ) and jumps the virtual list to the first matching row; it only appears when the list is long enough to need it. v1.10 was retired (local exe, draft release and tag deleted). Rebuilt (`cargo test --all-targets` PASS, 38 tests) and synced.
 
 

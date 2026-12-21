@@ -522,6 +522,11 @@ This section records the complete process that took the UI from the old 1.08b gl
 - It did not compile as shipped: the `LoadingProgress` and `GenreMapDone` match arms had been spliced inside a `tx.send(...)` call in the host-track-resolve thread and were missing from the background-event drain match. The send was repaired and both arms restored to the match.
 - `cargo test --all-targets` PASS (40 tests).
 
+### 5.54 v1.17 fixes merged (2026-12-21, no cold reset)
+
+- `ReChord-Desktop-v1.17` is a true descendant (already titled v1.12) and was merged for its fixes. This tree compiled cleanly on the first try.
+- `cargo test --all-targets` PASS (41 tests).
+
 ### 5.43 60 FPS glass clock and the first-letter song index (2026-12-20, no cold reset)
 
 - **60 FPS glass clock:** from the merged `ReChord-Desktop-v1.12` tree - the glass shader animation is locked to a fixed 60 Hz clock (`16,666,667 ns`), with 30 FPS unfocused, 4 FPS on static tabs and 0 FPS idle, reducing glass-mode GPU spikes and crashes.

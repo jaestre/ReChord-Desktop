@@ -40,6 +40,7 @@ pub fn show_ytm_view(
     state: &mut YtmUiState,
     palette: &AdaptivePalette,
 ) -> YtmActions {
+    let theme_t = crate::ui::theme::theme_tokens(ui.ctx());
     let mut actions = YtmActions::default();
 
     ui.add_space(6.0);
@@ -47,7 +48,7 @@ pub fn show_ytm_view(
         egui::RichText::new("YouTube Music & Spotify Transfer")
             .size(22.0)
             .strong()
-            .color(Color32::WHITE),
+            .color(theme_t.text_primary),
     );
     ui.add_space(6.0);
 
@@ -68,7 +69,7 @@ pub fn show_ytm_view(
                         "Search YouTube Music"
                     })
                     .strong()
-                    .color(Color32::from_rgb(14, 16, 20)),
+                    .color(theme_t.accent_ink),
                 )
                 .fill(palette.accent)
                 .corner_radius(CornerRadius::same(10)),
@@ -84,7 +85,7 @@ pub fn show_ytm_view(
     ui.label(
         egui::RichText::new(&state.status_text)
             .size(12.0)
-            .color(Color32::from_gray(170)),
+            .color(theme_t.text_secondary),
     );
     ui.add_space(8.0);
 
@@ -117,7 +118,7 @@ pub fn show_ytm_view(
                 ui.label(
                     egui::RichText::new(&state.spotify_status)
                         .size(11.5)
-                        .color(Color32::from_gray(190)),
+                        .color(theme_t.text_secondary),
                 );
             }
         });
@@ -144,7 +145,7 @@ pub fn show_ytm_view(
                                     egui::RichText::new(&item.title)
                                         .size(14.0)
                                         .strong()
-                                        .color(Color32::WHITE),
+                                        .color(theme_t.text_primary),
                                 );
                                 ui.label(
                                     egui::RichText::new(format!(
@@ -152,7 +153,7 @@ pub fn show_ytm_view(
                                         item.artist, item.album, item.duration_str
                                     ))
                                     .size(11.5)
-                                    .color(Color32::from_gray(165)),
+                                    .color(theme_t.text_secondary),
                                 );
                             });
 

@@ -28,6 +28,7 @@ pub fn show_audio_output_sheet(
     snap: &PipelineSnapshot,
     palette: &AdaptivePalette,
 ) -> AudioOutputActions {
+    let theme_t = crate::ui::theme::theme_tokens(ctx);
     let mut actions = AudioOutputActions::default();
     if !*open {
         return actions;
@@ -63,7 +64,7 @@ pub fn show_audio_output_sheet(
                     egui::RichText::new("Audio output")
                         .size(20.0)
                         .strong()
-                        .color(Color32::WHITE),
+                        .color(theme_t.text_primary),
                 );
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if ui
@@ -205,7 +206,7 @@ pub fn show_audio_output_sheet(
                                 IconKind::SpeakerHigh,
                                 Pos2::new(row_rect.left() + 10.0, row_rect.center().y),
                                 9.5,
-                                Color32::from_gray(200),
+                                theme_t.text_secondary,
                             );
                             let bar = Rect::from_min_max(
                                 Pos2::new(row_rect.left() + 34.0, row_rect.center().y - 4.0),
@@ -264,6 +265,7 @@ fn draw_output_card(
     disabled: bool,
     trailing_icon: Option<IconKind>,
 ) -> bool {
+    let theme_t = crate::ui::theme::theme_tokens(ui.ctx());
     let w = ui.available_width();
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, 64.0), Sense::click());
 
@@ -299,7 +301,7 @@ fn draw_output_card(
         icon,
         icon_center,
         10.5,
-        Color32::WHITE.gamma_multiply(text_alpha),
+        theme_t.text_primary.gamma_multiply(text_alpha),
     );
 
     painter.text(
@@ -307,14 +309,14 @@ fn draw_output_card(
         Align2::LEFT_TOP,
         title,
         egui::FontId::proportional(14.5),
-        Color32::WHITE.gamma_multiply(text_alpha),
+        theme_t.text_primary.gamma_multiply(text_alpha),
     );
     painter.text(
         Pos2::new(rect.left() + 58.0, rect.top() + 36.0),
         Align2::LEFT_TOP,
         subtitle,
         egui::FontId::proportional(11.5),
-        Color32::from_gray(170).gamma_multiply(text_alpha),
+        theme_t.text_secondary.gamma_multiply(text_alpha),
     );
 
     if let Some(tr) = trailing_icon {
@@ -323,7 +325,7 @@ fn draw_output_card(
             tr,
             Pos2::new(rect.right() - 22.0, rect.center().y),
             8.5,
-            Color32::from_gray(205).gamma_multiply(text_alpha),
+            theme_t.text_secondary.gamma_multiply(text_alpha),
         );
     }
 

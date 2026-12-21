@@ -21,20 +21,21 @@ pub struct RightDrawerActions {
 }
 
 pub fn show_lyrics_panel(ui: &mut Ui, lyrics: &SyncedLyrics, lyrics_loading: bool, position_ms: u64, lyrics_offset_ms: i32, romanize_cjk: bool, blur_unfocused: bool, palette: &AdaptivePalette) -> RightDrawerActions {
+    let theme_t = crate::ui::theme::theme_tokens(ui.ctx());
     let mut actions = RightDrawerActions::default();
     ui.add_space(4.0);
     ui.horizontal(|ui| {
-        ui.label(egui::RichText::new("Synced Lyrics").size(15.0).strong().color(Color32::WHITE));
+        ui.label(egui::RichText::new("Synced Lyrics").size(15.0).strong().color(theme_t.text_primary));
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             if ui.add(egui::Button::new("×").corner_radius(CornerRadius::same(8))).on_hover_text("Close Lyrics panel").clicked() { actions.close_lyrics = true; }
             if ui.small_button("Refetch").clicked() { actions.refetch_lyrics = true; }
         });
     });
     ui.horizontal_wrapped(|ui| {
-        ui.label(egui::RichText::new(if lyrics_loading { "Fetching synced lyrics..." } else if lyrics.source.is_empty() { "No lyrics loaded" } else { &lyrics.source }).size(11.0).color(Color32::from_gray(155)));
+        ui.label(egui::RichText::new(if lyrics_loading { "Fetching synced lyrics..." } else if lyrics.source.is_empty() { "No lyrics loaded" } else { &lyrics.source }).size(11.0).color(theme_t.text_muted));
     });
     ui.horizontal(|ui| {
-        ui.label(egui::RichText::new(format!("Offset: {:+} ms", lyrics_offset_ms)).size(11.0).color(Color32::from_gray(175)));
+        ui.label(egui::RichText::new(format!("Offset: {:+} ms", lyrics_offset_ms)).size(11.0).color(theme_t.text_secondary));
         if ui.small_button("-250").clicked() { actions.offset_delta_ms = -250; }
         if ui.small_button("-50").clicked() { actions.offset_delta_ms = -50; }
         if ui.small_button("+50").clicked() { actions.offset_delta_ms = 50; }
@@ -43,7 +44,7 @@ pub fn show_lyrics_panel(ui: &mut Ui, lyrics: &SyncedLyrics, lyrics_loading: boo
     ui.separator();
     if lyrics.lines.is_empty() {
         ui.add_space(12.0);
-        ui.label(egui::RichText::new("No synced lyrics found for this track yet.\nPlace a matching .lrc file next to your audio file or click Refetch.").size(12.5).color(Color32::from_gray(150)));
+        ui.label(egui::RichText::new("No synced lyrics found for this track yet.\nPlace a matching .lrc file next to your audio file or click Refetch.").size(12.5).color(theme_t.text_muted));
     } else {
         let active_idx = lyrics.active_line_index(position_ms, lyrics_offset_ms);
         egui::ScrollArea::vertical().id_salt("lyrics_scroll_pane").auto_shrink([false, false]).show(ui, |ui| {
@@ -54,13 +55,13 @@ pub fn show_lyrics_panel(ui: &mut Ui, lyrics: &SyncedLyrics, lyrics_loading: boo
                 // line - inactive lines fade and get a frosted veil (egui has no
                 // real gaussian blur, so this is the closest glass look).
                 let (color, size) = if is_active {
-                    (Color32::WHITE, 17.0)
+                    (theme_t.text_primary, 17.0)
                 } else if blur_unfocused {
                     (Color32::from_white_alpha(if is_past { 45 } else { 70 }), 13.0)
                 } else if is_past {
                     (palette.accent_soft.gamma_multiply(0.62), 13.5)
                 } else {
-                    (Color32::from_gray(148), 13.5)
+                    (theme_t.text_muted, 13.5)
                 };
                 let resp = ui.add(egui::Label::new(egui::RichText::new(lyrics.display_text(idx, romanize_cjk)).size(size).strong().color(color)).wrap().sense(egui::Sense::click()));
                 if blur_unfocused && !is_active {
@@ -76,10 +77,11 @@ pub fn show_lyrics_panel(ui: &mut Ui, lyrics: &SyncedLyrics, lyrics_loading: boo
 }
 
 pub fn show_queue_panel(ui: &mut Ui, queue: &[TrackEntry], current_index: Option<usize>, video_queue: &[YtmSearchItem], library: &MediaLibrary, badges: &HiResBadges, palette: &AdaptivePalette) -> RightDrawerActions {
+    let theme_t = crate::ui::theme::theme_tokens(ui.ctx());
     let mut actions = RightDrawerActions::default();
     ui.add_space(4.0);
     ui.horizontal(|ui| {
-        ui.label(egui::RichText::new(format!("Play Queue ({})", queue.len())).size(15.0).strong().color(Color32::WHITE));
+        ui.label(egui::RichText::new(format!("Play Queue ({})", queue.len())).size(15.0).strong().color(theme_t.text_primary));
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             if ui.add(egui::Button::new("×").corner_radius(CornerRadius::same(8))).on_hover_text("Close Queue panel").clicked() { actions.close_queue = true; }
         });
@@ -87,7 +89,7 @@ pub fn show_queue_panel(ui: &mut Ui, queue: &[TrackEntry], current_index: Option
     ui.separator();
     if queue.is_empty() {
         ui.add_space(12.0);
-        ui.label(egui::RichText::new("Queue is empty.\nOpen Media Library or Explore to play songs.").size(12.5).color(Color32::from_gray(150)));
+        ui.label(egui::RichText::new("Queue is empty.\nOpen Media Library or Explore to play songs.").size(12.5).color(theme_t.text_muted));
     } else {
         let row_h = 54.0;
         // v1.04: the Video Radio now sits directly below the queue rows, so
@@ -108,11 +110,11 @@ pub fn show_queue_panel(ui: &mut Ui, queue: &[TrackEntry], current_index: Option
                     ui.horizontal(|ui| {
                         let label_resp = ui.vertical(|ui| {
                             let prefix = if is_cur { "▶ " } else { "" };
-                            ui.label(egui::RichText::new(format!("{prefix}{}", truncate_q(&track.title, 26))).size(12.5).strong().color(if is_cur { palette.accent } else { Color32::WHITE }));
+                            ui.label(egui::RichText::new(format!("{prefix}{}", truncate_q(&track.title, 26))).size(12.5).strong().color(if is_cur { palette.accent } else { theme_t.text_primary }));
                             ui.horizontal(|ui| {
-                                ui.label(egui::RichText::new(format!("{} ·", truncate_q(&track.artist, 16))).size(10.5).color(Color32::from_gray(160)));
-                                if let Some(tag) = track.source_tag() { source_tag_badge(ui, tag); } else { ui.label(egui::RichText::new(track.quality_short()).size(10.5).color(Color32::from_gray(160))); }
-                                ui.label(egui::RichText::new(format!("· {}", track.duration_mm_ss())).size(10.5).color(Color32::from_gray(160)));
+                                ui.label(egui::RichText::new(format!("{} ·", truncate_q(&track.artist, 16))).size(10.5).color(theme_t.text_muted));
+                                if let Some(tag) = track.source_tag() { source_tag_badge(ui, tag); } else { ui.label(egui::RichText::new(track.quality_short()).size(10.5).color(theme_t.text_muted)); }
+                                ui.label(egui::RichText::new(format!("· {}", track.duration_mm_ss())).size(10.5).color(theme_t.text_muted));
                             });
                         }).response.interact(egui::Sense::click());
                         if label_resp.clicked() { actions.play_queue_index = Some(idx); }
@@ -134,9 +136,9 @@ pub fn show_queue_panel(ui: &mut Ui, queue: &[TrackEntry], current_index: Option
         ui.add_space(6.0);
         ui.separator();
         ui.horizontal(|ui| {
-            ui.label(egui::RichText::new(format!("Video Radio ({})", video_queue.len())).size(12.5).strong().color(Color32::WHITE));
+            ui.label(egui::RichText::new(format!("Video Radio ({})", video_queue.len())).size(12.5).strong().color(theme_t.text_primary));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.label(egui::RichText::new("click a row to play it next").size(9.5).color(Color32::from_gray(140)));
+                ui.label(egui::RichText::new("click a row to play it next").size(9.5).color(theme_t.text_muted));
             });
         });
         ui.add_space(4.0);
@@ -148,8 +150,8 @@ pub fn show_queue_panel(ui: &mut Ui, queue: &[TrackEntry], current_index: Option
                     ui.set_height(row_h - 12.0);
                     ui.horizontal(|ui| {
                         let label_resp = ui.vertical(|ui| {
-                            ui.label(egui::RichText::new(truncate_q(&item.title, 24)).size(11.5).strong().color(Color32::WHITE));
-                            ui.label(egui::RichText::new(format!("{} · {}", truncate_q(&item.artist, 14), item.duration_str)).size(10.0).color(Color32::from_gray(150)));
+                            ui.label(egui::RichText::new(truncate_q(&item.title, 24)).size(11.5).strong().color(theme_t.text_primary));
+                            ui.label(egui::RichText::new(format!("{} · {}", truncate_q(&item.artist, 14), item.duration_str)).size(10.0).color(theme_t.text_muted));
                         }).response.interact(egui::Sense::click());
                         if label_resp.on_hover_text("Play this video now").clicked() { actions.play_video_index = Some(idx); }
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {

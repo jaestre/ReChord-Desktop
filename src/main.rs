@@ -853,7 +853,7 @@ impl ReChordApp {
  egui::Align2::LEFT_CENTER,
  "ReChord",
  egui::FontId::proportional(19.0),
- egui::Color32::from_rgb(244, 247, 255),
+ rechord_pc::ui::theme::theme_tokens(ctx).text_primary,
  );
  ui.add_space(17.0);
 
@@ -874,7 +874,7 @@ impl ReChordApp {
  let bar = egui::Rect::from_min_size(pill.left_top() + egui::vec2(0.0, 8.0), egui::Vec2::new(4.0, pill.height() - 16.0));
  ui.painter().rect_filled(bar, egui::CornerRadius::same(2), rechord_pc::ui::theme::theme_tokens(ctx).accent);
  } else if resp.hovered() {
- ui.painter().rect_filled(pill, egui::CornerRadius::same(10), egui::Color32::from_white_alpha(7));
+ ui.painter().rect_filled(pill, egui::CornerRadius::same(10), rechord_pc::ui::theme::theme_tokens(ctx).control_hover);
  }
  let rail_tokens = rechord_pc::ui::theme::theme_tokens(ctx);
  let fg = if sel { rail_tokens.accent_ink } else { rail_tokens.text_secondary };
@@ -888,7 +888,7 @@ impl ReChordApp {
  ui.add_space(25.0);
  ui.horizontal(|ui| {
  ui.add_space(7.0);
- ui.label(egui::RichText::new("PLAYLISTS").size(11.0).strong().color(egui::Color32::from_rgb(98, 114, 148)));
+ ui.label(egui::RichText::new("PLAYLISTS").size(11.0).strong().color(rechord_pc::ui::theme::theme_tokens(ctx).text_muted));
  });
  ui.add_space(8.0);
  let dot_colors = [
@@ -903,7 +903,7 @@ impl ReChordApp {
  ui.painter().rect_filled(dot, egui::CornerRadius::same(5), dot_colors[i % dot_colors.len()]);
  ui.painter().text(egui::Pos2::new(rect.left() + 33.0, rect.center().y), egui::Align2::LEFT_CENTER,
  truncate_dock(name, 24), egui::FontId::proportional(13.5),
- if resp.hovered() { egui::Color32::WHITE } else { egui::Color32::from_rgb(148, 163, 196) });
+ { let rt = rechord_pc::ui::theme::theme_tokens(ctx); if resp.hovered() { rt.text_primary } else { rt.text_secondary } });
  if resp.clicked() {
  self.library_ui.browse_landing = false;
  self.library_ui.section = LibrarySection::Playlists;
@@ -954,7 +954,7 @@ impl ReChordApp {
  .show(ctx, |ui| {
  let full = ui.max_rect();
  paint_glass_painter(&ui.painter().with_clip_rect(ctx.screen_rect()), full, 0.0, GlassTier::FloatingChrome, false);
- ui.painter().line_segment([full.left_top(), full.right_top()], egui::Stroke::new(1.0, OBSIDIAN_BORDER));
+ ui.painter().line_segment([full.left_top(), full.right_top()], egui::Stroke::new(1.0, rechord_pc::ui::theme::theme_tokens(ctx).border));
  let tabs = [
  (AppTab::Home, IconKind::Home, "Home"),
  (AppTab::Library, IconKind::LibraryGrid, "Library"),
@@ -972,7 +972,7 @@ impl ReChordApp {
  if sel {
  ui.painter().rect_filled(rect, egui::CornerRadius::ZERO, rechord_pc::ui::theme::theme_tokens(ctx).accent);
  } else if resp.hovered() {
- ui.painter().rect_filled(rect, egui::CornerRadius::ZERO, egui::Color32::from_white_alpha(6));
+ ui.painter().rect_filled(rect, egui::CornerRadius::ZERO, rechord_pc::ui::theme::theme_tokens(ctx).control_hover);
  }
  let tab_tokens = rechord_pc::ui::theme::theme_tokens(ctx);
  let fg = if sel { tab_tokens.accent_ink } else { tab_tokens.text_secondary };
@@ -1003,7 +1003,7 @@ impl ReChordApp {
  let p = ui.painter().clone();
  p.line_segment(
  [egui::Pos2::new(full.left(), full.bottom() - 1.0), egui::Pos2::new(full.right(), full.bottom() - 1.0)],
- egui::Stroke::new(1.0, egui::Color32::from_rgb(27, 38, 66)),
+ egui::Stroke::new(1.0, rechord_pc::ui::theme::theme_tokens(ctx).border),
  );
  let tex = self.rechord_icon_texture(ui.ctx());
  let mark = egui::Rect::from_center_size(egui::Pos2::new(36.0, full.center().y), egui::Vec2::splat(28.0));
@@ -1013,7 +1013,7 @@ impl ReChordApp {
  egui::Align2::LEFT_CENTER,
  "ReChord",
  egui::FontId::proportional(18.5),
- egui::Color32::from_rgb(244, 247, 255),
+ rechord_pc::ui::theme::theme_tokens(ctx).text_primary,
  );
  {
  let title_right = 61.0 + p.layout_no_wrap("ReChord".to_string(), egui::FontId::proportional(18.5), egui::Color32::WHITE).size().x;
@@ -1029,8 +1029,9 @@ impl ReChordApp {
  );
  let resp = ui.interact(pill, ui.id().with("mobile_hdr_search"), egui::Sense::click());
  paint_glass_painter(&p, pill, 17.5, GlassTier::FloatingChrome, resp.hovered());
- draw_icon(&p, IconKind::SearchGlass, egui::Pos2::new(pill.left() + 18.0, pill.center().y), 7.5, egui::Color32::from_gray(180));
- p.text(egui::Pos2::new(pill.left() + 32.0, pill.center().y), egui::Align2::LEFT_CENTER, "Search songs, artists, albums…", egui::FontId::proportional(12.5), egui::Color32::from_gray(165));
+ { let ht = rechord_pc::ui::theme::theme_tokens(ctx);
+ draw_icon(&p, IconKind::SearchGlass, egui::Pos2::new(pill.left() + 18.0, pill.center().y), 7.5, ht.text_secondary);
+ p.text(egui::Pos2::new(pill.left() + 32.0, pill.center().y), egui::Align2::LEFT_CENTER, "Search songs, artists, albums…", egui::FontId::proportional(12.5), ht.text_muted); }
  if resp.clicked() { go_search = true; }
  }
  let av_c = egui::Pos2::new(full.right() - 41.0, full.center().y);
@@ -1040,7 +1041,7 @@ impl ReChordApp {
  p.circle_filled(av_c, 17.0, egui::Color32::from_rgb(60, 76, 104));
  draw_icon(&p, IconKind::Person, av_c, 6.5, egui::Color32::WHITE);
  }
- p.circle_stroke(av_c, 17.0, egui::Stroke::new(1.0, OBSIDIAN_BORDER));
+ p.circle_stroke(av_c, 17.0, egui::Stroke::new(1.0, rechord_pc::ui::theme::theme_tokens(ctx).border));
  p.circle_filled(av_c + egui::vec2(12.5, 12.5), 3.5, egui::Color32::from_rgb(46, 204, 113));
  });
  if go_search { self.navigate_to(AppTab::Search); }
@@ -1048,6 +1049,7 @@ impl ReChordApp {
 
  /// v1.9 shared page header: title, centred search pill and profile avatar.
  fn page_header(&mut self, ui: &mut egui::Ui, title: &str, with_search: bool) {
+    let theme_t = rechord_pc::ui::theme::theme_tokens(ui.ctx());
  if self.config.android_ui {
  return;
  }
@@ -1057,13 +1059,13 @@ impl ReChordApp {
  let title_galley = p.layout_no_wrap(
  title.to_string(),
  egui::FontId::proportional(26.0),
- egui::Color32::from_rgb(244, 247, 255),
+ theme_t.text_primary,
  );
  let title_right = row.left() + title_galley.size().x;
  p.galley(
  egui::Pos2::new(row.left(), row.center().y - title_galley.size().y * 0.5),
  title_galley,
- egui::Color32::from_rgb(244, 247, 255),
+ theme_t.text_primary,
  );
  if with_search {
  // Keep the pill centred like the sandbox renders, but never let it
@@ -1080,9 +1082,9 @@ impl ReChordApp {
  );
  let resp = ui.interact(pill, ui.id().with("page_header_search"), egui::Sense::click());
  paint_glass_painter(&p, pill, 17.5, GlassTier::FloatingChrome, resp.hovered());
- draw_icon(&p, IconKind::SearchGlass, egui::Pos2::new(pill.left() + 18.0, pill.center().y), 7.5, egui::Color32::from_gray(180));
- p.text(egui::Pos2::new(pill.left() + 32.0, pill.center().y), egui::Align2::LEFT_CENTER, "Search songs, albums, artists…", egui::FontId::proportional(12.5), egui::Color32::from_gray(165));
- p.text(egui::Pos2::new(pill.right() - 12.0, pill.center().y), egui::Align2::RIGHT_CENTER, "Ctrl K", egui::FontId::proportional(10.5), egui::Color32::from_gray(135));
+ draw_icon(&p, IconKind::SearchGlass, egui::Pos2::new(pill.left() + 18.0, pill.center().y), 7.5, theme_t.text_secondary);
+ p.text(egui::Pos2::new(pill.left() + 32.0, pill.center().y), egui::Align2::LEFT_CENTER, "Search songs, albums, artists…", egui::FontId::proportional(12.5), theme_t.text_secondary);
+ p.text(egui::Pos2::new(pill.right() - 12.0, pill.center().y), egui::Align2::RIGHT_CENTER, "Ctrl K", egui::FontId::proportional(10.5), theme_t.text_muted);
  if resp.clicked() { go_search = true; }
  }
  let av_c = egui::Pos2::new(row.right() - 17.0, row.center().y);
@@ -1090,9 +1092,9 @@ impl ReChordApp {
  paint_circular_texture(&p, av_c, 17.0, tex, egui::Color32::WHITE);
  } else {
  p.circle_filled(av_c, 17.0, egui::Color32::from_rgb(60, 76, 104));
- draw_icon(&p, IconKind::Person, av_c, 6.5, egui::Color32::WHITE);
+ draw_icon(&p, IconKind::Person, av_c, 6.5, theme_t.text_primary);
  }
- p.circle_stroke(av_c, 17.0, egui::Stroke::new(1.0, OBSIDIAN_BORDER));
+ p.circle_stroke(av_c, 17.0, egui::Stroke::new(1.0, theme_t.border));
  p.circle_filled(av_c + egui::vec2(12.5, 12.5), 3.5, egui::Color32::from_rgb(46, 204, 113));
  if go_search { self.navigate_to(AppTab::Search); }
  ui.add_space(6.0);
@@ -1103,6 +1105,7 @@ impl ReChordApp {
  /// (Forgotten favorites, Song mixes 3x4 grid, Listen together, Music videos,
  /// New releases), and Recently Played.
  fn show_home_tab(&mut self, ui: &mut egui::Ui, nav: &mut NavHeader) {
+    let theme_t = rechord_pc::ui::theme::theme_tokens(ui.ctx());
  let _ = nav;
  let albums = rechord_pc::ui::library_view::cached_album_groups(ui.ctx(), &self.library);
  let replay_summary = rechord_pc::ui::replay_experience::cached_replay_summary(
@@ -1192,7 +1195,7 @@ impl ReChordApp {
  //    Listen together, Music videos for you, New releases, Listen again...)
  if self.home_ytm_loading || !self.home_ytm_status.is_empty() {
  ui.horizontal(|ui| {
- ui.label(egui::RichText::new(&self.home_ytm_status).size(12.0).color(egui::Color32::from_gray(165)));
+ ui.label(egui::RichText::new(&self.home_ytm_status).size(12.0).color(theme_t.text_secondary));
  if !self.home_ytm_loading && ui.small_button("Refresh feed").clicked() {
  self.home_ytm_loaded = false;
  self.home_ytm_status.clear();
@@ -1225,7 +1228,7 @@ impl ReChordApp {
  egui::RichText::new(self.home_ytm_sections[si].strapline.to_uppercase())
  .size(10.0)
  .strong()
- .color(egui::Color32::from_gray(135)),
+ .color(theme_t.text_muted),
  );
  }
  ui.horizontal(|ui| {
@@ -1233,7 +1236,7 @@ impl ReChordApp {
  egui::RichText::new(&self.home_ytm_sections[si].title)
  .size(20.0)
  .strong()
- .color(egui::Color32::WHITE),
+ .color(theme_t.text_primary),
  );
  ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
  if max_off > 0 {
@@ -1249,7 +1252,7 @@ impl ReChordApp {
  if matches!(layout, YtmShelfLayout::List4Row | YtmShelfLayout::VideoWide) {
  if ui
  .add(
- egui::Button::new(egui::RichText::new("Play all").size(11.5).strong().color(egui::Color32::WHITE))
+ egui::Button::new(egui::RichText::new("Play all").size(11.5).strong().color(theme_t.text_primary))
  .corner_radius(egui::CornerRadius::same(14)),
  )
  .clicked()
@@ -1285,13 +1288,13 @@ impl ReChordApp {
  let (r_rect, r_resp) = ui.allocate_exact_size(egui::Vec2::new(col_w, 50.0), egui::Sense::click());
  let p = ui.painter();
  if r_resp.hovered() {
- p.rect_filled(r_rect, egui::CornerRadius::same(8), egui::Color32::from_white_alpha(12));
+ p.rect_filled(r_rect, egui::CornerRadius::same(8), theme_t.control_hover);
  }
  let th = egui::Rect::from_min_size(r_rect.min + egui::vec2(2.0, 2.0), egui::Vec2::splat(46.0));
  if let Some(tex) = self.explore_ui.card_textures.get(&it.video_id) {
  p.image(tex.id(), th, egui::Rect::from_min_max(egui::Pos2::ZERO, egui::Pos2::new(1.0, 1.0)), egui::Color32::WHITE);
  } else {
- p.rect_filled(th, egui::CornerRadius::same(6), OBSIDIAN_CARD_ALT);
+ p.rect_filled(th, egui::CornerRadius::same(6), theme_t.surface_card_hover);
  draw_icon(p, IconKind::MusicNote, th.center(), 8.0, egui::Color32::from_white_alpha(140));
  if let Some(url) = &it.thumbnail_url {
  let key = format!("feat:{}", it.video_id);
@@ -1307,14 +1310,14 @@ impl ReChordApp {
  egui::Align2::LEFT_TOP,
  truncate_to_width(p, &it.title, egui::FontId::proportional(13.0), tw),
  egui::FontId::proportional(13.0),
- egui::Color32::WHITE,
+ theme_t.text_primary,
  );
  p.text(
  egui::Pos2::new(tx, r_rect.top() + 26.0),
  egui::Align2::LEFT_TOP,
  truncate_to_width(p, &it.artist, egui::FontId::proportional(11.0), tw),
  egui::FontId::proportional(11.0),
- egui::Color32::from_gray(155),
+ theme_t.text_muted,
  );
  if r_resp.clicked() {
  home_play = Some(it.clone());
@@ -1338,7 +1341,7 @@ impl ReChordApp {
  if let Some(tex) = self.explore_ui.card_textures.get(&it.video_id) {
  p.image(tex.id(), thumb, egui::Rect::from_min_max(egui::Pos2::ZERO, egui::Pos2::new(1.0, 1.0)), egui::Color32::WHITE);
  } else {
- p.rect_filled(thumb, egui::CornerRadius::same(10), OBSIDIAN_CARD_ALT);
+ p.rect_filled(thumb, egui::CornerRadius::same(10), theme_t.surface_card_hover);
  if let Some(url) = &it.thumbnail_url {
  let key = format!("feat:{}", it.video_id);
  if ytm_cover_req.len() < 16 && !ytm_cover_req.iter().any(|(k, _)| k == &key) {
@@ -1348,7 +1351,7 @@ impl ReChordApp {
  }
  // Centered play overlay glyph like YouTube Music video/station cards
  p.circle_filled(thumb.center(), 18.0, egui::Color32::from_black_alpha(120));
- draw_icon(p, IconKind::Play, thumb.center(), 8.0, egui::Color32::WHITE);
+ draw_icon(p, IconKind::Play, thumb.center(), 8.0, theme_t.text_primary);
  if resp.hovered() {
  p.rect_stroke(thumb, egui::CornerRadius::same(10), egui::Stroke::new(1.5, self.palette.accent), egui::StrokeKind::Inside);
  }
@@ -1357,13 +1360,13 @@ impl ReChordApp {
  egui::Align2::LEFT_TOP,
  truncate_to_width(p, &it.title, egui::FontId::proportional(12.5), cw - 2.0),
  egui::FontId::proportional(12.5),
- egui::Color32::WHITE,
+ theme_t.text_primary,
  );
  let mut sub_x = rect.left();
  if is_station_shelf {
  let badge_r = egui::Rect::from_min_size(egui::Pos2::new(sub_x, thumb.bottom() + 25.0), egui::Vec2::new(46.0, 14.0));
  p.rect_filled(badge_r, egui::CornerRadius::same(3), egui::Color32::from_rgb(218, 28, 36));
- p.text(badge_r.center(), egui::Align2::CENTER_CENTER, "STATION", egui::FontId::proportional(8.5), egui::Color32::WHITE);
+ p.text(badge_r.center(), egui::Align2::CENTER_CENTER, "STATION", egui::FontId::proportional(8.5), theme_t.text_primary);
  sub_x += 52.0;
  }
  p.text(
@@ -1371,7 +1374,7 @@ impl ReChordApp {
  egui::Align2::LEFT_TOP,
  truncate_to_width(p, &it.artist, egui::FontId::proportional(11.0), (rect.right() - sub_x).max(24.0)),
  egui::FontId::proportional(11.0),
- egui::Color32::from_gray(155),
+ theme_t.text_muted,
  );
  if resp.clicked() {
  home_play = Some(it.clone());
@@ -1391,7 +1394,7 @@ impl ReChordApp {
  if let Some(tex) = self.explore_ui.card_textures.get(&it.video_id) {
  p.image(tex.id(), thumb, egui::Rect::from_min_max(egui::Pos2::ZERO, egui::Pos2::new(1.0, 1.0)), egui::Color32::WHITE);
  } else {
- p.rect_filled(thumb, egui::CornerRadius::same(10), OBSIDIAN_CARD_ALT);
+ p.rect_filled(thumb, egui::CornerRadius::same(10), theme_t.surface_card_hover);
  draw_icon(p, IconKind::Disc, thumb.center(), 14.0, egui::Color32::from_white_alpha(115));
  if let Some(url) = &it.thumbnail_url {
  let key = format!("feat:{}", it.video_id);
@@ -1403,7 +1406,7 @@ impl ReChordApp {
  p.rect_stroke(
  thumb,
  egui::CornerRadius::same(10),
- egui::Stroke::new(if resp.hovered() { 1.5 } else { 1.0 }, if resp.hovered() { self.palette.accent } else { egui::Color32::from_white_alpha(20) }),
+ egui::Stroke::new(if resp.hovered() { 1.5 } else { 1.0 }, if resp.hovered() { self.palette.accent } else { theme_t.border }),
  egui::StrokeKind::Inside,
  );
  p.text(
@@ -1411,14 +1414,14 @@ impl ReChordApp {
  egui::Align2::LEFT_TOP,
  truncate_to_width(p, &it.title, egui::FontId::proportional(12.5), side - 2.0),
  egui::FontId::proportional(12.5),
- egui::Color32::WHITE,
+ theme_t.text_primary,
  );
  p.text(
  egui::Pos2::new(rect.left(), thumb.bottom() + 24.0),
  egui::Align2::LEFT_TOP,
  truncate_to_width(p, &it.artist, egui::FontId::proportional(11.0), side - 2.0),
  egui::FontId::proportional(11.0),
- egui::Color32::from_gray(155),
+ theme_t.text_muted,
  );
  if resp.clicked() {
  home_play = Some(it.clone());
@@ -1430,10 +1433,10 @@ impl ReChordApp {
  ui.add_space(20.0);
  }
 
- ui.label(egui::RichText::new("RECENTLY PLAYED").size(11.5).strong().color(egui::Color32::from_gray(150)));
+ ui.label(egui::RichText::new("RECENTLY PLAYED").size(11.5).strong().color(theme_t.text_muted));
  ui.add_space(6.0);
  if recent.is_empty() {
- ui.label(egui::RichText::new("Nothing played yet - songs you play will appear here.").size(12.5).color(egui::Color32::from_gray(140)));
+ ui.label(egui::RichText::new("Nothing played yet - songs you play will appear here.").size(12.5).color(theme_t.text_muted));
  } else {
  // Exactly the Albums-view tile: 168px card, 108px sleeve, title + artist.
  let (card_w, gap) = (168.0_f32, 12.0_f32);
@@ -1457,8 +1460,8 @@ impl ReChordApp {
  // Names stop at the record's right edge: the ellipsis ends exactly
  // where the vinyl sticking out of the sleeve ends.
  let name_max_w = (sleeve.right() + sleeve_side / 3.0 - (card.left() + 12.0)).max(30.0);
- p.text(egui::Pos2::new(card.left() + 12.0, sleeve.bottom() + 8.0), egui::Align2::LEFT_TOP, truncate_to_width(p, &tr.title, egui::FontId::proportional(12.5), name_max_w), egui::FontId::proportional(12.5), egui::Color32::WHITE);
- p.text(egui::Pos2::new(card.left() + 12.0, sleeve.bottom() + 25.0), egui::Align2::LEFT_TOP, truncate_to_width(p, &primary_artist_name(&tr.artist), egui::FontId::proportional(10.5), name_max_w), egui::FontId::proportional(10.5), egui::Color32::from_gray(150));
+ p.text(egui::Pos2::new(card.left() + 12.0, sleeve.bottom() + 8.0), egui::Align2::LEFT_TOP, truncate_to_width(p, &tr.title, egui::FontId::proportional(12.5), name_max_w), egui::FontId::proportional(12.5), theme_t.text_primary);
+ p.text(egui::Pos2::new(card.left() + 12.0, sleeve.bottom() + 25.0), egui::Align2::LEFT_TOP, truncate_to_width(p, &primary_artist_name(&tr.artist), egui::FontId::proportional(10.5), name_max_w), egui::FontId::proportional(10.5), theme_t.text_muted);
  if resp.clicked() { shelf_clicked = Some(tr.clone()); }
  }
  });
@@ -4506,13 +4509,13 @@ impl eframe::App for ReChordApp {
  .frame(
  if self.config.android_ui {
  egui::Frame::new()
- .fill(if self.config.glass_ui_enabled { egui::Color32::TRANSPARENT } else { OBSIDIAN_CANVAS })
+ .fill(if self.config.glass_ui_enabled { egui::Color32::TRANSPARENT } else { rechord_pc::ui::theme::theme_tokens(ctx).canvas })
  .corner_radius(egui::CornerRadius::ZERO)
  .inner_margin(egui::Margin { left: 36, right: 36, top: 14, bottom: 14 })
  } else {
  egui::Frame::new()
  .fill(egui::Color32::TRANSPARENT)
- .stroke(if self.config.glass_ui_enabled { egui::Stroke::NONE } else { egui::Stroke::new(1.0, OBSIDIAN_BORDER) })
+ .stroke(if self.config.glass_ui_enabled { egui::Stroke::NONE } else { egui::Stroke::new(1.0, rechord_pc::ui::theme::theme_tokens(ctx).border) })
  .corner_radius(egui::CornerRadius::same(12))
  .outer_margin(egui::Margin { left: 12, right: 12, top: 9, bottom: 11 })
  .inner_margin(egui::Margin { left: 23, right: 23, top: 13, bottom: 13 })
@@ -6009,13 +6012,14 @@ fn paint_spinning_gif(ui: &mut egui::Ui, rect: egui::Rect, elapsed: f32) {
 }
 
 fn draw_library_scan_modal(ctx: &egui::Context, elapsed: f32, heading: &str) {
+    let theme_t = rechord_pc::ui::theme::theme_tokens(ctx);
  egui::Modal::new(egui::Id::new("rechord_library_scan_progress"))
  .backdrop_color(egui::Color32::from_black_alpha(205))
  .frame(
  egui::Frame::new()
- .fill(egui::Color32::from_rgb(18, 20, 26))
+ .fill(theme_t.surface_card)
  .corner_radius(egui::CornerRadius::same(18))
- .stroke(egui::Stroke::new(1.0, egui::Color32::from_white_alpha(26)))
+ .stroke(egui::Stroke::new(1.0, theme_t.border))
  .inner_margin(egui::Margin::same(24)),
  )
  .show(ctx, |ui| {
@@ -6031,13 +6035,13 @@ fn draw_library_scan_modal(ctx: &egui::Context, elapsed: f32, heading: &str) {
  egui::RichText::new(heading)
  .size(16.0)
  .strong()
- .color(egui::Color32::WHITE),
+ .color(theme_t.text_primary),
  );
  ui.add_space(4.0);
  ui.label(
  egui::RichText::new("Large folders can take a while. The app stays responsive.")
  .size(11.5)
- .color(egui::Color32::from_gray(160)),
+ .color(theme_t.text_muted),
  );
  });
  });

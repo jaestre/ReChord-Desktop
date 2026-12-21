@@ -62,18 +62,19 @@ pub fn show_addons_view(
     state: &mut AddonsUiState,
     palette: &AdaptivePalette,
 ) -> AddonsViewActions {
+    let theme_t = crate::ui::theme::theme_tokens(ui.ctx());
     let mut actions = AddonsViewActions::default();
     registry.normalize_priorities();
     ui.add_space(6.0);
     ui.horizontal_wrapped(|ui| {
-        ui.label(egui::RichText::new("Sources & Add-ons").size(22.0).strong().color(Color32::WHITE));
+        ui.label(egui::RichText::new("Sources & Add-ons").size(22.0).strong().color(theme_t.text_primary));
         ui.add_space(12.0);
         if ui
             .add(
                 egui::Button::new(
                     egui::RichText::new("+ Load Add-on File(s) (.json)...")
                         .strong()
-                        .color(Color32::from_rgb(14, 16, 20)),
+                        .color(theme_t.accent_ink),
                 )
                 .fill(palette.accent)
                 .corner_radius(CornerRadius::same(10)),
@@ -134,7 +135,7 @@ pub fn show_addons_view(
             "Top-to-bottom order determines which add-on loads and resolves streams first. Use the ON/OFF switch to enable or pause any add-on on demand.",
         )
         .size(12.0)
-        .color(Color32::from_gray(160)),
+        .color(theme_t.text_muted),
     );
 
     if state.show_url_dialog {
@@ -146,7 +147,7 @@ pub fn show_addons_view(
             Margin::same(12),
             Some(Stroke::new(1.0, palette.accent.gamma_multiply(0.5))),
             |ui| {
-                ui.label(egui::RichText::new("Load Sealed Add-on from Manifest URL").strong().color(Color32::WHITE));
+                ui.label(egui::RichText::new("Load Sealed Add-on from Manifest URL").strong().color(theme_t.text_primary));
                 ui.add_space(6.0);
                 ui.horizontal(|ui| {
                     ui.label("Manifest / Root URL:");
@@ -206,13 +207,13 @@ pub fn show_addons_view(
             Margin::same(12),
             Some(Stroke::new(1.0, palette.accent.gamma_multiply(0.55))),
             |ui| {
-                ui.label(egui::RichText::new("Import add-ons in bulk").size(15.0).strong().color(Color32::WHITE));
+                ui.label(egui::RichText::new("Import add-ons in bulk").size(15.0).strong().color(theme_t.text_primary));
                 ui.label(
                     egui::RichText::new(
                         "Paste one add-on URL per line (# comments ignored). Each source is checked before it is added, existing add-ons are skipped, and paste order is preserved.",
                     )
                     .size(11.5)
-                    .color(Color32::from_gray(170)),
+                    .color(theme_t.text_secondary),
                 );
                 ui.add_space(6.0);
                 ui.add(
@@ -226,7 +227,7 @@ pub fn show_addons_view(
                     ui.label(
                         egui::RichText::new(format!("{entry_cnt} URLs · Maximum {MAX_BULK_ADDON_URLS} per import"))
                             .size(11.5)
-                            .color(Color32::from_gray(160)),
+                            .color(theme_t.text_muted),
                     );
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if ui.button("Close").clicked() {
@@ -251,7 +252,7 @@ pub fn show_addons_view(
                     ui.label(
                         egui::RichText::new(format!("…and {} more", state.bulk_failures.len() - 8))
                             .size(11.0)
-                            .color(Color32::from_gray(155)),
+                            .color(theme_t.text_muted),
                     );
                 }
             },
@@ -272,7 +273,7 @@ pub fn show_addons_view(
             Margin::same(12),
             None,
             |ui| {
-                ui.label(egui::RichText::new("Add-on Downloads Location").strong().color(Color32::WHITE));
+                ui.label(egui::RichText::new("Add-on Downloads Location").strong().color(theme_t.text_primary));
                 ui.add_space(4.0);
                 ui.horizontal_wrapped(|ui| {
                     ui.label(
@@ -305,7 +306,7 @@ pub fn show_addons_view(
         ))
         .size(15.0)
         .strong()
-        .color(Color32::WHITE),
+        .color(theme_t.text_primary),
     );
     ui.add_space(6.0);
 
@@ -333,7 +334,7 @@ pub fn show_addons_view(
                 |ui| {
                     ui.horizontal(|ui| {
                         egui::Frame::new()
-                            .fill(if is_on { palette.accent.gamma_multiply(0.22) } else { Color32::from_white_alpha(10) })
+                            .fill(if is_on { palette.accent.gamma_multiply(0.22) } else { theme_t.control_hover })
                             .corner_radius(CornerRadius::same(8))
                             .inner_margin(Margin::symmetric(8, 4))
                             .show(ui, |ui| {
@@ -342,7 +343,7 @@ pub fn show_addons_view(
                                         .size(12.0)
                                         .strong()
                                         .monospace()
-                                        .color(if is_on { palette.accent } else { Color32::from_gray(135) }),
+                                        .color(if is_on { palette.accent } else { theme_t.text_muted }),
                                 );
                             });
                         ui.add_space(4.0);
@@ -357,13 +358,13 @@ pub fn show_addons_view(
                             ui.horizontal(|ui| {
                                 if addon.icon.eq_ignore_ascii_case("tidal") {
                                     let (ir, _) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
-                                    draw_icon(ui.painter(), IconKind::Tidal, ir.center(), 6.0, Color32::WHITE);
+                                    draw_icon(ui.painter(), IconKind::Tidal, ir.center(), 6.0, theme_t.text_primary);
                                 }
                                 ui.label(
                                     egui::RichText::new(format!("{} v{} [{}]", addon.name, addon.version, addon.kind.label()))
                                         .size(14.0)
                                         .strong()
-                                        .color(if is_on { Color32::WHITE } else { Color32::from_gray(145) }),
+                                        .color(if is_on { theme_t.text_primary } else { theme_t.text_muted }),
                                 );
                             });
                             let dl_badge = if addon.allow_downloads { " · Downloads enabled" } else { " · Streaming only" };
@@ -371,7 +372,7 @@ pub fn show_addons_view(
                             ui.label(
                                 egui::RichText::new(format!("{state_tag} · {}{} · Manifest sealed in OS vault", addon.last_status, dl_badge))
                                     .size(11.5)
-                                    .color(if is_on { palette.accent_soft } else { Color32::from_gray(130) }),
+                                    .color(if is_on { palette.accent_soft } else { theme_t.text_muted }),
                             );
                         });
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
