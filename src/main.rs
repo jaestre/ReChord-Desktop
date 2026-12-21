@@ -92,9 +92,9 @@ fn load_window_icon() -> std::sync::Arc<egui::IconData> {
 }
 
 #[cfg(feature = "tts")]
-const BUILD_TITLE: &str = "ReChord PC v1.11";
+const BUILD_TITLE: &str = "ReChord PC v1.12";
 #[cfg(not(feature = "tts"))]
-const BUILD_TITLE: &str = "ReChord PC v1.11";
+const BUILD_TITLE: &str = "ReChord PC v1.12";
 
 fn main() -> eframe::Result<()> {
  let options = eframe::NativeOptions {
@@ -395,6 +395,10 @@ struct ReChordApp {
 impl ReChordApp {
  fn new(gl: &Arc<glow::Context>, badges: HiResBadges) -> Self {
  let mut config = load_config();
+ // Theme is the single appearance switch: the glass stage only runs in the
+ // Glass theme, and 720p is now a fixed rule for video downloads.
+ config.glass_ui_enabled = matches!(config.theme_mode, rechord_pc::storage::persistence::ThemeMode::Glass);
+ config.video_quality_cap_720p = true;
  let mut vault = load_vault();
  // v1.05.03 is the A/B UI test build: open in Android mode once; the
  // Appearance toggle keeps both shells available afterwards.
@@ -3766,9 +3770,15 @@ impl ReChordApp {
  }
 
  fn refresh_palette(&mut self) {
- // v1.05.02: Liquid Glass was retired. "Disable blend effects" still swaps
- // the artwork palette for a monochrome one.
- self.palette = self.base_palette;
+ // Theme drives the palette: System = the default blue artwork palette,
+ // Light = white paper, Dark = Tidal matte black, Glass = artwork palette
+ // under the live OpenGL glass. "Disable blend effects" still wins.
+ use rechord_pc::storage::persistence::ThemeMode;
+ self.palette = match self.config.theme_mode {
+ ThemeMode::System | ThemeMode::Glass => self.base_palette,
+ ThemeMode::Light => AdaptivePalette::light_paper(),
+ ThemeMode::Dark => AdaptivePalette::tidal_black(),
+ };
  if self.config.disable_blend_effects {
  self.palette = AdaptivePalette::monochrome();
  }

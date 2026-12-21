@@ -497,6 +497,14 @@ This section records the complete process that took the UI from the old 1.08b gl
 - **Fixes:** the upload queue is deduped by key and never drops (8 uploads per frame); on-screen artist photos are pinned like album covers (512 texture cap, pinned entries never evicted); the album disk cache now stores a compact 192 px PNG instead of the multi-MB original embedded art.
 - The immutable no-resync rule from §5.47 still governs: an existing cached image is used as-is.
 
+### 5.50 v1.12 settings restyle (2026-12-21, no cold reset, not released)
+
+- **Theme** is the first Appearance option: an Android-style segmented slider with System (default blue), Light (white paper; cards stay dark so the white type is readable), Dark (Tidal matte black) and Glass (OpenGL Liquid Glass). It replaces the smoked-chrome / liquid-glass checkboxes; `glass_ui_enabled` is derived from Theme, and frost intensity shows under Glass. `ThemeMode` is serde-defaulted (System) so existing profiles upgrade without a cold reset.
+- **Interface shell** combo renamed: Windows / Android.
+- **Music Video Playback** replaces the "Desktop FFmpeg / yt-dlp Music Video Stage" as an ON/OFF switch; the 720p cap is now a fixed rule (the setting is retired and forced on at startup).
+- Headings renamed: "Appearance", "Linked Accounts", "Listen Together"; every card heading is bold.
+- The Vercel add-on knowledge from this project was compiled into `C:\Users\JAESTER\Downloads\Compressed\Vercel\Vercel_2.MD` (contract, deployment via API/CLI, protection, Amazon case study, security, troubleshooting).
+
 ### 5.43 60 FPS glass clock and the first-letter song index (2026-12-20, no cold reset)
 
 - **60 FPS glass clock:** from the merged `ReChord-Desktop-v1.12` tree - the glass shader animation is locked to a fixed 60 Hz clock (`16,666,667 ns`), with 30 FPS unfocused, 4 FPS on static tabs and 0 FPS idle, reducing glass-mode GPU spikes and crashes.

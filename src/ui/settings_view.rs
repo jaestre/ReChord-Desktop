@@ -108,7 +108,25 @@ pub fn show_settings_view(
         });
 
         ui.add_space(10.0);
-        settings_card(ui, "Appearance & Now Playing Skins", |ui| {
+        settings_card(ui, "Appearance", |ui| {
+            // Theme first: the Android-style segmented slider that replaced the
+            // smoked-glass / liquid-glass toggles (System, Light, Dark, Glass).
+            ui.label(egui::RichText::new("Theme").size(12.5).strong().color(egui::Color32::WHITE));
+            ui.add_space(3.0);
+            if theme_slider(ui, &mut config.theme_mode, palette) {
+                config.glass_ui_enabled = matches!(config.theme_mode, crate::storage::persistence::ThemeMode::Glass);
+                actions.config_changed = true;
+            }
+            if config.theme_mode == crate::storage::persistence::ThemeMode::Glass {
+                ui.add_space(3.0);
+                ui.horizontal(|ui| {
+                    ui.label(egui::RichText::new("Glass frost intensity:").size(12.0).color(Color32::from_gray(185)));
+                    if ui.add(egui::Slider::new(&mut config.glass_blur_intensity, 0.6..=3.4).show_value(true)).changed() {
+                        actions.config_changed = true;
+                    }
+                });
+            }
+            ui.add_space(6.0);
             ui.horizontal(|ui| {
                 ui.label(egui::RichText::new("Tape deck / Cassette art mode:").size(12.5).color(Color32::from_gray(190)));
                 ui.visuals_mut().selection.bg_fill = palette.accent.gamma_multiply(0.30);
@@ -179,16 +197,16 @@ pub fn show_settings_view(
             );
             ui.add_space(6.0);
 
-            // 3. Desktop Classic Sidebar Shell vs Android Mobile Shell
+            // 3. Interface shell: Windows (desktop rail) vs Android (bottom tabs)
             ui.horizontal(|ui| {
-                ui.label(egui::RichText::new("3. Desktop interface shell:").size(12.5).color(Color32::from_gray(195)));
+                ui.label(egui::RichText::new("3. Interface shell:").size(12.5).strong().color(Color32::from_gray(195)));
                 let mut choice = ui_state.pending_ui_mode.unwrap_or(config.android_ui);
                 egui::ComboBox::from_id_salt("ui_mode_combo")
-                    .selected_text(if choice { "Android (Bottom Tabs)" } else { "Desktop Classic (Sidebar)" })
+                    .selected_text(if choice { "Android" } else { "Windows" })
                     .width(205.0)
                     .show_ui(ui, |ui| {
-                        ui.selectable_value(&mut choice, false, "Desktop Classic (Sidebar)");
-                        ui.selectable_value(&mut choice, true, "Android (Bottom Tabs)");
+                        ui.selectable_value(&mut choice, false, "Windows");
+                        ui.selectable_value(&mut choice, true, "Android");
                     });
                 ui_state.pending_ui_mode = Some(choice);
                 if ui.add_enabled(choice != config.android_ui, egui::Button::new("Apply")).on_hover_text("Relaunch the UI shell without interrupting playback").clicked() {
@@ -210,23 +228,8 @@ pub fn show_settings_view(
             }
             ui.add_space(6.0);
 
-            // 6. Smoked Glass Chrome & Optional Animated OpenGL Backdrop
-            if ui.checkbox(&mut config.glass_ui_enabled, "6. Smoked dark glass chrome (Tidal Matte Black finish by default)").changed() {
-                actions.config_changed = true;
-            }
-            if config.glass_ui_enabled {
-                if ui.checkbox(&mut config.animated_glass_backdrop, "   Animated OpenGL Liquid Glass backdrop (GPU intensive — Off = Tidal Matte Black)").changed() {
-                    actions.config_changed = true;
-                }
-                if config.animated_glass_backdrop {
-                    ui.horizontal(|ui| {
-                        ui.label(egui::RichText::new("   Glass frost intensity:").size(12.0).color(Color32::from_gray(185)));
-                        if ui.add(egui::Slider::new(&mut config.glass_blur_intensity, 0.6..=3.4).show_value(true)).changed() {
-                            actions.config_changed = true;
-                        }
-                    });
-                }
-            }
+            // 6. (retired) Smoked glass chrome / animated glass toggles now live
+            // under Appearance > Theme.
             ui.add_space(6.0);
 
             // 7. Windows WASAPI Exclusive Bit-Perfect USB DAC Transport
@@ -245,14 +248,21 @@ pub fn show_settings_view(
             });
             ui.add_space(6.0);
 
-            // 8. Desktop FFmpeg / yt-dlp Music Video Stage
-            ui.label(egui::RichText::new("8. Desktop FFmpeg / yt-dlp Music Video Stage").size(12.5).strong().color(Color32::WHITE));
-            if ui.checkbox(&mut config.video_playback_enabled, "Enable music video playback stage (Off = audio track only)").changed() {
-                actions.config_changed = true;
-            }
-            if ui.checkbox(&mut config.video_quality_cap_720p, "Cap video downloads at 720p (faster loading)").changed() {
-                actions.config_changed = true;
-            }
+            // 8. Music Video Playback (ON/OFF switch; 720p cap is now a rule)
+            ui.horizontal(|ui| {
+                let mut on = config.video_playback_enabled;
+                if ui.add(egui::Checkbox::without_text(&mut on)).changed() {
+                    config.video_playback_enabled = on;
+                    actions.config_changed = true;
+                }
+                ui.label(egui::RichText::new("8. Music Video Playback").size(12.5).strong().color(egui::Color32::WHITE));
+                ui.label(egui::RichText::new(if config.video_playback_enabled { "ON" } else { "OFF" }).size(12.0).strong().color(if config.video_playback_enabled { egui::Color32::from_rgb(92, 224, 148) } else { egui::Color32::from_gray(150) }));
+            });
+            ui.label(
+                egui::RichText::new("Off = video results play their audio track only. Video downloads are always capped at 720p.")
+                    .size(11.0)
+                    .color(Color32::from_gray(150)),
+            );
             ui.add_space(6.0);
 
             // 9. Portable Mode (`portable.txt`) Status
@@ -265,7 +275,7 @@ pub fn show_settings_view(
         });
 
         ui.add_space(10.0);
-        settings_card(ui, "Linked Accounts (OS-Encrypted Vault)", |ui| {
+        settings_card(ui, "Linked Accounts", |ui| {
             ui.label(egui::RichText::new("Credentials are encrypted with Windows DPAPI bound to your Windows user profile and never stored in plaintext config files.").size(11.5).color(Color32::from_gray(160)));
             ui.add_space(8.0);
             ui.horizontal(|ui| {
@@ -376,7 +386,7 @@ pub fn show_settings_view(
         });
 
         ui.add_space(10.0);
-        settings_card(ui, "Listen Together (Enabled by Default)", |ui| {
+        settings_card(ui, "Listen Together", |ui| {
             if ui.checkbox(&mut config.listen_together_enabled, "Auto-host Listen Together room on startup").changed() { actions.config_changed = true; }
             ui.horizontal(|ui| { ui.label("Host Display Name:"); if ui.add(egui::TextEdit::singleline(&mut config.listen_together_nickname).desired_width(180.0)).changed() { actions.config_changed = true; } if ui.button("Open Listen Together Room").clicked() { actions.open_listen_together = true; } });
             ui.add_space(4.0);
@@ -448,6 +458,36 @@ fn settings_card(ui: &mut Ui, title: &str, add_contents: impl FnOnce(&mut Ui)) {
         // v1.08b: tiles fill the shell so the scroll bar sits at the edge.
         ui.set_min_width(ui.available_width());
 
+        // Every card heading is bold.
         ui.label(egui::RichText::new(title).size(15.0).strong().color(Color32::WHITE)); ui.add_space(6.0); add_contents(ui);
     });
+}
+
+/// Android-style segmented theme slider: System | Light | Dark | Glass.
+fn theme_slider(ui: &mut Ui, mode: &mut crate::storage::persistence::ThemeMode, palette: &AdaptivePalette) -> bool {
+    use crate::storage::persistence::ThemeMode;
+    let mut changed = false;
+    crate::ui::glass_shell::show_glass_frame(ui, 15, crate::ui::glass_renderer::GlassTier::Card, Margin::symmetric(5, 5), None, |ui| {
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 4.0;
+            let w = ((ui.available_width() - 12.0) / 4.0).max(40.0);
+            for m in ThemeMode::ALL {
+                let (r, resp) = ui.allocate_exact_size(egui::Vec2::new(w, 30.0), egui::Sense::click());
+                let p = ui.painter();
+                let active = *mode == m;
+                if active {
+                    p.rect_filled(r, egui::CornerRadius::same(11), palette.accent.gamma_multiply(0.30));
+                    p.rect_stroke(r, egui::CornerRadius::same(11), egui::Stroke::new(1.0, palette.accent), egui::StrokeKind::Inside);
+                } else if resp.hovered() {
+                    p.rect_filled(r, egui::CornerRadius::same(11), Color32::from_white_alpha(12));
+                }
+                p.text(r.center(), egui::Align2::CENTER_CENTER, m.label(), egui::FontId::proportional(12.5), if active { egui::Color32::WHITE } else { egui::Color32::from_gray(190) });
+                if resp.clicked() && !active {
+                    *mode = m;
+                    changed = true;
+                }
+            }
+        });
+    });
+    changed
 }
