@@ -245,7 +245,7 @@ pub fn round_glass_button(ui: &mut egui::Ui, id: &str, enabled: bool, glyph: &st
         if enabled {
             if resp.hovered() { theme_t.text_primary } else { theme_t.text_secondary }
         } else {
-            egui::Color32::from_white_alpha(70)
+            theme_t.text_muted.gamma_multiply(0.55)
         },
     );
     enabled && resp.clicked()

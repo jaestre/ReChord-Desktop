@@ -3,6 +3,7 @@
 # Release executables are never synced into the repo.
 *.exe
 ReChord-Desktop-v1.11-Portable.zip
+ReChord-Desktop-*.zip
 
 installer/Output/
 .claude/

@@ -97,7 +97,7 @@ pub fn compute_now_playing_metrics_with_style(
     let btn_diam = 46.0 * s;
     let btn_gap = 10.0 * s;
     let rail_gap = 28.0 * s;
-    let total_rail_h = 7.0 * btn_diam + 6.0 * btn_gap;
+    let total_rail_h = 8.0 * btn_diam + 7.0 * btn_gap;
 
     let content_w = (cw - pad_x * 2.0).clamp(260.0, 780.0 * s);
     let content_left = cx - content_w * 0.5;

@@ -333,6 +333,7 @@ struct ReChordApp {
  base_palette: AdaptivePalette,
  album_gl_tex: Option<glow::Texture>,
  album_egui_tex: Option<egui::TextureHandle>,
+    current_cover_rgba: Option<(u32, u32, Vec<u8>)>,
  /// v1.08b: signed-in YouTube Music profile picture for the header chip.
  ytm_avatar_tex: Option<egui::TextureHandle>,
  /// The cached profile photo is loaded once per launch.
@@ -572,6 +573,7 @@ impl ReChordApp {
  base_palette: AdaptivePalette::cyan_ocean(),
  album_gl_tex: None,
  album_egui_tex: None,
+        current_cover_rgba: None,
  ytm_avatar_tex: None,
  avatar_cache_tried: false,
  loaded_art_track_id: None,
@@ -1779,31 +1781,76 @@ impl ReChordApp {
  /// is offloaded until the app closes.
 
     fn spawn_story_snippet_export(&mut self) {
+        if self.library_scanning || self.loading_job_label.is_some() {
+            self.search_ui.status_text = "Another background job is already running.".into();
+            return;
+        }
         let Some(track) = self.player.current_track().cloned() else {
             self.search_ui.status_text = "Play a song first to share a 9:16 Story snippet.".into();
             return;
         };
         let snippets_dir = self.config.effective_snippets_dir_for(&self.library.watched_folders);
-        let start_secs = self.player.position_ms() as f64 / 1000.0;
+        let pos_ms = self.player.position_ms();
+        let dur_ms = self.player.duration_ms();
+        let start_secs = pos_ms as f64 / 1000.0;
         let frame_style = match self.layout {
             PlayerLayout::Cassette => rechord_pc::video::snippet_exporter::SnippetFrameStyle::Cassette,
             PlayerLayout::Poster => rechord_pc::video::snippet_exporter::SnippetFrameStyle::Poster,
-            _ => rechord_pc::video::snippet_exporter::SnippetFrameStyle::Vinyl,
+            PlayerLayout::Vinyl => rechord_pc::video::snippet_exporter::SnippetFrameStyle::Vinyl,
         };
+        let snap = self
+            .player
+            .telemetry
+            .read()
+            .map(|g| g.clone())
+            .unwrap_or_default();
         let source_label = if track.source_label.trim().is_empty() {
-            "Local Music".to_string()
+            snap.source_label.clone()
         } else {
             track.source_label.clone()
+        };
+        let lyric_line = if self.lyrics.lines.is_empty() {
+            String::new()
+        } else {
+            let (lead, rest) = self.lyrics.active_preview_split(
+                pos_ms,
+                self.config.lyrics_offset_ms,
+                self.config.romanize_cjk_lyrics,
+            );
+            format!("{} {}", lead.trim(), rest.trim()).trim().to_string()
+        };
+        let fmt_mm_ss = |ms: u64| -> String {
+            let s = ms / 1000;
+            format!("{}:{:02}", s / 60, s % 60)
         };
         let req = rechord_pc::video::snippet_exporter::SnippetExportRequest {
             track: track.clone(),
             start_secs,
             duration_secs: 15,
             output_dir: snippets_dir,
-            cover_rgba: None,
+            cover_rgba: self.current_cover_rgba.clone(),
             frame_style,
             source_label,
-            layout_snapshot_rgba: None,
+            tech_line: snap.tech_strip_line(),
+            quality_label: snap.quality_tier_label().to_string(),
+            lyric_line,
+            elapsed_str: fmt_mm_ss(pos_ms),
+            duration_str: fmt_mm_ss(dur_ms),
+            progress_01: self.player.progress_01(),
+            volume_01: self.player.volume_01,
+            cassette_full_art: self.vinyl.cassette_full_art,
+            photorealistic_tonearm: self.vinyl.photorealistic,
+            is_liked: track.favorite,
+            accent_rgb: [
+                self.palette.accent.r(),
+                self.palette.accent.g(),
+                self.palette.accent.b(),
+            ],
+            bg_top_rgb: [
+                self.palette.bg_top.r(),
+                self.palette.bg_top.g(),
+                self.palette.bg_top.b(),
+            ],
         };
         let tx = self.bg_tx.clone();
         self.loading_job_label = Some(format!("Exporting 9:16 Story snippet for \"{}\"...", track.title));
@@ -2565,7 +2612,7 @@ BgTaskResult::HostTrackResolved {
  }
 
  fn start_library_scan(&mut self, label: String) {
- if self.library_scanning {
+ if self.library_scanning || self.loading_job_label.is_some() {
  return;
  }
  self.library_scanning = true;
@@ -2782,6 +2829,7 @@ BgTaskResult::HostTrackResolved {
 
  fn spawn_cover_art_load(&mut self, track: &TrackEntry) {
  self.loaded_art_track_id = Some(track.id.clone());
+        self.current_cover_rgba = None;
  let tx = self.bg_tx.clone();
  let tid = track.id.clone();
  let path_opt = track.file_path.as_ref().map(PathBuf::from);
@@ -3094,6 +3142,7 @@ BgTaskResult::HostTrackResolved {
  palette,
  } => {
  if self.loaded_art_track_id.as_deref() == Some(track_id.as_str()) {
+                    self.current_cover_rgba = Some((width, height, rgba.clone()));
  self.base_palette = palette;
  self.refresh_palette();
  if let Some(gl) = frame.gl() {
@@ -5787,40 +5836,21 @@ impl eframe::App for ReChordApp {
                 self.toggle_active_favorite();
             }
             if menu_act.share {
-                if let Some(track) = self.player.current_track().cloned() {
-                    let snippets_dir = self.config.effective_snippets_dir_for(&self.library.watched_folders);
-                    let start_secs = self.player.position_ms() as f64 / 1000.0;
-                    let frame_style = match self.layout {
-                        PlayerLayout::Cassette => rechord_pc::video::snippet_exporter::SnippetFrameStyle::Cassette,
-                        PlayerLayout::Poster => rechord_pc::video::snippet_exporter::SnippetFrameStyle::Poster,
-                        _ => rechord_pc::video::snippet_exporter::SnippetFrameStyle::Vinyl,
-                    };
-                    let source_label = if track.source_label.trim().is_empty() {
-                        "Local Music".to_string()
-                    } else {
-                        track.source_label.clone()
-                    };
-                    let req = rechord_pc::video::snippet_exporter::SnippetExportRequest {
-                        track: track.clone(),
-                        start_secs,
-                        duration_secs: 15,
-                        output_dir: snippets_dir,
-                        cover_rgba: None,
-                        frame_style,
-                        source_label,
-                        layout_snapshot_rgba: None,
-                    };
-                    let tx = self.bg_tx.clone();
-                    self.loading_job_label = Some(format!("Exporting 9:16 Story snippet for \"{}\"...", track.title));
-                    self.loading_job_progress = None;
-                    self.loading_job_cancel = None;
-                    std::thread::spawn(move || {
-                        let res = rechord_pc::video::snippet_exporter::export_story_snippet_mp4(req);
-                        let _ = tx.send(BgTaskResult::SnippetExportDone(res));
-                    });
+                    self.spawn_story_snippet_export();
                 }
-            }
- if menu_act.lyrics_offset {
+                if menu_act.dislike {
+                    self.player.next_track();
+                }
+                if menu_act.start_radio {
+                    self.maybe_start_recommendations(true);
+                }
+                if menu_act.sleep_timer {
+                    self.search_ui.status_text = "Sleep timer is managed by system power settings.".into();
+                }
+                if menu_act.copy_log {
+                    ctx.copy_text(snap_clone.tech_strip_line());
+                }
+                if menu_act.lyrics_offset {
  self.show_lyrics_drawer = true;
  }
 
@@ -5973,11 +6003,8 @@ impl eframe::App for ReChordApp {
  &self.library.watched_folders,
  );
  if act.open_google_login {
- #[cfg(windows)]
- {
- let _ = std::process::Command::new("explorer.exe").arg("https://music.youtube.com/").spawn();
- }
- self.settings_ui.pending_ytm_link = true;
+                    rechord_pc::platform::process_utils::open_url_in_browser("https://music.youtube.com/");
+                    self.settings_ui.pending_ytm_link = true;
  // No Finish linking button: watch the browser sign-in and link it
  // automatically, then jump to Settings for the Media Library setup.
  self.spawn_youtube_link_autodetect();

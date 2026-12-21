@@ -2185,6 +2185,9 @@ Source: C:\Users\JAESTER\Downloads\Compressed\Tidal Project 3.13\HOW_IT_WORKS.md
 - **v1.13-Rev3 merge (2026-12-21, no cold reset):** `ReChord-Desktop-v1.13-Rev3` (true descendant) was merged for further fixes and Share-export refinements (frame styles per layout, source labels). It shipped with the same class of broken drops - the truncated `ReChordLogoMark` arm with the new Meta-style share glyph spliced inside it, the undefined `rail_rect` / `slot_h` in the rail share block, and a `SnippetExportRequest` initializer missing its new fields - all repaired. `cargo test --all-targets` PASS (44 tests).
 
 
+- **v1.13-Rev4 Story Snippets merge (2026-12-22, no cold reset):** `ReChord-Desktop-v1.13-Rev4-Story-Snippets` (true descendant) was merged with further story-snippet export work. Two broken drops repaired: `poster_layout` referenced a non-existent `theme_t.surface_elevated` (now `surface_card`) and `snippet_exporter` built a `TrackEntry::default()` that does not exist (now an explicit placeholder entry). `cargo test --all-targets` PASS (44 tests).
+
+
 - **v1.11 60 FPS glass merge + letter index (2026-12-20, no cold reset):** merged `ReChord-Desktop-v1.12` (a true descendant) which adds the fixed 60 Hz glass clock (`16,666,667 ns` frame lock; 30 FPS unfocused, 4 FPS static tabs, 0 when idle) to cut glass-mode GPU spikes and crashes, plus the replay-experience shelf updates. `README.md` was restored from the repo after it had been deleted from disk. The Songs/Videos track list gained a right-side first-letter index: it groups each title's first meaningful character (Latin/Cyrillic/Greek keep their uppercased letter, digits fold to `#`, East Asian scripts group per script as あ 漢 한 ก ا א अ) and jumps the virtual list to the first matching row; it only appears when the list is long enough to need it. v1.10 was retired (local exe, draft release and tag deleted). Rebuilt (`cargo test --all-targets` PASS, 38 tests) and synced.
 
 
