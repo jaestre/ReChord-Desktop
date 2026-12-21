@@ -92,9 +92,9 @@ fn load_window_icon() -> std::sync::Arc<egui::IconData> {
 }
 
 #[cfg(feature = "tts")]
-const BUILD_TITLE: &str = "ReChord PC v1.12";
+const BUILD_TITLE: &str = "ReChord PC v1.13";
 #[cfg(not(feature = "tts"))]
-const BUILD_TITLE: &str = "ReChord PC v1.12";
+const BUILD_TITLE: &str = "ReChord PC v1.13";
 
 fn main() -> eframe::Result<()> {
  let options = eframe::NativeOptions {

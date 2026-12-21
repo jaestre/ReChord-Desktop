@@ -592,7 +592,7 @@ pub fn show_library_view(ui: &mut Ui, library: &mut MediaLibrary, ui_state: &mut
                     if ui.small_button("Clear").clicked() { ui_state.genre_filter = None; }
                 });
             }
-            show_track_list(ui, &filtered, active_track_id, ui_state, badges, palette, &mut actions, &playlist_names, library);
+            show_track_list(ui, &filtered, active_track_id, ui_state, badges, palette, &mut actions, &playlist_names, library, true);
         }
         LibrarySection::Genres => {
             if let Some(g) = ui_state.genre_filter.clone() {
@@ -603,7 +603,7 @@ pub fn show_library_view(ui: &mut Ui, library: &mut MediaLibrary, ui_state: &mut
                 ui.add_space(6.0);
                 let mut filtered = library.filter_and_sort_tracks(&ui_state.search_query, ui_state.favorites_only, ui_state.hi_res_only, false, ui_state.min_stars, None, ui_state.sort_mode);
                 filtered.retain(|t| t.genre.trim().eq_ignore_ascii_case(g.trim()));
-                show_track_list(ui, &filtered, active_track_id, ui_state, badges, palette, &mut actions, &playlist_names, library);
+                show_track_list(ui, &filtered, active_track_id, ui_state, badges, palette, &mut actions, &playlist_names, library, false);
             } else {
                 let mut counts: std::collections::BTreeMap<String, (usize, std::collections::HashSet<String>)> = std::collections::BTreeMap::new();
                 let mut untagged = 0usize;
@@ -676,11 +676,14 @@ pub fn show_library_view(ui: &mut Ui, library: &mut MediaLibrary, ui_state: &mut
                     }
                 });
             }
-            show_track_list(ui, &filtered, active_track_id, ui_state, badges, palette, &mut actions, &playlist_names, library);
+            // The side index follows every category except Years and Genres
+            // (their track lists are not alphabetical by title).
+            let with_index = !matches!(ui_state.section, LibrarySection::Years | LibrarySection::Genres);
+            show_track_list(ui, &filtered, active_track_id, ui_state, badges, palette, &mut actions, &playlist_names, library, with_index);
         }
         LibrarySection::Videos => {
             let filtered = library.filter_and_sort_tracks(&ui_state.search_query, ui_state.favorites_only, ui_state.hi_res_only, true, ui_state.min_stars, None, ui_state.sort_mode);
-            show_track_list(ui, &filtered, active_track_id, ui_state, badges, palette, &mut actions, &playlist_names, library);
+            show_track_list(ui, &filtered, active_track_id, ui_state, badges, palette, &mut actions, &playlist_names, library, true);
         }
         LibrarySection::Albums => {
             let filtered = library.filter_and_sort_tracks(&ui_state.search_query, ui_state.favorites_only, ui_state.hi_res_only, false, ui_state.min_stars, None, ui_state.sort_mode);
@@ -736,7 +739,7 @@ pub fn show_library_view(ui: &mut Ui, library: &mut MediaLibrary, ui_state: &mut
 // Track list (Songs / Videos) - full width, no side playlist column.
 // ---------------------------------------------------------------------------
 #[allow(clippy::too_many_arguments)]
-fn show_track_list(ui: &mut Ui, filtered: &[TrackEntry], active_track_id: Option<&str>, ui_state: &mut LibraryUiState, badges: &HiResBadges, palette: &AdaptivePalette, actions: &mut LibraryActions, playlist_names: &[String], library: &mut MediaLibrary) {
+fn show_track_list(ui: &mut Ui, filtered: &[TrackEntry], active_track_id: Option<&str>, ui_state: &mut LibraryUiState, badges: &HiResBadges, palette: &AdaptivePalette, actions: &mut LibraryActions, playlist_names: &[String], library: &mut MediaLibrary, with_index: bool) {
     let theme_t = crate::ui::theme::theme_tokens(ui.ctx());
     if filtered.is_empty() {
         ui.add_space(28.0);
@@ -759,7 +762,7 @@ fn show_track_list(ui: &mut Ui, filtered: &[TrackEntry], active_track_id: Option
     // never land on a neighbouring group.
     let jump_key = ui.make_persistent_id("library_title_jump");
     let pending_jump = ui.data(|d| d.get_temp::<Option<usize>>(jump_key)).flatten();
-    let show_strip = filtered.len() > 30 && index.len() > 1;
+    let show_strip = with_index && filtered.len() > 30 && index.len() > 1;
     // Scale with the window: the strip fills the whole right edge (up to a
     // readable cap), like the vinyl/cassette heroes scale with their stage.
     let letter_h = if show_strip { ((ui.available_height() - 8.0) / index.len() as f32).clamp(10.0, 40.0) } else { 0.0 };
@@ -884,14 +887,39 @@ fn show_track_list(ui: &mut Ui, filtered: &[TrackEntry], active_track_id: Option
 /// First-letter/character index for a track list: one entry per group in list
 /// order, holding the group label and the first row it appears at.
 fn build_title_index(tracks: &[TrackEntry]) -> Vec<(String, usize)> {
+    build_name_index(tracks.iter().map(|t| t.title.as_str()))
+}
+
+/// Same index over any sequence of names (albums, artists...).
+fn build_name_index<'a>(names: impl Iterator<Item = &'a str>) -> Vec<(String, usize)> {
     let mut out: Vec<(String, usize)> = Vec::new();
-    for (row, t) in tracks.iter().enumerate() {
-        let Some(g) = title_index_group(&t.title) else { continue };
+    for (row, n) in names.enumerate() {
+        let Some(g) = title_index_group(n) else { continue };
         if !out.iter().any(|(k, _)| *k == g) {
             out.push((g, row));
         }
     }
     out
+}
+
+/// Draws the right-side letter index strip and returns the clicked group.
+/// Entry height is passed in so the strip scales with its list.
+fn letter_index_strip(ui: &mut Ui, index: &[(String, usize)], letter_h: f32, strip_w: f32, palette: &AdaptivePalette) -> Option<String> {
+    let mut clicked = None;
+    ui.vertical(|ui| {
+        ui.add_space(4.0);
+        ui.spacing_mut().item_spacing.y = 0.0;
+        let font = egui::FontId::proportional((letter_h * 0.70).clamp(8.0, 26.0));
+        for (grp, _) in index {
+            let (r, resp) = ui.allocate_exact_size(Vec2::new(strip_w, letter_h), Sense::click());
+            let p = ui.painter();
+            let hot = resp.hovered();
+            if hot { p.rect_filled(r, CornerRadius::same(4), Color32::from_white_alpha(24)); }
+            p.text(r.center(), egui::Align2::CENTER_CENTER, grp, font.clone(), if hot { palette.accent } else { Color32::from_gray(170) });
+            if resp.clicked() { clicked = Some(grp.clone()); }
+        }
+    });
+    clicked
 }
 
 /// Index group of a title's FIRST character. Punctuation and symbols fold
@@ -942,9 +970,21 @@ fn show_album_grid(ui: &mut Ui, albums: &[AlbumGroup], ui_state: &mut LibraryUiS
         return;
     }
     let (card_w, gap) = (168.0_f32, 12.0_f32);
+    // Right-side letter index, the same strip as the Songs category.
+    let mut index = build_name_index(albums.iter().map(|g| g.name.as_str()));
+    index.sort_by_key(|(g, _)| index_rank(g));
+    let jump_key = ui.make_persistent_id("album_letter_jump");
+    let pending = ui.data(|d| d.get_temp::<Option<String>>(jump_key)).flatten();
+    let show_strip = albums.len() > 30 && index.len() > 1;
+    let letter_h = if show_strip { ((ui.available_height() - 10.0) / index.len() as f32).clamp(10.0, 40.0) } else { 0.0 };
+    let strip_w = if show_strip { (letter_h * 1.5).max(16.0) } else { 0.0 };
+    ui.horizontal_top(|ui| {
+    let list_w = (ui.available_width() - if strip_w > 0.0 { strip_w + 4.0 } else { 0.0 }).max(160.0);
+    ui.allocate_ui_with_layout(Vec2::new(list_w, ui.available_height()), egui::Layout::top_down(egui::Align::LEFT), |ui| {
     egui::ScrollArea::vertical().id_salt("album_grid_scroll").auto_shrink([false, false]).show(ui, |ui| {
         let cols = (((ui.available_width() + gap) / (card_w + gap)).floor() as usize).max(1);
         let mut last_letter = String::new();
+        let mut jumped = false;
         for chunk in albums.chunks(cols) {
             if let Some(first) = chunk.first() {
                 let letter = first.name.chars().next().map(|c| c.to_uppercase().to_string()).unwrap_or_else(|| "#".into());
@@ -954,7 +994,7 @@ fn show_album_grid(ui: &mut Ui, albums: &[AlbumGroup], ui_state: &mut LibraryUiS
                     last_letter = letter;
                 }
             }
-            ui.horizontal(|ui| {
+            let row = ui.horizontal(|ui| {
                 for g in chunk {
                     // Square cover with a third of a record out right must fit
                     // the tile: 12 + side + side/3 <= card_w.
@@ -993,7 +1033,26 @@ fn show_album_grid(ui: &mut Ui, albums: &[AlbumGroup], ui_state: &mut LibraryUiS
                     if resp.clicked() { ui_state.open_album_page(g.cover_key()); }
                 }
             });
+            // Scroll to the clicked letter's first row (next frame).
+            if !jumped {
+                if let Some(grp) = &pending {
+                    if chunk.first().and_then(|g| title_index_group(&g.name)).as_deref() == Some(grp.as_str()) {
+                        ui.scroll_to_rect(row.response.rect, Some(egui::Align::Min));
+                        jumped = true;
+                    }
+                }
+            }
         }
+    });
+    if pending.is_some() {
+        ui.data_mut(|d| d.insert_temp(jump_key, None::<String>));
+    }
+    });
+    if strip_w > 0.0 {
+        if let Some(grp) = letter_index_strip(ui, &index, letter_h, strip_w, palette) {
+            ui.data_mut(|d| d.insert_temp(jump_key, Some(grp)));
+        }
+    }
     });
 }
 
@@ -1011,10 +1070,22 @@ fn show_artists_list(ui: &mut Ui, library: &MediaLibrary, ui_state: &mut Library
     }
     let cached_albums = cached_album_groups(ui.ctx(), library);
     let (card_w, gap) = (128.0_f32, 10.0_f32);
+    // Right-side letter index, the same strip as the Songs category.
+    let mut index = build_name_index(artists.iter().map(|a| a.name.as_str()));
+    index.sort_by_key(|(g, _)| index_rank(g));
+    let jump_key = ui.make_persistent_id("artists_letter_jump");
+    let pending = ui.data(|d| d.get_temp::<Option<String>>(jump_key)).flatten();
+    let show_strip = artists.len() > 30 && index.len() > 1;
+    let letter_h = if show_strip { ((ui.available_height() - 10.0) / index.len() as f32).clamp(10.0, 40.0) } else { 0.0 };
+    let strip_w = if show_strip { (letter_h * 1.5).max(16.0) } else { 0.0 };
+    ui.horizontal_top(|ui| {
+    let list_w = (ui.available_width() - if strip_w > 0.0 { strip_w + 4.0 } else { 0.0 }).max(160.0);
+    ui.allocate_ui_with_layout(Vec2::new(list_w, ui.available_height()), egui::Layout::top_down(egui::Align::LEFT), |ui| {
     egui::ScrollArea::vertical().id_salt("artists_list_scroll").auto_shrink([false, false]).show(ui, |ui| {
         let cols = (((ui.available_width() + gap) / (card_w + gap)).floor() as usize).max(1);
+        let mut jumped = false;
         for chunk in artists.chunks(cols) {
-            ui.horizontal(|ui| {
+            let row = ui.horizontal(|ui| {
                 for a in chunk {
                     let (rect, resp) = ui.allocate_exact_size(Vec2::new(card_w, 158.0), Sense::click());
                     // Viewport culling: skip off-screen artist tiles completely!
@@ -1050,8 +1121,27 @@ fn show_artists_list(ui: &mut Ui, library: &MediaLibrary, ui_state: &mut Library
                     if resp.clicked() { ui_state.open_artist_page(a.name.clone()); }
                 }
             });
+            // Scroll to the clicked letter's first row (next frame).
+            if !jumped {
+                if let Some(grp) = &pending {
+                    if chunk.first().and_then(|a| title_index_group(&a.name)).as_deref() == Some(grp.as_str()) {
+                        ui.scroll_to_rect(row.response.rect, Some(egui::Align::Min));
+                        jumped = true;
+                    }
+                }
+            }
             ui.add_space(6.0);
         }
+    });
+    if pending.is_some() {
+        ui.data_mut(|d| d.insert_temp(jump_key, None::<String>));
+    }
+    });
+    if strip_w > 0.0 {
+        if let Some(grp) = letter_index_strip(ui, &index, letter_h, strip_w, palette) {
+            ui.data_mut(|d| d.insert_temp(jump_key, Some(grp)));
+        }
+    }
     });
 }
 
@@ -1370,5 +1460,23 @@ mod index_tests {
         let mut groups: Vec<String> = ["#", "한", "B", "А", "A"].iter().map(|s| s.to_string()).collect();
         groups.sort_by_key(|g| index_rank(g));
         assert_eq!(groups, vec!["A", "B", "А", "한", "#"]);
+    }
+
+    #[test]
+    fn name_index_records_first_row_per_group_for_any_category() {
+        // The same builder serves Albums and Artists, so they jump exactly
+        // like Songs does.
+        let names = ["Alpha", "\"Quoted", "Beta", "Another", "Борис", "가나"];
+        let idx = build_name_index(names.iter().copied());
+        assert_eq!(
+            idx,
+            vec![
+                ("A".to_string(), 0),
+                ("#".to_string(), 1),
+                ("B".to_string(), 2),
+                ("Б".to_string(), 4),
+                ("한".to_string(), 5),
+            ]
+        );
     }
 }
