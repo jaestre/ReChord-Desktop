@@ -45,6 +45,41 @@ impl AdaptivePalette {
 }
 
 impl AdaptivePalette {
+    /// Theme: Light - a white-paper backdrop with dark cards so the app's
+    /// white type stays readable, and a deep-blue accent.
+    pub fn light_paper() -> Self {
+        Self {
+            accent: Color32::from_rgb(38, 92, 220),
+            accent_soft: Color32::from_rgb(90, 116, 165),
+            button_fill: Color32::from_rgba_unmultiplied(210, 219, 235, 210),
+            bg_top: Color32::from_rgb(245, 247, 252),
+            bg_bottom: Color32::from_rgb(223, 229, 240),
+            card_fill: Color32::from_rgba_unmultiplied(24, 32, 52, 235),
+            card_stroke: Color32::from_rgba_unmultiplied(20, 30, 50, 60),
+            vinyl_primary: [0.58, 0.66, 0.80],
+            vinyl_secondary: [0.30, 0.38, 0.55],
+            vinyl_highlight: [0.92, 0.95, 1.0],
+        }
+    }
+
+    /// Theme: Dark - Tidal-style matte black with a neutral silver accent.
+    pub fn tidal_black() -> Self {
+        Self {
+            accent: Color32::from_rgb(244, 244, 246),
+            accent_soft: Color32::from_rgb(170, 170, 176),
+            button_fill: Color32::from_rgba_unmultiplied(38, 38, 42, 200),
+            bg_top: Color32::from_rgb(12, 12, 14),
+            bg_bottom: Color32::from_rgb(2, 2, 3),
+            card_fill: Color32::from_rgba_unmultiplied(20, 20, 23, 230),
+            card_stroke: Color32::from_rgba_unmultiplied(255, 255, 255, 22),
+            vinyl_primary: [0.20, 0.20, 0.22],
+            vinyl_secondary: [0.55, 0.55, 0.60],
+            vinyl_highlight: [0.90, 0.90, 0.92],
+        }
+    }
+}
+
+impl AdaptivePalette {
     /// Cyan-tinted dark palette matching ReChord Android screenshots (Sources 4 & 5).
     pub fn cyan_ocean() -> Self {
         Self {

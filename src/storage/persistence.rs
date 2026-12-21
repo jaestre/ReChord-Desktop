@@ -9,6 +9,32 @@ use crate::storage::secure_vault::SecureSecrets;
 
 pub const PRODUCTION_CLEAN_BUILD: u32 = 103;
 
+/// Appearance theme, chosen with the Android-style segmented slider.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum ThemeMode {
+    /// ReChord's default blue palette.
+    #[default]
+    System,
+    /// Light paper palette (white backdrop, dark cards so text stays readable).
+    Light,
+    /// Tidal-style matte black.
+    Dark,
+    /// OpenGL Liquid Glass (the live aurora backdrop and frosted surfaces).
+    Glass,
+}
+
+impl ThemeMode {
+    pub const ALL: [ThemeMode; 4] = [ThemeMode::System, ThemeMode::Light, ThemeMode::Dark, ThemeMode::Glass];
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::System => "System",
+            Self::Light => "Light",
+            Self::Dark => "Dark",
+            Self::Glass => "Glass",
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PortableStorageStatus {
     /// Standard OS user profile directory (`%APPDATA%\ReChordPC` on Windows,
@@ -148,6 +174,11 @@ pub struct AppConfig {
     pub disable_blend_effects: bool,
     #[serde(default = "default_true")]
     pub glass_ui_enabled: bool,
+    /// Appearance theme, Android-style segmented choice: System (the default
+    /// blue), Light (white paper), Dark (Tidal matte black) or Glass (OpenGL
+    /// Liquid Glass). Replaces the old smoked-chrome / liquid-glass toggles.
+    #[serde(default)]
+    pub theme_mode: ThemeMode,
     /// Off by default: renders a zero-stutter Tidal-style Matte Black glass finish
     /// while keeping Now Playing typography & controls adaptive to the current track's
     /// artwork palette. Users can enable the animated Dual-Kawase backdrop in Settings.
@@ -192,7 +223,7 @@ impl Default for AppConfig {
             tidal_manifest_url: crate::integrations::tidal::DEFAULT_TIDAL_MANIFEST_URL.into(),
             tidal_addon_json: crate::integrations::tidal::DEFAULT_TIDAL_MANIFEST_JSON.into(),
             active_peq: PeqConfig::peace_10_band_flat(), smart_shuffle_history: Vec::new(),
-            blur_unfocused_lyrics: false, disable_blend_effects: false, glass_ui_enabled: true, animated_glass_backdrop: false, glass_blur_intensity: 2.15, android_ui: false, android_ui_intro: false,
+            blur_unfocused_lyrics: false, disable_blend_effects: false, glass_ui_enabled: true, theme_mode: ThemeMode::System, animated_glass_backdrop: false, glass_blur_intensity: 2.15, android_ui: false, android_ui_intro: false,
             ytm_cookie_header: String::new(), spotify_access_token: String::new(), discord_client_id: String::new(),
         }
     }
