@@ -118,6 +118,23 @@ pub fn is_glass_enabled(ctx: &egui::Context) -> bool {
     active_glass(ctx).is_some()
 }
 
+fn tier_colors_for_context(ctx: &egui::Context, tier: GlassTier, hovered: bool, custom_tint: Option<[f32; 3]>) -> (Color32, Color32) {
+    let t = crate::ui::theme::theme_tokens(ctx);
+    if let Some(rgb) = custom_tint {
+        let fill = Color32::from_rgba_unmultiplied((rgb[0] * 255.0).clamp(0.0, 255.0) as u8, (rgb[1] * 255.0).clamp(0.0, 255.0) as u8, (rgb[2] * 255.0).clamp(0.0, 255.0) as u8, if hovered { 156 } else { 124 });
+        return (fill, if hovered { t.border_hover } else { t.border });
+    }
+    let rim = if hovered { t.border_hover } else { t.border };
+    match tier {
+        GlassTier::StageContainer | GlassTier::ShellPanel => (t.surface_shell, t.border),
+        GlassTier::FloatingChrome => (if hovered { t.control_hover } else { t.control_fill }, rim),
+        GlassTier::Card | GlassTier::ModalCard => (if hovered { t.surface_card_hover } else { t.surface_card }, rim),
+        GlassTier::AccentPill => (if hovered { t.accent.gamma_multiply(0.36) } else { t.accent.gamma_multiply(0.22) }, t.accent),
+        GlassTier::Modal => (t.surface_modal, t.border_hover),
+    }
+}
+
+#[allow(dead_code)]
 fn matte_tier_colors(
     tier: GlassTier,
     hovered: bool,
@@ -211,7 +228,7 @@ pub fn paint_glass_painter_tinted(
         return;
     }
     if let Some(g) = active_glass(p.ctx()) {
-        if !g.animated_backdrop || matches!(tier, GlassTier::Card | GlassTier::ModalCard) {
+        if false {
             let r_u8 = radius.round().clamp(0.0, 255.0) as u8;
             let (fill, rim) = matte_tier_colors(tier, hovered, custom_tint);
             p.rect_filled(rect, CornerRadius::same(r_u8), fill);
@@ -225,16 +242,7 @@ pub fn paint_glass_painter_tinted(
         }
     }
     let r_u8 = radius.round().clamp(0.0, 255.0) as u8;
-    let fill = if hovered {
-        Color32::from_rgb(23, 33, 59)
-    } else {
-        Color32::from_rgb(18, 26, 48)
-    };
-    let border = if hovered {
-        Color32::from_rgb(62, 86, 142)
-    } else {
-        Color32::from_rgb(36, 50, 84)
-    };
+    let (fill, border) = tier_colors_for_context(p.ctx(), tier, hovered, custom_tint);
     p.rect_filled(rect, CornerRadius::same(r_u8), fill);
     p.rect_stroke(rect, CornerRadius::same(r_u8), Stroke::new(1.0, border), egui::StrokeKind::Inside);
 }
@@ -264,7 +272,7 @@ pub fn paint_glass_circle(
     let mut mat = GlassTier::FloatingChrome.material(hovered || active, custom);
     mat.tier_index = 0;
     if let Some(g) = active_glass(p.ctx()) {
-        if !g.animated_backdrop {
+        if false {
             let fill = if active {
                 Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), if hovered { 82 } else { 62 })
             } else if hovered {
@@ -337,7 +345,7 @@ pub fn show_glass_frame<R>(
         let r = resp.response.rect;
         if r.expand(4.0).intersects(ui.clip_rect()) {
             if !g.animated_backdrop || matches!(tier, GlassTier::Card | GlassTier::ModalCard) {
-                let (fill, default_rim) = matte_tier_colors(tier, false, None);
+                let (fill, default_rim) = tier_colors_for_context(ui.ctx(), tier, false, None);
                 let rim = stroke_override.unwrap_or_else(|| Stroke::new(1.0, default_rim));
                 ui.painter().set(
                     bg_idx,
@@ -375,7 +383,7 @@ pub fn show_modal_glass_body<R>(
     let inner = frame.show(ui, add_contents);
     if let Some(g) = glass_opt {
         if !g.animated_backdrop {
-            let (fill, rim_col) = matte_tier_colors(GlassTier::Modal, false, None);
+            let (fill, rim_col) = tier_colors_for_context(ui.ctx(), GlassTier::Modal, false, None);
             ui.painter().set(
                 bg_idx,
                 egui::Shape::rect_filled(inner.response.rect, CornerRadius::same(radius), fill),

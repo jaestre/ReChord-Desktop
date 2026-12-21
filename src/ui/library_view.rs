@@ -589,7 +589,57 @@ pub fn show_library_view(ui: &mut Ui, library: &mut MediaLibrary, ui_state: &mut
             }
             show_track_list(ui, &filtered, active_track_id, ui_state, badges, palette, &mut actions, &playlist_names, library);
         }
-        LibrarySection::Genres | LibrarySection::Years | LibrarySection::Folders
+        LibrarySection::Genres => {
+            if let Some(g) = ui_state.genre_filter.clone() {
+                ui.horizontal(|ui| {
+                    if ui.small_button("‹ All Genres").clicked() { ui_state.genre_filter = None; }
+                    ui.label(egui::RichText::new(format!("Genre: {g}")).size(14.0).strong().color(palette.accent));
+                });
+                ui.add_space(6.0);
+                let mut filtered = library.filter_and_sort_tracks(&ui_state.search_query, ui_state.favorites_only, ui_state.hi_res_only, false, ui_state.min_stars, None, ui_state.sort_mode);
+                filtered.retain(|t| t.genre.trim().eq_ignore_ascii_case(g.trim()));
+                show_track_list(ui, &filtered, active_track_id, ui_state, badges, palette, &mut actions, &playlist_names, library);
+            } else {
+                let mut counts: std::collections::BTreeMap<String, (usize, std::collections::HashSet<String>)> = std::collections::BTreeMap::new();
+                let mut untagged = 0usize;
+                for t in &library.tracks {
+                    let g = t.genre.trim();
+                    if g.is_empty() { untagged += 1; } else {
+                        let entry = counts.entry(g.to_string()).or_default();
+                        entry.0 += 1;
+                        entry.1.insert(primary_artist_name(&t.artist).to_lowercase());
+                    }
+                }
+                ui.horizontal(|ui| {
+                    ui.label(egui::RichText::new(format!("{} genres", counts.len())).size(14.0).strong().color(Color32::WHITE));
+                    if untagged > 0 { ui.label(egui::RichText::new(format!("· {untagged} untagged")).size(12.0).color(Color32::from_gray(155))); }
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui.button("Auto-Map & Tag Genres").clicked() {
+                            let (loc, net) = crate::library::genre_tagger::infer_and_fill_library_genres(library, true);
+                            let _ = library.save();
+                            actions.library_modified = true;
+                            ui_state.status_message = format!("Mapped {loc} local & {net} online genres.");
+                        }
+                    });
+                });
+                ui.add_space(6.0);
+                if counts.is_empty() {
+                    ui.label(egui::RichText::new("No genres tagged yet — click \"Auto-Map & Tag Genres\" or edit track metadata.").size(13.0).color(Color32::from_gray(155)));
+                } else {
+                    egui::ScrollArea::vertical().id_salt("library_genres_list").show(ui, |ui| {
+                        let mut sorted: Vec<(String, usize, usize)> = counts.into_iter().map(|(k, (n, arts))| (k, n, arts.len())).collect();
+                        sorted.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+                        for (g, n, arts) in sorted {
+                            if browse_row(ui, IconKind::GenreCluster, &g, &format!("{n} songs · {arts} artists"), palette).clicked() {
+                                ui_state.genre_filter = Some(g);
+                            }
+                            ui.add_space(6.0);
+                        }
+                    });
+                }
+            }
+        }
+        LibrarySection::Years | LibrarySection::Folders
         | LibrarySection::RecentlyAdded | LibrarySection::RecentlyPlayed | LibrarySection::MostPlayed => {
             let mut filtered = library.filter_and_sort_tracks(&ui_state.search_query, ui_state.favorites_only, ui_state.hi_res_only, false, ui_state.min_stars, None, ui_state.sort_mode);
             if let Some(y) = ui_state.year_filter.clone() {
@@ -927,8 +977,15 @@ fn show_album_grid(ui: &mut Ui, albums: &[AlbumGroup], ui_state: &mut LibraryUiS
                         }
                     }
                     paint_sleeve(p, sleeve, cover, &g.name.chars().next().unwrap_or('R').to_string(), RECHORD_ORANGE.gamma_multiply(0.8), Color32::from_rgb(70, 40, 130), palette);
-                    p.text(Pos2::new(rect.left() + 12.0, sleeve.bottom() + 8.0), egui::Align2::LEFT_TOP, truncate_lib(&g.name, 22), egui::FontId::proportional(12.5), Color32::WHITE);
-                    p.text(Pos2::new(rect.left() + 12.0, sleeve.bottom() + 25.0), egui::Align2::LEFT_TOP, truncate_lib(&g.artist, 24), egui::FontId::proportional(10.5), Color32::from_gray(150));
+                    let tokens = crate::ui::theme::theme_tokens(ui.ctx());
+                    let text_left = rect.left() + 12.0;
+                    let right_edge = if unfolding { (sleeve.right() + sleeve_side / 3.0).min(rect.right() - 10.0) } else { sleeve.right().min(rect.right() - 10.0) };
+                    let name_max_w = (right_edge - text_left).max(30.0);
+                    let clip_p = p.with_clip_rect(rect.shrink2(Vec2::new(8.0, 0.0)));
+                    let title_font = egui::FontId::proportional(12.5);
+                    let artist_font = egui::FontId::proportional(10.5);
+                    clip_p.text(Pos2::new(text_left, sleeve.bottom() + 8.0), egui::Align2::LEFT_TOP, crate::ui::glass_shell::truncate_to_width(p, &g.name, title_font.clone(), name_max_w), title_font, tokens.text_primary);
+                    clip_p.text(Pos2::new(text_left, sleeve.bottom() + 25.0), egui::Align2::LEFT_TOP, crate::ui::glass_shell::truncate_to_width(p, &g.artist, artist_font.clone(), name_max_w), artist_font, tokens.text_secondary);
                     if resp.clicked() { ui_state.open_album_page(g.cover_key()); }
                 }
             });

@@ -862,11 +862,12 @@ impl ReChordApp {
  if sel {
  paint_glass_painter(ui.painter(), pill, 10.0, GlassTier::AccentPill, true);
  let bar = egui::Rect::from_min_size(pill.left_top() + egui::vec2(0.0, 8.0), egui::Vec2::new(4.0, pill.height() - 16.0));
- ui.painter().rect_filled(bar, egui::CornerRadius::same(2), RECHORD_ORANGE);
+ ui.painter().rect_filled(bar, egui::CornerRadius::same(2), rechord_pc::ui::theme::theme_tokens(ctx).accent);
  } else if resp.hovered() {
  ui.painter().rect_filled(pill, egui::CornerRadius::same(10), egui::Color32::from_white_alpha(7));
  }
- let fg = if sel { egui::Color32::from_rgb(244, 247, 255) } else { egui::Color32::from_rgb(148, 163, 196) };
+ let rail_tokens = rechord_pc::ui::theme::theme_tokens(ctx);
+ let fg = if sel { rail_tokens.accent_ink } else { rail_tokens.text_secondary };
  let icon_pos = egui::Pos2::new(rect.left() + 20.0, rect.center().y);
  draw_icon(ui.painter(), icon, icon_pos, 10.5, fg);
  ui.painter().text(egui::Pos2::new(rect.left() + 43.0, rect.center().y), egui::Align2::LEFT_CENTER, label,
@@ -959,11 +960,12 @@ impl ReChordApp {
  let (rect, resp) = ui.allocate_exact_size(egui::Vec2::new(w, 56.0), egui::Sense::click());
  let sel = self.active_tab == tab;
  if sel {
- ui.painter().rect_filled(rect, egui::CornerRadius::ZERO, RECHORD_ORANGE);
+ ui.painter().rect_filled(rect, egui::CornerRadius::ZERO, rechord_pc::ui::theme::theme_tokens(ctx).accent);
  } else if resp.hovered() {
  ui.painter().rect_filled(rect, egui::CornerRadius::ZERO, egui::Color32::from_white_alpha(6));
  }
- let fg = if sel { egui::Color32::WHITE } else { egui::Color32::from_rgb(148, 163, 196) };
+ let tab_tokens = rechord_pc::ui::theme::theme_tokens(ctx);
+ let fg = if sel { tab_tokens.accent_ink } else { tab_tokens.text_secondary };
  let icon_pos = egui::Pos2::new(rect.center().x, rect.center().y - 9.0);
  draw_icon(ui.painter(), icon, icon_pos, 11.0, fg);
  ui.painter().text(egui::Pos2::new(rect.center().x, rect.center().y + 9.0), egui::Align2::CENTER_CENTER, label, egui::FontId::proportional(10.5), fg);
@@ -3906,10 +3908,17 @@ impl eframe::App for ReChordApp {
  self.config.animated_glass_backdrop = true;
  }
  let want_light = matches!(self.config.theme_mode, ThemeMode::Light);
+ self.refresh_palette();
+ let tokens = rechord_pc::ui::theme::UiThemeTokens::for_mode(
+ self.config.theme_mode,
+ &self.palette,
+ self.config.disable_blend_effects,
+ );
  if self.applied_light != Some(want_light) {
  self.applied_light = Some(want_light);
- rechord_pc::ui::theme::apply_rechord_theme(ctx, want_light);
- self.refresh_palette();
+ rechord_pc::ui::theme::apply_theme_tokens(ctx, &tokens);
+ } else {
+ rechord_pc::ui::theme::install_theme_tokens(ctx, tokens);
  }
  }
  // Keep the art cache complete: every cover/photo ends up in memory.
