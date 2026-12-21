@@ -59,81 +59,13 @@ pub struct GlassMaterial {
 impl GlassTier {
     pub fn material(self, hovered: bool, custom_tint: Option<[f32; 3]>) -> GlassMaterial {
         let base = match self {
-            Self::StageContainer => GlassMaterial {
-                tint_rgba: [0.038, 0.058, 0.118, 0.22],
-                rim_strength: 0.24,
-                refraction_px: 1.4,
-                shadow_px: 10.0,
-                frost_lift: 0.012,
-                tier_index: 0,
-            },
-            Self::ShellPanel => GlassMaterial {
-                tint_rgba: [0.045, 0.070, 0.142, 0.36],
-                rim_strength: 0.34,
-                refraction_px: 2.8,
-                shadow_px: 14.0,
-                frost_lift: 0.026,
-                tier_index: 0,
-            },
-            Self::FloatingChrome => GlassMaterial {
-                tint_rgba: [
-                    0.055,
-                    0.086,
-                    0.168,
-                    if hovered { 0.28 } else { 0.35 },
-                ],
-                rim_strength: if hovered { 0.54 } else { 0.40 },
-                refraction_px: 3.2,
-                shadow_px: 12.0,
-                frost_lift: if hovered { 0.052 } else { 0.034 },
-                tier_index: 0,
-            },
-            Self::Card => GlassMaterial {
-                tint_rgba: if hovered {
-                    [0.095, 0.142, 0.260, 0.26]
-                } else {
-                    [0.064, 0.098, 0.190, 0.32]
-                },
-                rim_strength: if hovered { 0.52 } else { 0.34 },
-                refraction_px: 2.6,
-                shadow_px: 7.0,
-                frost_lift: if hovered { 0.054 } else { 0.032 },
-                tier_index: 0,
-            },
-            Self::AccentPill => GlassMaterial {
-                tint_rgba: [
-                    0.125,
-                    0.185,
-                    0.340,
-                    if hovered { 0.28 } else { 0.34 },
-                ],
-                rim_strength: if hovered { 0.58 } else { 0.46 },
-                refraction_px: 2.4,
-                shadow_px: 6.0,
-                frost_lift: 0.046,
-                tier_index: 0,
-            },
-            Self::Modal => GlassMaterial {
-                tint_rgba: [0.042, 0.064, 0.130, 0.46],
-                rim_strength: 0.46,
-                refraction_px: 3.8,
-                shadow_px: 24.0,
-                frost_lift: 0.034,
-                tier_index: 1,
-            },
-            Self::ModalCard => GlassMaterial {
-                tint_rgba: [
-                    0.082,
-                    0.118,
-                    0.215,
-                    if hovered { 0.24 } else { 0.30 },
-                ],
-                rim_strength: if hovered { 0.44 } else { 0.30 },
-                refraction_px: 2.0,
-                shadow_px: 4.0,
-                frost_lift: 0.040,
-                tier_index: 1,
-            },
+            Self::StageContainer => GlassMaterial { tint_rgba: [0.055, 0.058, 0.068, 0.20], rim_strength: 0.24, refraction_px: 1.4, shadow_px: 10.0, frost_lift: 0.014, tier_index: 0 },
+            Self::ShellPanel => GlassMaterial { tint_rgba: [0.058, 0.062, 0.072, 0.34], rim_strength: 0.34, refraction_px: 2.8, shadow_px: 14.0, frost_lift: 0.028, tier_index: 0 },
+            Self::FloatingChrome => GlassMaterial { tint_rgba: [0.072, 0.076, 0.088, if hovered { 0.28 } else { 0.36 }], rim_strength: if hovered { 0.56 } else { 0.42 }, refraction_px: 3.2, shadow_px: 12.0, frost_lift: if hovered { 0.056 } else { 0.036 }, tier_index: 0 },
+            Self::Card => GlassMaterial { tint_rgba: if hovered { [0.105, 0.110, 0.128, 0.26] } else { [0.074, 0.078, 0.092, 0.32] }, rim_strength: if hovered { 0.52 } else { 0.34 }, refraction_px: 2.6, shadow_px: 7.0, frost_lift: if hovered { 0.054 } else { 0.032 }, tier_index: 0 },
+            Self::AccentPill => GlassMaterial { tint_rgba: [0.128, 0.134, 0.156, if hovered { 0.28 } else { 0.34 }], rim_strength: if hovered { 0.60 } else { 0.46 }, refraction_px: 2.4, shadow_px: 6.0, frost_lift: 0.048, tier_index: 0 },
+            Self::Modal => GlassMaterial { tint_rgba: [0.056, 0.060, 0.072, 0.52], rim_strength: 0.46, refraction_px: 3.8, shadow_px: 24.0, frost_lift: 0.034, tier_index: 1 },
+            Self::ModalCard => GlassMaterial { tint_rgba: [0.088, 0.094, 0.110, if hovered { 0.24 } else { 0.30 }], rim_strength: if hovered { 0.44 } else { 0.30 }, refraction_px: 2.0, shadow_px: 4.0, frost_lift: 0.040, tier_index: 1 },
         };
 
         if let Some(rgb) = custom_tint {

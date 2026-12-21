@@ -10,6 +10,7 @@ use symphonia::core::meta::{MetadataOptions, StandardTagKey};
 use symphonia::core::probe::Hint;
 use walkdir::WalkDir;
 
+pub mod genre_tagger;
 use crate::storage::persistence::library_file_path;
 use crate::video::{is_video_extension, probe_video_file};
 
@@ -406,12 +407,12 @@ impl MediaLibrary {
         watched_folders: &[String],
         existing_tracks: &[TrackEntry],
     ) -> (Vec<TrackEntry>, usize) {
-        let existing_meta: HashMap<String, (bool, u8, u32, u64)> = existing_tracks
+        let existing_meta: HashMap<String, (bool, u8, u32, u64, String)> = existing_tracks
             .iter()
             .map(|t| {
                 (
                     t.id.clone(),
-                    (t.favorite, t.star_rating, t.play_count, t.added_epoch_secs),
+                    (t.favorite, t.star_rating, t.play_count, t.added_epoch_secs, t.genre.clone()),
                 )
             })
             .collect();
@@ -463,12 +464,7 @@ impl MediaLibrary {
                     probe_audio_file(path, &id)
                 };
 
-                if let Some(&(fav, stars, plays, added_ts)) = existing_meta.get(&id) {
-                    track.favorite = fav;
-                    track.star_rating = stars;
-                    track.play_count = plays;
-                    track.added_epoch_secs = if added_ts > 0 { added_ts } else { now };
-                } else {
+                if let Some((fav, stars, plays, added_ts, prev_genre)) = existing_meta.get(&id) { track.favorite = *fav; track.star_rating = *stars; track.play_count = *plays; track.added_epoch_secs = if *added_ts > 0 { *added_ts } else { now }; if track.genre.trim().is_empty() && !prev_genre.trim().is_empty() { track.genre = prev_genre.clone(); } } else {
                     track.added_epoch_secs = now;
                     added += 1;
                 }
@@ -901,12 +897,7 @@ pub fn probe_audio_file(path: &Path, id: &str) -> TrackEntry {
                 Some(StandardTagKey::Date) => {
                     entry.year = Some(cleaned.chars().take(4).collect());
                 }
-                Some(StandardTagKey::TrackNumber) => {
-                    if let Some(num) = cleaned.split('/').next().and_then(|n| n.parse::<u32>().ok()) {
-                        entry.track_number = Some(num);
-                    }
-                }
-                _ => {}
+                Some(StandardTagKey::TrackNumber) => { if let Some(num) = cleaned.split('/').next().and_then(|n| n.parse::<u32>().ok()) { entry.track_number = Some(num); } } Some(StandardTagKey::Genre) => { if let Some(g) = crate::library::genre_tagger::normalize_genre_tag(&cleaned) { entry.genre = g; } } _ => { let k = tag.key.to_ascii_lowercase(); if k == "genre" || k == "tcon" || k == "©gen" || k == "style" { if let Some(g) = crate::library::genre_tagger::normalize_genre_tag(&cleaned) { if entry.genre.is_empty() { entry.genre = g; } } } }
             }
         }
     };

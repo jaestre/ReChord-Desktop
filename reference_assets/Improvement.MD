@@ -511,6 +511,11 @@ This section records the complete process that took the UI from the old 1.08b gl
 - **Numbers removed** from every Desktop-only option label.
 - **Art always resident:** textures are never evicted or offloaded - album covers and artist photos stay in memory until the app closes - and `warm_art_cache` pre-loads the whole library at startup with at most 24 loads in flight, backed by the persistent disk cache.
 
+### 5.52 v1.15 fixes merged (2026-12-21, no cold reset)
+
+- `ReChord-Desktop-v1.15` is a true descendant (it already contains every recent fix) and was merged for its own fixes in the library view, glass shell/renderer, theme, bottom bar and main shell.
+- It did not compile as shipped: the Genres empty-state string had unescaped quotes, and `scan_folders` declared a 5-field metadata cache tuple while its producer built only 4 fields (the previous genre was read but never stored). Both corrected.
+
 ### 5.43 60 FPS glass clock and the first-letter song index (2026-12-20, no cold reset)
 
 - **60 FPS glass clock:** from the merged `ReChord-Desktop-v1.12` tree - the glass shader animation is locked to a fixed 60 Hz clock (`16,666,667 ns`), with 30 FPS unfocused, 4 FPS on static tabs and 0 FPS idle, reducing glass-mode GPU spikes and crashes.

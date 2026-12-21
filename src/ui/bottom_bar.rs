@@ -51,8 +51,9 @@ pub fn show_persistent_bottom_bar(
     let mut actions = BottomBarActions::default();
     let full = ui.max_rect();
     let painter = ui.painter().clone();
-    let orange = crate::ui::theme::RECHORD_ORANGE;
-    let border = crate::ui::theme::OBSIDIAN_BORDER;
+    let tokens = crate::ui::theme::theme_tokens(ui.ctx());
+    let orange = tokens.accent;
+    let border = tokens.border;
 
     // Flat bar: a hairline top border, no floating tile.
     painter.line_segment(
@@ -137,7 +138,7 @@ pub fn show_persistent_bottom_bar(
     let bar_w = 420.0_f32.min(full.width() * 0.42);
     let scrub = Rect::from_center_size(Pos2::new(center_x, scrub_y), Vec2::new(bar_w, 4.0));
     let scrub_resp = ui.interact(scrub.expand(6.0), ui.id().with("bar_scrub"), Sense::click_and_drag());
-    painter.rect_filled(scrub, CornerRadius::same(2), Color32::from_rgb(40, 56, 88));
+    painter.rect_filled(scrub, CornerRadius::same(2), tokens.track_bg);
     let fill_w = scrub.width() * progress_01.clamp(0.0, 1.0);
     painter.rect_filled(
         Rect::from_min_size(scrub.min, Vec2::new(fill_w, scrub.height())),
@@ -159,7 +160,7 @@ pub fn show_persistent_bottom_bar(
     let right_x = full.right() - 18.0;
     let vol = Rect::from_min_max(Pos2::new(right_x - 90.0, row_y - 2.0), Pos2::new(right_x, row_y + 2.0));
     let vol_resp = ui.interact(vol.expand(7.0), ui.id().with("bar_vol"), Sense::click_and_drag());
-    painter.rect_filled(vol, CornerRadius::same(2), Color32::from_rgb(40, 56, 88));
+    painter.rect_filled(vol, CornerRadius::same(2), tokens.track_bg);
     painter.rect_filled(
         Rect::from_min_size(vol.min, Vec2::new(vol.width() * volume_01.clamp(0.0, 1.0), vol.height())),
         CornerRadius::same(2),
