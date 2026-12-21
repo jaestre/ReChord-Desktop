@@ -104,6 +104,8 @@ pub struct TopPickRecommendation {
 pub struct ReplayModalState {
     pub open: bool,
     pub active_slide: usize,
+    pub slide_elapsed_secs: f32,
+    pub paused: bool,
 }
 
 #[derive(Debug, Default)]
@@ -859,6 +861,7 @@ pub fn show_top_picks_shelf(
         );
         if max_off > 0 {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.add_space(crate::ui::SCROLLBAR_GUTTER);
                 if crate::ui::round_glass_button(ui, "tp_next", true, "›", "Next picks") {
                     *offset = if *offset < max_off { *offset + 1 } else { 0 };
                 }
@@ -972,214 +975,220 @@ pub fn show_replay_26_modal(
     palette: &AdaptivePalette,
 ) -> Option<Vec<TrackEntry>> {
     if !state.open {
+        state.slide_elapsed_secs = 0.0;
         return None;
     }
     let mut play_replay_mix: Option<Vec<TrackEntry>> = None;
+    const SLIDE_COUNT: usize = 5;
+    const SLIDE_DURATION_SECS: f32 = 6.5;
+    state.active_slide = state.active_slide.min(SLIDE_COUNT - 1);
 
-    egui::Window::new("ReChord Replay '26")
+    let dt = ctx.input(|i| i.unstable_dt).clamp(0.0, 0.05);
+    let pointer_down = ctx.input(|i| i.pointer.any_down());
+    let key_prev = ctx.input(|i| i.key_pressed(egui::Key::ArrowLeft));
+    let key_next = ctx.input(|i| i.key_pressed(egui::Key::ArrowRight));
+    let key_space = ctx.input(|i| i.key_pressed(egui::Key::Space));
+    let key_esc = ctx.input(|i| i.key_pressed(egui::Key::Escape));
+
+    if key_esc {
+        state.open = false;
+        state.slide_elapsed_secs = 0.0;
+        return None;
+    }
+    if key_space {
+        state.paused = !state.paused;
+    }
+    if key_prev {
+        state.active_slide = if state.active_slide == 0 { SLIDE_COUNT - 1 } else { state.active_slide - 1 };
+        state.slide_elapsed_secs = 0.0;
+    }
+    if key_next {
+        state.active_slide = (state.active_slide + 1) % SLIDE_COUNT;
+        state.slide_elapsed_secs = 0.0;
+    }
+
+    if !state.paused && !pointer_down {
+        state.slide_elapsed_secs += dt;
+        if state.slide_elapsed_secs >= SLIDE_DURATION_SECS {
+            state.slide_elapsed_secs = 0.0;
+            state.active_slide = (state.active_slide + 1) % SLIDE_COUNT;
+        }
+    }
+
+    let screen = ctx.screen_rect();
+    let story_h = (screen.height() - 64.0).clamp(500.0, 720.0);
+    let story_w = (story_h * 9.0 / 16.0).clamp(320.0, 420.0);
+    let theme_t = crate::ui::theme::theme_tokens(ctx);
+
+    egui::Area::new(egui::Id::new("rechord_replay_story_backdrop"))
+        .order(egui::Order::Foreground)
+        .fixed_pos(screen.min)
+        .show(ctx, |ui| {
+            let (r, resp) = ui.allocate_exact_size(screen.size(), Sense::click());
+            ui.painter().rect_filled(r, CornerRadius::ZERO, Color32::from_black_alpha(196));
+            if resp.clicked() {
+                state.open = false;
+                state.slide_elapsed_secs = 0.0;
+            }
+        });
+
+    egui::Window::new("ReChord Replay '26 Story")
         .order(egui::Order::Foreground)
         .title_bar(false)
         .collapsible(false)
         .resizable(false)
         .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
-        .fixed_size(Vec2::new(560.0, 620.0))
+        .fixed_size(Vec2::new(story_w, story_h))
         .frame(
             egui::Frame::window(&ctx.style())
                 .fill(Color32::TRANSPARENT)
                 .stroke(Stroke::NONE)
-                .corner_radius(CornerRadius::same(22))
+                .corner_radius(CornerRadius::same(24))
                 .inner_margin(Margin::ZERO),
         )
         .show(ctx, |ui| {
-            crate::ui::glass_shell::show_modal_glass_body(ui, 22, Margin::same(20), |ui| {
+            crate::ui::glass_shell::show_modal_glass_body(ui, 24, Margin::same(18), |ui| {
+                let bar_gap = 6.0;
+                let bar_w = ((ui.available_width() - bar_gap * (SLIDE_COUNT as f32 - 1.0)) / SLIDE_COUNT as f32).max(12.0);
                 ui.horizontal(|ui| {
-                    draw_icon(
-                        ui.painter(),
-                        IconKind::ReChordLogoMark,
-                        Pos2::new(ui.cursor().min.x + 11.0, ui.cursor().min.y + 12.0),
-                        10.0,
-                        palette.accent,
-                    );
-                    ui.add_space(26.0);
-                    ui.label(
-                        egui::RichText::new(format!("ReChord Replay '{} · Your Listening Story", CURRENT_REPLAY_YEAR % 100))
-                            .size(19.0)
-                            .strong()
-                            .color(Color32::WHITE),
-                    );
+                    ui.spacing_mut().item_spacing.x = 0.0;
+                    for si in 0..SLIDE_COUNT {
+                        if si > 0 { ui.add_space(bar_gap); }
+                        let (br, bresp) = ui.allocate_exact_size(Vec2::new(bar_w, 4.0), Sense::click());
+                        let frac = if si < state.active_slide {
+                            1.0
+                        } else if si == state.active_slide {
+                            (state.slide_elapsed_secs / SLIDE_DURATION_SECS).clamp(0.0, 1.0)
+                        } else {
+                            0.0
+                        };
+                        ui.painter().rect_filled(br, CornerRadius::same(2), Color32::from_white_alpha(48));
+                        if frac > 0.0 {
+                            let fill_r = Rect::from_min_size(br.min, Vec2::new(br.width() * frac, br.height()));
+                            ui.painter().rect_filled(fill_r, CornerRadius::same(2), palette.accent);
+                        }
+                        if bresp.clicked() {
+                            state.active_slide = si;
+                            state.slide_elapsed_secs = 0.0;
+                        }
+                    }
+                });
+
+                ui.add_space(10.0);
+                ui.horizontal(|ui| {
+                    draw_icon(ui.painter(), IconKind::ReChordLogoMark, Pos2::new(ui.cursor().min.x + 9.0, ui.cursor().min.y + 10.0), 8.5, palette.accent);
+                    ui.add_space(24.0);
+                    ui.label(egui::RichText::new(format!("REPLAY '{} STORY", CURRENT_REPLAY_YEAR % 100)).size(13.5).strong().color(Color32::WHITE));
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui.add(egui::Button::new("Done").corner_radius(CornerRadius::same(12))).clicked() {
+                        if ui.small_button(if state.paused { "▶" } else { "❚❚" }).clicked() {
+                            state.paused = !state.paused;
+                        }
+                        ui.add_space(4.0);
+                        if ui.small_button("✕").clicked() {
                             state.open = false;
+                            state.slide_elapsed_secs = 0.0;
                         }
                     });
                 });
 
                 ui.add_space(10.0);
-                let tabs = ["Overview '26", "Top Songs", "Top Artists", "Top Albums & Genres", "Clock & Months"];
-                ui.horizontal_wrapped(|ui| {
-                    for (idx, t_lbl) in tabs.iter().enumerate() {
-                        let active = state.active_slide == idx;
-                        let btn = egui::Button::new(
-                            egui::RichText::new(*t_lbl)
-                                .size(12.0)
-                                .strong()
-                                .color(if active { Color32::from_rgb(12, 14, 18) } else { Color32::from_gray(200) }),
-                        )
-                        .fill(if active { palette.accent } else { Color32::from_white_alpha(16) })
-                        .corner_radius(CornerRadius::same(12));
-                        if ui.add(btn).clicked() {
-                            state.active_slide = idx;
-                        }
+                let body_h = (ui.available_height() - 52.0).max(220.0);
+                let (body_rect, body_resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), body_h), Sense::click());
+                if body_resp.clicked() {
+                    let click_x = body_resp.interact_pointer_pos().map(|p| p.x).unwrap_or(body_rect.center().x);
+                    if click_x < body_rect.left() + body_rect.width() * 0.28 {
+                        state.active_slide = if state.active_slide == 0 { SLIDE_COUNT - 1 } else { state.active_slide - 1 };
+                    } else {
+                        state.active_slide = (state.active_slide + 1) % SLIDE_COUNT;
                     }
-                });
+                    state.slide_elapsed_secs = 0.0;
+                }
 
-                ui.add_space(12.0);
-                egui::ScrollArea::vertical().max_height(445.0).show(ui, |ui| {
+                let mut child = ui.new_child(egui::UiBuilder::new().max_rect(body_rect));
+                egui::ScrollArea::vertical().show(&mut child, |ui| {
                     match state.active_slide {
                         0 => {
                             let (card_r, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 196.0), Sense::hover());
                             paint_replay_wallet_card(
-                                ui.painter(),
-                                card_r,
-                                false,
+                                ui.painter(), card_r, false,
                                 Color32::from_rgba_unmultiplied(92, 132, 56, 220),
                                 Color32::from_rgb(20, 27, 18),
                                 &format!("{} min · {} plays", summary.total_minutes, summary.total_plays),
-                                &format!("REPLAY '{} SUMMARY · {}", CURRENT_REPLAY_YEAR % 100, summary.personality.label().to_uppercase()),
+                                &format!("REPLAY '{} · {}", CURRENT_REPLAY_YEAR % 100, summary.personality.label().to_uppercase()),
                                 &summary.holder_name,
-                                &format!(
-                                    "#1 Artist: {} · #1 Song: {}",
-                                    summary.top_artists.first().map(|a| a.key.as_str()).unwrap_or("—"),
-                                    summary.top_songs.first().map(|s| s.key.as_str()).unwrap_or("—"),
-                                ),
+                                &format!("#1: {}", summary.top_songs.first().map(|s| s.key.as_str()).unwrap_or("—")),
                                 &summary.member_since_mm_yy,
                             );
                             ui.add_space(12.0);
-                            crate::ui::glass_shell::show_glass_frame(ui, 14, crate::ui::glass_renderer::GlassTier::ModalCard, Margin::same(14), None, |ui| {
-                                ui.set_min_width(ui.available_width());
-                                ui.label(egui::RichText::new(format!("Listening Personality: {}", summary.personality.label())).size(14.5).strong().color(palette.accent));
-                                ui.add_space(4.0);
-                                ui.label(egui::RichText::new(format!(
-                                    "2026 Listening: {} minutes across {} plays · All-Time: {} minutes across {} plays.",
-                                    summary.year_2026_minutes, summary.year_2026_plays, summary.total_minutes, summary.total_plays
-                                )).size(12.5).color(Color32::from_gray(205)));
-                            });
+                            ui.label(egui::RichText::new(format!("2026: {} min · {} plays", summary.year_2026_minutes, summary.year_2026_plays)).size(13.0).color(theme_t.text_secondary));
                         }
                         1 => {
-                            if summary.top_songs.is_empty() {
-                                ui.label(egui::RichText::new("Play songs from your library or YouTube Music to build your Replay '26 Top Songs chart.").color(Color32::from_gray(170)));
-                            }
-                            for (i, s) in summary.top_songs.iter().enumerate() {
-                                crate::ui::glass_shell::show_glass_frame(ui, 10, crate::ui::glass_renderer::GlassTier::ModalCard, Margin::symmetric(12, 8), None, |ui| {
-                                    ui.set_min_width(ui.available_width());
-                                    ui.horizontal(|ui| {
-                                        ui.label(egui::RichText::new(format!("#{:02}", i + 1)).monospace().strong().color(palette.accent));
-                                        ui.add_space(6.0);
-                                        ui.vertical(|ui| {
-                                            ui.label(egui::RichText::new(&s.key).size(13.5).strong().color(Color32::WHITE));
-                                            ui.label(egui::RichText::new(format!("{} · {} min", s.subtitle, s.minutes)).size(11.0).color(Color32::from_gray(165)));
-                                        });
-                                    });
-                                });
-                                ui.add_space(5.0);
+                            ui.label(egui::RichText::new("Top Songs").size(20.0).strong().color(Color32::WHITE));
+                            ui.add_space(8.0);
+                            for (i, s) in summary.top_songs.iter().take(8).enumerate() {
+                                ui.label(egui::RichText::new(format!("#{:02}  {} — {}", i + 1, s.key, s.subtitle)).size(12.5).color(Color32::WHITE));
+                                ui.add_space(6.0);
                             }
                         }
                         2 => {
-                            if summary.top_artists.is_empty() {
-                                ui.label(egui::RichText::new("No artist plays recorded yet.").color(Color32::from_gray(170)));
-                            }
-                            for (i, a) in summary.top_artists.iter().enumerate() {
-                                crate::ui::glass_shell::show_glass_frame(ui, 10, crate::ui::glass_renderer::GlassTier::ModalCard, Margin::symmetric(12, 8), None, |ui| {
-                                    ui.set_min_width(ui.available_width());
-                                    ui.horizontal(|ui| {
-                                        ui.label(egui::RichText::new(format!("#{:02}", i + 1)).monospace().strong().color(palette.accent));
-                                        ui.add_space(6.0);
-                                        ui.vertical(|ui| {
-                                            ui.label(egui::RichText::new(&a.key).size(14.0).strong().color(Color32::WHITE));
-                                            ui.label(egui::RichText::new(&a.subtitle).size(11.0).color(Color32::from_gray(165)));
-                                        });
-                                    });
-                                });
-                                ui.add_space(5.0);
+                            ui.label(egui::RichText::new("Top Artists").size(20.0).strong().color(Color32::WHITE));
+                            ui.add_space(8.0);
+                            for (i, a) in summary.top_artists.iter().take(8).enumerate() {
+                                ui.label(egui::RichText::new(format!("#{:02}  {} — {}", i + 1, a.key, a.subtitle)).size(12.5).color(Color32::WHITE));
+                                ui.add_space(6.0);
                             }
                         }
                         3 => {
-                            ui.label(egui::RichText::new("Top Albums").size(14.0).strong().color(Color32::WHITE));
-                            ui.add_space(4.0);
-                            for (i, alb) in summary.top_albums.iter().take(8).enumerate() {
-                                ui.horizontal(|ui| {
-                                    ui.label(egui::RichText::new(format!("#{}", i + 1)).monospace().color(palette.accent));
-                                    ui.label(egui::RichText::new(&alb.key).strong().color(Color32::WHITE));
-                                    ui.label(egui::RichText::new(format!("— {}", alb.subtitle)).size(11.5).color(Color32::from_gray(165)));
-                                });
+                            ui.label(egui::RichText::new("Top Albums & Genres").size(20.0).strong().color(Color32::WHITE));
+                            ui.add_space(8.0);
+                            for (i, alb) in summary.top_albums.iter().take(5).enumerate() {
+                                ui.label(egui::RichText::new(format!("#{}  {}", i + 1, alb.key)).size(13.0).strong().color(Color32::WHITE));
                             }
-                            if !summary.top_genres.is_empty() {
-                                ui.add_space(12.0);
-                                ui.label(egui::RichText::new("Top Genres").size(14.0).strong().color(Color32::WHITE));
-                                ui.add_space(4.0);
-                                let max_g = summary.top_genres.first().map(|g| g.1).unwrap_or(1).max(1);
-                                for (g, cnt) in &summary.top_genres {
-                                    ui.horizontal(|ui| {
-                                        ui.label(egui::RichText::new(format!("{g:<18}")).monospace().size(12.0).color(Color32::from_gray(210)));
-                                        let bar_w = 220.0 * (*cnt as f32 / max_g as f32);
-                                        let (br, _) = ui.allocate_exact_size(Vec2::new(bar_w.max(6.0), 10.0), Sense::hover());
-                                        ui.painter().rect_filled(br, CornerRadius::same(5), palette.accent);
-                                        ui.label(egui::RichText::new(format!("{cnt} plays")).size(11.0).color(Color32::from_gray(160)));
-                                    });
-                                }
+                            ui.add_space(10.0);
+                            for (g, cnt) in summary.top_genres.iter().take(6) {
+                                ui.label(egui::RichText::new(format!("{g}: {cnt} plays")).size(12.0).color(palette.accent));
                             }
                         }
                         _ => {
                             let months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
-                            ui.label(egui::RichText::new(format!("{CURRENT_REPLAY_YEAR} Month-by-Month Minutes")).size(14.0).strong().color(Color32::WHITE));
-                            ui.add_space(6.0);
+                            ui.label(egui::RichText::new(format!("{CURRENT_REPLAY_YEAR} Months")).size(20.0).strong().color(Color32::WHITE));
+                            ui.add_space(8.0);
                             let max_m = summary.monthly_2026_minutes.iter().copied().max().unwrap_or(1).max(1);
                             for (mi, m_lbl) in months.iter().enumerate() {
                                 let mins = summary.monthly_2026_minutes[mi];
                                 ui.horizontal(|ui| {
-                                    ui.label(egui::RichText::new(*m_lbl).monospace().size(11.5).color(Color32::from_gray(190)));
-                                    let bw = 280.0 * (mins as f32 / max_m as f32);
-                                    let (br, _) = ui.allocate_exact_size(Vec2::new(bw.max(4.0), 10.0), Sense::hover());
-                                    ui.painter().rect_filled(br, CornerRadius::same(5), palette.accent);
-                                    ui.label(egui::RichText::new(format!("{mins} min")).size(11.0).color(Color32::from_gray(160)));
+                                    ui.label(egui::RichText::new(*m_lbl).monospace().size(11.5).color(Color32::WHITE));
+                                    let bw = (ui.available_width() * 0.58 * (mins as f32 / max_m as f32)).max(4.0);
+                                    let (br, _) = ui.allocate_exact_size(Vec2::new(bw, 9.0), Sense::hover());
+                                    ui.painter().rect_filled(br, CornerRadius::same(4), palette.accent);
+                                    ui.label(egui::RichText::new(format!("{mins}m")).size(10.5).color(Color32::from_gray(190)));
                                 });
                             }
                         }
                     }
                 });
 
-                ui.add_space(10.0);
-                ui.horizontal(|ui| {
-                    let has_tracks = !library.tracks.is_empty();
-                    if ui
-                        .add_enabled(
-                            has_tracks,
-                            egui::Button::new(
-                                egui::RichText::new(format!("▶  Play My Replay '{} Mix", CURRENT_REPLAY_YEAR % 100))
-                                    .strong()
-                                    .color(Color32::from_rgb(12, 14, 18)),
-                            )
-                            .fill(palette.accent)
-                            .corner_radius(CornerRadius::same(12)),
-                        )
-                        .clicked()
-                    {
-                        let mut mix: Vec<TrackEntry> = library.tracks.clone();
-                        mix.sort_by(|a, b| {
-                            b.play_count
-                                .cmp(&a.play_count)
-                                .then_with(|| b.favorite.cmp(&a.favorite))
-                                .then_with(|| b.last_played_epoch_secs.cmp(&a.last_played_epoch_secs))
-                        });
-                        mix.truncate(25);
-                        if !mix.is_empty() {
-                            play_replay_mix = Some(mix);
-                            state.open = false;
-                        }
+                ui.add_space(8.0);
+                let has_tracks = !library.tracks.is_empty();
+                if ui.add_enabled(
+                    has_tracks,
+                    egui::Button::new(egui::RichText::new(format!("▶  Play My Replay '{}' Mix", CURRENT_REPLAY_YEAR % 100)).strong().color(theme_t.accent_ink))
+                        .fill(palette.accent)
+                        .corner_radius(CornerRadius::same(14))
+                        .min_size(Vec2::new(ui.available_width(), 36.0)),
+                ).clicked() {
+                    let mut mix: Vec<TrackEntry> = library.tracks.clone();
+                    mix.sort_by(|a, b| b.play_count.cmp(&a.play_count).then_with(|| b.favorite.cmp(&a.favorite)));
+                    mix.truncate(25);
+                    if !mix.is_empty() {
+                        play_replay_mix = Some(mix);
+                        state.open = false;
+                        state.slide_elapsed_secs = 0.0;
                     }
-                });
+                }
             });
         });
 
+    ctx.request_repaint_after(std::time::Duration::from_millis(33));
     play_replay_mix
 }

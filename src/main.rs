@@ -260,9 +260,10 @@ enum BgTaskResult {
  },
  /// Video playback is disabled: a video item's audio track finished caching.
  YtmAudioOnlyReady {
- item: YtmSearchItem,
- result: Result<PathBuf, String>,
- },
+        item: YtmSearchItem,
+        result: Result<PathBuf, String>,
+    },
+    SnippetExportDone(Result<rechord_pc::video::snippet_exporter::SnippetExportResult, String>),
 }
 
 struct ReChordApp {
@@ -1210,7 +1211,7 @@ impl ReChordApp {
  if total == 0 { continue; }
  if self.home_ytm_offsets.len() <= si { self.home_ytm_offsets.push(0); }
 
- let avail_w = ui.available_width().max(320.0);
+ let avail_w = (ui.available_width() - rechord_pc::ui::SCROLLBAR_GUTTER).max(320.0);
  let step_items = match layout {
  YtmShelfLayout::List4Row => {
  let cols = ((avail_w / 320.0).floor() as usize).clamp(1, 3);
@@ -1239,7 +1240,8 @@ impl ReChordApp {
  .color(theme_t.text_primary),
  );
  ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
- if max_off > 0 {
+ ui.add_space(rechord_pc::ui::SCROLLBAR_GUTTER);
+                    if max_off > 0 {
  if rec_nav_btn(ui, "›") {
  self.home_ytm_offsets[si] = if off + 1 <= max_off { (off + step_items.max(1)).min(max_off) } else { 0 };
  }
@@ -1250,16 +1252,10 @@ impl ReChordApp {
  ui.add_space(6.0);
  }
  if matches!(layout, YtmShelfLayout::List4Row | YtmShelfLayout::VideoWide) {
- if ui
- .add(
- egui::Button::new(egui::RichText::new("Play all").size(11.5).strong().color(theme_t.text_primary))
- .corner_radius(egui::CornerRadius::same(14)),
- )
- .clicked()
- {
- home_play_all = Some(self.home_ytm_sections[si].items.clone());
- }
- }
+                        if rechord_pc::ui::play_all_pill_button(ui, &format!("home_play_all_{si}"), "Play all") {
+                            home_play_all = Some(self.home_ytm_sections[si].items.clone());
+                        }
+                    }
  });
  });
  ui.add_space(8.0);
@@ -1781,6 +1777,31 @@ impl ReChordApp {
  /// Pre-loads every album cover and artist photo into memory with bounded
  /// concurrency: the art cache is complete before the UI needs it and nothing
  /// is offloaded until the app closes.
+
+    fn spawn_story_snippet_export(&mut self) {
+        let Some(track) = self.player.current_track().cloned() else {
+            self.search_ui.status_text = "Play a song first to share a 9:16 Story snippet.".into();
+            return;
+        };
+        let snippets_dir = self.config.effective_snippets_dir_for(&self.library.watched_folders);
+        let start_secs = self.player.position_ms() as f64 / 1000.0;
+        let req = rechord_pc::video::snippet_exporter::SnippetExportRequest {
+            track: track.clone(),
+            start_secs,
+            duration_secs: 15,
+            output_dir: snippets_dir,
+            cover_rgba: None,
+        };
+        let tx = self.bg_tx.clone();
+        self.loading_job_label = Some(format!("Exporting 9:16 Story snippet for \"{}\"...", track.title));
+        self.loading_job_progress = None;
+        self.loading_job_cancel = None;
+        std::thread::spawn(move || {
+            let res = rechord_pc::video::snippet_exporter::export_story_snippet_mp4(req);
+            let _ = tx.send(BgTaskResult::SnippetExportDone(res));
+        });
+    }
+
     fn spawn_genre_automap_job(&mut self) {
         if self.loading_job_label.is_some() || self.library_scanning {
             self.library_ui.status_message = "Another background library job is already running.".into();
@@ -3475,7 +3496,25 @@ BgTaskResult::HostTrackResolved {
  self.video_queue_seed = Some(item.clone());
  self.refill_video_queue();
  }
- BgTaskResult::YtmAudioOnlyReady { item, result } => {
+ BgTaskResult::SnippetExportDone(res) => {
+                    self.loading_job_label = None;
+                    self.loading_job_progress = None;
+                    self.loading_job_cancel = None;
+                    match res {
+                        Ok(out) => {
+                            let msg = format!("Saved {}s Story snippet to {}", out.duration_secs, out.output_path.display());
+                            self.search_ui.status_text = msg.clone();
+                            self.explore_ui.status_text = msg;
+                            rechord_pc::platform::process_utils::reveal_in_file_manager(&out.output_path);
+                        }
+                        Err(e) => {
+                            let msg = format!("Story snippet export failed: {e}");
+                            self.search_ui.status_text = msg.clone();
+                            self.explore_ui.status_text = msg;
+                        }
+                    }
+                }
+                BgTaskResult::YtmAudioOnlyReady { item, result } => {
  self.search_ui.caching_video_id = None;
  match result {
  Ok(audio_path) => {
@@ -5164,6 +5203,9 @@ impl eframe::App for ReChordApp {
  if actions.open_peq {
  self.navigate_to(AppTab::ParametricEq);
  }
+        if actions.share_snippet {
+            self.spawn_story_snippet_export();
+        }
  if let Some(v) = actions.volume_changed {
  self.player.set_volume(v);
  if let Some(id) = self.player.active_device_id.clone() {
@@ -5729,8 +5771,29 @@ impl eframe::App for ReChordApp {
  self.show_pipeline = true;
  }
  if menu_act.like {
- self.toggle_active_favorite();
- }
+                self.toggle_active_favorite();
+            }
+            if menu_act.share {
+                if let Some(track) = self.player.current_track().cloned() {
+                    let snippets_dir = self.config.effective_snippets_dir_for(&self.library.watched_folders);
+                    let start_secs = self.player.position_ms() as f64 / 1000.0;
+                    let req = rechord_pc::video::snippet_exporter::SnippetExportRequest {
+                        track: track.clone(),
+                        start_secs,
+                        duration_secs: 15,
+                        output_dir: snippets_dir,
+                        cover_rgba: None,
+                    };
+                    let tx = self.bg_tx.clone();
+                    self.loading_job_label = Some(format!("Exporting 9:16 Story snippet for \"{}\"...", track.title));
+                    self.loading_job_progress = None;
+                    self.loading_job_cancel = None;
+                    std::thread::spawn(move || {
+                        let res = rechord_pc::video::snippet_exporter::export_story_snippet_mp4(req);
+                        let _ = tx.send(BgTaskResult::SnippetExportDone(res));
+                    });
+                }
+            }
  if menu_act.lyrics_offset {
  self.show_lyrics_drawer = true;
  }
@@ -6168,8 +6231,9 @@ fn rec_nav_btn(ui: &mut egui::Ui, glyph: &str) -> bool {
  let (r, resp) = ui.allocate_exact_size(egui::Vec2::splat(22.0), egui::Sense::click());
  let p = ui.painter();
  let hot = resp.hovered();
- paint_glass_circle(p, r.center(), 10.0, false, hot, egui::Color32::WHITE);
- p.text(r.center(), egui::Align2::CENTER_CENTER, glyph, egui::FontId::proportional(13.0), egui::Color32::from_gray(210));
+ let nt = rechord_pc::ui::theme::theme_tokens(ui.ctx());
+    paint_glass_circle(p, r.center(), 10.0, false, hot, nt.text_primary);
+    p.text(r.center(), egui::Align2::CENTER_CENTER, glyph, egui::FontId::proportional(13.0), if hot { nt.text_primary } else { nt.text_secondary });
  resp.clicked()
 }
 

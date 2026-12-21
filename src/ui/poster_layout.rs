@@ -214,12 +214,13 @@ pub fn show_poster_now_playing(
     let sec_y = art_rect.bottom() + 176.0 * s;
     let repeat_icon = IconKind::from_repeat_mode(meta.repeat_mode);
     let sec_icons = [
-        (IconKind::SlidersEq, "Parametric EQ (Peace GUI)", snap.peq_active),
-        (IconKind::Shuffle, "Toggle Shuffle", meta.shuffle),
-        (repeat_icon, meta.repeat_mode.label(), meta.repeat_mode != RepeatMode::Off),
-        (IconKind::Headphones, "Audio Output & USB DAC", snap.is_external_usb_dac),
-        (IconKind::MoreDots, "More Options", false),
-    ];
+            (IconKind::ShareArrow, "Share (Export 9:16 Story Snippet)", false),
+            (IconKind::SlidersEq, "Parametric EQ (Peace GUI)", snap.peq_active),
+            (IconKind::Shuffle, "Toggle Shuffle", meta.shuffle),
+            (repeat_icon, meta.repeat_mode.label(), meta.repeat_mode != RepeatMode::Off),
+            (IconKind::Headphones, "Audio Output & USB DAC", snap.is_external_usb_dac),
+            (IconKind::MoreDots, "More Options", false),
+        ];
     let step_x = 64.0 * s;
     let start_x = cx - step_x * 2.0;
     for (i, (icon, tip, active)) in sec_icons.iter().enumerate() {
@@ -235,10 +236,11 @@ pub fn show_poster_now_playing(
         draw_icon(&painter, *icon, pos, 11.5 * s, Color32::from_gray(235));
         if resp.clicked() {
             match i {
-                0 => actions.open_peq = true,
-                1 => actions.toggle_shuffle = true,
-                2 => actions.cycle_repeat = true,
-                3 => actions.open_audio_output = true,
+                0 => actions.share_snippet = true,
+                            1 => actions.open_peq = true,
+                2 => actions.toggle_shuffle = true,
+                3 => actions.cycle_repeat = true,
+                4 => actions.open_audio_output = true,
                 4 => { actions.open_overflow_menu = true; actions.overflow_anchor = Some(r.right_top()); }
                 _ => {}
             }

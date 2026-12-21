@@ -251,6 +251,12 @@ impl AppConfig {
         if let Some(folder) = watched_folders.iter().find(|f| !f.trim().is_empty()) { return PathBuf::from(folder); }
         self.effective_downloads_dir()
     }
+    pub fn effective_snippets_dir(&self) -> PathBuf {
+        self.effective_downloads_dir().join("Snippets")
+    }
+    pub fn effective_snippets_dir_for(&self, watched_folders: &[String]) -> PathBuf {
+        self.effective_downloads_dir_for(watched_folders).join("Snippets")
+    }
 }
 
 /// Returns true if `path` lies inside a macOS Gatekeeper App Translocation mount

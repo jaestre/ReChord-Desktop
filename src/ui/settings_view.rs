@@ -398,7 +398,9 @@ pub fn show_settings_view(
         ui.add_space(10.0);
         settings_card(ui, "Downloads Location", |ui| {
             let effective = config.effective_downloads_dir_for(watched_folders);
+            let snippets_dir = config.effective_snippets_dir_for(watched_folders);
             ui.label(egui::RichText::new(format!("Saving downloads to: {}", effective.display())).size(12.0).color(palette.accent_soft));
+            ui.label(egui::RichText::new(format!("Story snippets (9:16 MP4): {}", snippets_dir.display())).size(11.5).color(theme_t.text_secondary));
             ui.horizontal_wrapped(|ui| {
                 if ui.add(egui::TextEdit::singleline(&mut config.downloads_folder).hint_text(r"Leave empty for Downloads\Music\ReChord").desired_width(340.0)).changed() { actions.config_changed = true; }
                 if ui.button("Choose folder...").clicked() { if let Some(dir) = rfd::FileDialog::new().pick_folder() { config.downloads_folder = dir.to_string_lossy().to_string(); actions.config_changed = true; } }

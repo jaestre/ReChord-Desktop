@@ -33,6 +33,7 @@ pub struct NowPlayingActions {
     pub open_audio_pipeline: bool,
     pub toggle_queue_drawer: bool,
     pub open_peq: bool,
+    pub share_snippet: bool,
     pub open_vinyl_appearance: bool,
     pub open_listen_together: bool,
     pub volume_changed: Option<f32>,
@@ -217,6 +218,42 @@ pub fn show_vinyl_now_playing(
                 _ => {}
             }
         }
+        // Theme-congruent "Share" snippet button sitting below the PEQ button.
+        {
+            let theme_t = crate::ui::theme::theme_tokens(ui.ctx());
+            let eq_idx = 6usize;
+            let slot_h = btn_diam + btn_gap;
+            let rail_rect = Rect::from_min_size(
+                Pos2::new(rail_x - btn_diam * 0.5, rail_top),
+                Vec2::new(btn_diam, 7.0 * btn_diam + 6.0 * btn_gap),
+            );
+            let eq_y = rail_rect.top() + (eq_idx as f32 + 0.5) * slot_h;
+            let share_center = Pos2::new(rail_rect.center().x, eq_y + slot_h * 0.92);
+            let share_rect = Rect::from_center_size(share_center, Vec2::splat(30.0 * s));
+            let s_resp = ui
+                .interact(share_rect, ui.id().with("vinyl_share_snippet_btn"), Sense::click())
+                .on_hover_text("Share (Export 9:16 Story Snippet)");
+            let s_hot = s_resp.hovered();
+            crate::ui::glass_shell::paint_glass_circle(
+                ui.painter(),
+                share_center,
+                14.5 * s,
+                false,
+                s_hot,
+                theme_t.accent,
+            );
+            draw_icon(
+                ui.painter(),
+                IconKind::ShareArrow,
+                share_center,
+                10.5 * s,
+                if s_hot { theme_t.text_primary } else { theme_t.text_secondary },
+            );
+            if s_resp.clicked() {
+                actions.share_snippet = true;
+            }
+        }
+
 
         if idx == 0 {
             let popup_id = ui.id().with("layout_menu_popup");
