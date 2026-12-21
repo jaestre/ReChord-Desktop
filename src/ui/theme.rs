@@ -1,3 +1,8 @@
+/// Set once per frame from the Theme setting: the Light theme paints a white
+/// canvas and light egui chrome (cards stay dark so white type is readable).
+pub static LIGHT_UI: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+pub fn light_ui_active() -> bool { LIGHT_UI.load(std::sync::atomic::Ordering::Relaxed) }
+
 pub const OBSIDIAN_CANVAS: Color32   = Color32::from_rgb(8, 9, 12);
 pub const OBSIDIAN_RAIL: Color32     = Color32::from_rgb(13, 14, 18);
 pub const OBSIDIAN_CARD: Color32     = Color32::from_rgb(18, 20, 26);
@@ -45,15 +50,15 @@ impl AdaptivePalette {
 }
 
 impl AdaptivePalette {
-    /// Theme: Light - a white-paper backdrop with dark cards so the app's
-    /// white type stays readable, and a deep-blue accent.
+    /// Theme: Light - white paper. The backdrop is white; cards keep a dark
+    /// translucent fill so the app's white type stays readable.
     pub fn light_paper() -> Self {
         Self {
-            accent: Color32::from_rgb(38, 92, 220),
-            accent_soft: Color32::from_rgb(90, 116, 165),
-            button_fill: Color32::from_rgba_unmultiplied(210, 219, 235, 210),
-            bg_top: Color32::from_rgb(245, 247, 252),
-            bg_bottom: Color32::from_rgb(223, 229, 240),
+            accent: Color32::from_rgb(30, 90, 200),
+            accent_soft: Color32::from_rgb(96, 112, 140),
+            button_fill: Color32::from_rgba_unmultiplied(212, 220, 234, 210),
+            bg_top: Color32::from_rgb(252, 253, 255),
+            bg_bottom: Color32::from_rgb(238, 240, 246),
             card_fill: Color32::from_rgba_unmultiplied(24, 32, 52, 235),
             card_stroke: Color32::from_rgba_unmultiplied(20, 30, 50, 60),
             vinyl_primary: [0.58, 0.66, 0.80],
@@ -62,16 +67,17 @@ impl AdaptivePalette {
         }
     }
 
-    /// Theme: Dark - Tidal-style matte black with a neutral silver accent.
+    /// Theme: Dark - Tidal-style matte black with a muted silver accent (kept
+    /// distinct from System's navy + cyan).
     pub fn tidal_black() -> Self {
         Self {
-            accent: Color32::from_rgb(244, 244, 246),
-            accent_soft: Color32::from_rgb(170, 170, 176),
-            button_fill: Color32::from_rgba_unmultiplied(38, 38, 42, 200),
-            bg_top: Color32::from_rgb(12, 12, 14),
-            bg_bottom: Color32::from_rgb(2, 2, 3),
-            card_fill: Color32::from_rgba_unmultiplied(20, 20, 23, 230),
-            card_stroke: Color32::from_rgba_unmultiplied(255, 255, 255, 22),
+            accent: Color32::from_rgb(196, 196, 202),
+            accent_soft: Color32::from_rgb(150, 150, 156),
+            button_fill: Color32::from_rgba_unmultiplied(34, 34, 38, 210),
+            bg_top: Color32::from_rgb(8, 8, 9),
+            bg_bottom: Color32::from_rgb(0, 0, 0),
+            card_fill: Color32::from_rgba_unmultiplied(18, 18, 20, 232),
+            card_stroke: Color32::from_rgba_unmultiplied(255, 255, 255, 20),
             vinyl_primary: [0.20, 0.20, 0.22],
             vinyl_secondary: [0.55, 0.55, 0.60],
             vinyl_highlight: [0.90, 0.90, 0.92],
@@ -219,31 +225,32 @@ pub fn install_multiscript_fonts(ctx: &egui::Context) {
 }
 
 /// Applies the v1.9 Deep Obsidian Midnight-Navy interface style.
-pub fn apply_rechord_theme(ctx: &egui::Context) {
+pub fn apply_rechord_theme(ctx: &egui::Context, light: bool) {
     let mut style = Style::default();
-    let mut visuals = Visuals::dark();
+    let mut visuals = if light { Visuals::light() } else { Visuals::dark() };
+    LIGHT_UI.store(light, std::sync::atomic::Ordering::Relaxed);
 
     // Transparent base: panels paint their own rounded glass, so no square
     // matte rectangle is left showing behind the rounded corners.
     visuals.panel_fill = Color32::TRANSPARENT;
-    visuals.window_fill = OBSIDIAN_CARD;
+    visuals.window_fill = if light { Color32::from_rgb(250, 251, 253) } else { OBSIDIAN_CARD };
     visuals.window_corner_radius = CornerRadius::same(20);
     // Dropdown / popup menus share the rounded glass language (was 6).
     visuals.menu_corner_radius = CornerRadius::same(12);
-    visuals.window_stroke = Stroke::new(1.0, OBSIDIAN_BORDER);
-    visuals.extreme_bg_color = Color32::from_rgb(8, 12, 24);
-    visuals.faint_bg_color = OBSIDIAN_CARD_ALT;
-    visuals.widgets.noninteractive.bg_fill = OBSIDIAN_CARD;
-    visuals.widgets.noninteractive.fg_stroke = Stroke::new(1.0, Color32::from_rgb(210, 218, 234));
-    visuals.widgets.inactive.bg_fill = OBSIDIAN_CARD_ALT;
+    visuals.window_stroke = Stroke::new(1.0, if light { Color32::from_rgb(205, 210, 220) } else { OBSIDIAN_BORDER });
+    visuals.extreme_bg_color = if light { Color32::WHITE } else { Color32::from_rgb(8, 12, 24) };
+    visuals.faint_bg_color = if light { Color32::from_rgb(240, 242, 246) } else { OBSIDIAN_CARD_ALT };
+    visuals.widgets.noninteractive.bg_fill = if light { Color32::from_rgb(244, 246, 250) } else { OBSIDIAN_CARD };
+    visuals.widgets.noninteractive.fg_stroke = Stroke::new(1.0, if light { Color32::from_rgb(40, 46, 58) } else { Color32::from_rgb(210, 218, 234) });
+    visuals.widgets.inactive.bg_fill = if light { Color32::from_rgb(238, 241, 246) } else { OBSIDIAN_CARD_ALT };
     visuals.widgets.inactive.corner_radius = CornerRadius::same(12);
-    visuals.widgets.inactive.fg_stroke = Stroke::new(1.0, Color32::from_rgb(190, 200, 220));
-    visuals.widgets.hovered.bg_fill = Color32::from_rgb(30, 43, 74);
+    visuals.widgets.inactive.fg_stroke = Stroke::new(1.0, if light { Color32::from_rgb(50, 56, 68) } else { Color32::from_rgb(190, 200, 220) });
+    visuals.widgets.hovered.bg_fill = if light { Color32::from_rgb(226, 231, 240) } else { Color32::from_rgb(30, 43, 74) };
     visuals.widgets.hovered.corner_radius = CornerRadius::same(12);
     visuals.widgets.active.bg_fill = RECHORD_ORANGE;
     visuals.widgets.active.corner_radius = CornerRadius::same(12);
-    visuals.selection.bg_fill = Color32::from_rgba_unmultiplied(230, 92, 40, 80);
-    visuals.selection.stroke = Stroke::new(1.0, RECHORD_ORANGE);
+    visuals.selection.bg_fill = if light { Color32::from_rgba_unmultiplied(30, 90, 200, 70) } else { Color32::from_rgba_unmultiplied(230, 92, 40, 80) };
+    visuals.selection.stroke = Stroke::new(1.0, if light { Color32::from_rgb(30, 90, 200) } else { RECHORD_ORANGE });
 
     use egui::{FontFamily, FontId, TextStyle};
     style.text_styles = [
@@ -261,9 +268,14 @@ pub fn apply_rechord_theme(ctx: &egui::Context) {
     ctx.set_style(style);
 }
 
-/// The v1.9 canvas: flat deep obsidian navy.
+/// The v1.9 canvas: flat deep obsidian navy (white paper in the Light theme).
 pub fn paint_app_backdrop(painter: &egui::Painter, rect: egui::Rect) {
-    painter.rect_filled(rect, egui::CornerRadius::ZERO, TIDAL_MATTE_CANVAS);
+    let fill = if LIGHT_UI.load(std::sync::atomic::Ordering::Relaxed) {
+        Color32::from_rgb(250, 251, 253)
+    } else {
+        TIDAL_MATTE_CANVAS
+    };
+    painter.rect_filled(rect, egui::CornerRadius::ZERO, fill);
 }
 
 /// Zero-stutter Tidal-style Matte Black canvas. On Now Playing (when blend effects

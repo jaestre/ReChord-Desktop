@@ -505,6 +505,12 @@ This section records the complete process that took the UI from the old 1.08b gl
 - Headings renamed: "Appearance", "Linked Accounts", "Listen Together"; every card heading is bold.
 - The Vercel add-on knowledge from this project was compiled into `C:\Users\JAESTER\Downloads\Compressed\Vercel\Vercel_2.MD` (contract, deployment via API/CLI, protection, Amazon case study, security, troubleshooting).
 
+### 5.51 Theme identity corrections and permanently resident art (2026-12-21, no cold reset, not released)
+
+- **Theme mapping (analysed against v1.11):** System = the v1.11 navy shell with the cyan accent; Dark = pure Tidal matte black with a muted silver accent (previously it read as System with white highlights); Glass = the glass stage with the animated aurora forced on (previously it read as Dark); Light = white backdrop + light egui chrome, with custom-painted cards kept dark so the app's white type stays readable (moving every hardcoded dark surface to white is a follow-up).
+- **Numbers removed** from every Desktop-only option label.
+- **Art always resident:** textures are never evicted or offloaded - album covers and artist photos stay in memory until the app closes - and `warm_art_cache` pre-loads the whole library at startup with at most 24 loads in flight, backed by the persistent disk cache.
+
 ### 5.43 60 FPS glass clock and the first-letter song index (2026-12-20, no cold reset)
 
 - **60 FPS glass clock:** from the merged `ReChord-Desktop-v1.12` tree - the glass shader animation is locked to a fixed 60 Hz clock (`16,666,667 ns`), with 30 FPS unfocused, 4 FPS on static tabs and 0 FPS idle, reducing glass-mode GPU spikes and crashes.
