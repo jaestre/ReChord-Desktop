@@ -199,6 +199,10 @@ enum BgTaskResult {
  result: Result<Vec<TrackEntry>, String>,
  },
  GuestResolved(Option<YtmSearchItem>),
+ LoadingProgress { kind_label: String, done: usize, total: usize },
+
+ GenreMapDone(rechord_pc::library::genre_tagger::GenreMapReport),
+
  HostTrackResolved {
  track_id: String,
  video_id: Option<String>,
@@ -292,6 +296,9 @@ struct ReChordApp {
  ytm_autodetect: std::sync::Arc<std::sync::atomic::AtomicBool>,
  library_scanning: bool,
  scan_elapsed: f32,
+ loading_job_label: Option<String>,
+ loading_job_progress: Option<(usize, usize)>,
+ loading_job_cancel: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
  peq_ui: PeqUiState,
  /// Home: first visible card of the Recommended strip (Explore-style arrows).
  home_rec_offset: usize,
@@ -535,6 +542,9 @@ impl ReChordApp {
  ytm_autodetect: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
  library_scanning: false,
  scan_elapsed: 0.0,
+ loading_job_label: None,
+ loading_job_progress: None,
+ loading_job_cancel: None,
  peq_ui: PeqUiState::default(),
  home_rec_offset: 0,
  home_ytm_sections: Vec::new(),
@@ -1768,6 +1778,56 @@ impl ReChordApp {
  /// Pre-loads every album cover and artist photo into memory with bounded
  /// concurrency: the art cache is complete before the UI needs it and nothing
  /// is offloaded until the app closes.
+    fn spawn_genre_automap_job(&mut self) {
+        if self.loading_job_label.is_some() || self.library_scanning {
+            self.library_ui.status_message = "Another background library job is already running.".into();
+            return;
+        }
+        let snapshot: Vec<rechord_pc::library::genre_tagger::GenreMapInputTrack> = self
+            .library
+            .tracks
+            .iter()
+            .map(|t| rechord_pc::library::genre_tagger::GenreMapInputTrack {
+                id: t.id.clone(),
+                file_path: t.file_path.clone(),
+                title: t.title.clone(),
+                artist: t.artist.clone(),
+                album: t.album.clone(),
+                genre: t.genre.clone(),
+            })
+            .collect();
+        if snapshot.is_empty() {
+            self.library_ui.status_message = "No tracks in library to map.".into();
+            return;
+        }
+        let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let cancel_worker = std::sync::Arc::clone(&cancel);
+        let tx = self.bg_tx.clone();
+        let label = "Auto-mapping & tagging song genres...".to_string();
+        self.loading_job_label = Some(label.clone());
+        self.loading_job_progress = Some((0, snapshot.len()));
+        self.loading_job_cancel = Some(cancel);
+        self.library_ui.status_message = label.clone();
+        std::thread::spawn(move || {
+            let tx_p = tx.clone();
+            let lbl = label;
+            let report = rechord_pc::library::genre_tagger::run_genre_map_worker(
+                snapshot,
+                true,
+                cancel_worker,
+                |done, total| {
+                    let _ = tx_p.send(BgTaskResult::LoadingProgress {
+                        kind_label: lbl.clone(),
+                        done,
+                        total,
+                    });
+                },
+            );
+            let _ = tx.send(BgTaskResult::GenreMapDone(report));
+        });
+    }
+
+
  fn warm_art_cache(&mut self, ctx: &egui::Context) {
  if self.cover_pending.len() >= 24 { return; }
  let albums = rechord_pc::ui::library_view::cached_album_groups(ctx, &self.library);
@@ -2124,7 +2184,8 @@ impl ReChordApp {
  .ok()
  .and_then(|mut v| if v.is_empty() { None } else { Some(v.swap_remove(0).video_id) });
  }
- let _ = tx.send(BgTaskResult::HostTrackResolved {
+ let _ = tx.send(
+BgTaskResult::HostTrackResolved {
  track_id,
  video_id: res,
  });
@@ -2980,6 +3041,8 @@ impl ReChordApp {
 
  while let Ok(res) = self.bg_rx.try_recv() {
  match res {
+ BgTaskResult::LoadingProgress { kind_label, done, total } => { self.loading_job_label = Some(kind_label); self.loading_job_progress = Some((done, total)); }
+ BgTaskResult::GenreMapDone(report) => { self.loading_job_label = None; self.loading_job_progress = None; self.loading_job_cancel = None; let patch_map: std::collections::HashMap<String, String> = report.patches.into_iter().collect(); for t in &mut self.library.tracks { if let Some(g) = patch_map.get(&t.id) { t.genre = g.clone(); } } let _ = self.library.save(); self.library_ui.status_message = if report.cancelled { format!("Genre mapping cancelled ({} local, {} online saved).", report.mapped_local, report.mapped_net) } else { format!("Mapped {} local & {} online genres.", report.mapped_local, report.mapped_net) }; }
  BgTaskResult::LyricsLoaded { track_id, lyrics } => {
  if self.loaded_lyrics_track_id.as_deref() == Some(track_id.as_str()) {
  self.lyrics = lyrics;
@@ -5162,6 +5225,10 @@ impl eframe::App for ReChordApp {
  if lib_act.open_search {
  self.navigate_to(AppTab::Search);
  }
+ if lib_act.request_genre_automap { self.spawn_genre_automap_job(); }
+
+ if lib_act.library_modified { let _ = self.library.save(); }
+
  if let Some(slide) = lib_act.open_replay_slide {
  self.replay_modal.open = true;
  self.replay_modal.active_slide = slide;
@@ -5846,13 +5913,32 @@ impl eframe::App for ReChordApp {
 
  // v1.0: big folder scans run on a worker thread; this spinning Loading.gif
  // (6 RPM, the vinyl rate) replaces the Windows "Not Responding" ghost window.
- if self.library_scanning {
- self.scan_elapsed += ctx.input(|i| i.stable_dt);
- draw_library_scan_modal(ctx, self.scan_elapsed, "Loading your Media Library...");
- ctx.request_repaint_after(std::time::Duration::from_millis(33));
- } else {
- self.scan_elapsed = 0.0;
- }
+ if self.library_scanning || self.loading_job_label.is_some() {
+            self.scan_elapsed += ctx.input(|i| i.stable_dt);
+            let heading = self.loading_job_label.as_deref().unwrap_or("Loading your Media Library...");
+            let sub = match self.loading_job_progress {
+                Some((done, total)) if total > 0 => format!("Processed {done} / {total} tracks. The app stays responsive."),
+                _ => "Large folders can take a while. The app stays responsive.".to_string(),
+            };
+            draw_library_scan_modal(ctx, self.scan_elapsed, heading);
+            if let Some(cancel) = &self.loading_job_cancel {
+                egui::Area::new(egui::Id::new("rechord_loading_job_cancel_area"))
+                    .order(egui::Order::Foreground)
+                    .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 152.0))
+                    .show(ctx, |ui| {
+                        ui.vertical_centered(|ui| {
+                            ui.label(egui::RichText::new(sub).size(11.5).color(egui::Color32::from_gray(190)));
+                            ui.add_space(6.0);
+                            if ui.button("Cancel").clicked() {
+                                cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+                            }
+                        });
+                    });
+            }
+            ctx.request_repaint_after(std::time::Duration::from_millis(33));
+        } else {
+            self.scan_elapsed = 0.0;
+        }
 
  if (
  self.vinyl.finish,

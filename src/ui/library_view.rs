@@ -159,6 +159,7 @@ pub struct LibraryActions {
     pub artist_photo_requests: Vec<String>,
     pub open_search: bool,
     pub open_replay_slide: Option<usize>,
+    pub request_genre_automap: bool,
 }
 
 fn paint_vertical_dots(painter: &egui::Painter, center: Pos2, color: Color32) {
@@ -615,10 +616,7 @@ pub fn show_library_view(ui: &mut Ui, library: &mut MediaLibrary, ui_state: &mut
                     if untagged > 0 { ui.label(egui::RichText::new(format!("· {untagged} untagged")).size(12.0).color(Color32::from_gray(155))); }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if ui.button("Auto-Map & Tag Genres").clicked() {
-                            let (loc, net) = crate::library::genre_tagger::infer_and_fill_library_genres(library, true);
-                            let _ = library.save();
-                            actions.library_modified = true;
-                            ui_state.status_message = format!("Mapped {loc} local & {net} online genres.");
+                            actions.request_genre_automap = true;
                         }
                     });
                 });

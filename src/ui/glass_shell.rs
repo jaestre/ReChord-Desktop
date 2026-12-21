@@ -228,9 +228,9 @@ pub fn paint_glass_painter_tinted(
         return;
     }
     if let Some(g) = active_glass(p.ctx()) {
-        if false {
+        if !g.animated_backdrop || matches!(tier, GlassTier::Card | GlassTier::ModalCard) {
             let r_u8 = radius.round().clamp(0.0, 255.0) as u8;
-            let (fill, rim) = matte_tier_colors(tier, hovered, custom_tint);
+            let (fill, rim) = tier_colors_for_context(p.ctx(), tier, hovered, custom_tint);
             p.rect_filled(rect, CornerRadius::same(r_u8), fill);
             p.rect_stroke(rect, CornerRadius::same(r_u8), Stroke::new(1.0, rim), egui::StrokeKind::Inside);
             return;
@@ -272,7 +272,7 @@ pub fn paint_glass_circle(
     let mut mat = GlassTier::FloatingChrome.material(hovered || active, custom);
     mat.tier_index = 0;
     if let Some(g) = active_glass(p.ctx()) {
-        if false {
+        if !g.animated_backdrop {
             let fill = if active {
                 Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), if hovered { 82 } else { 62 })
             } else if hovered {

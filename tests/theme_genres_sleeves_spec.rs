@@ -1,0 +1,39 @@
+use egui::Color32;
+use rechord_pc::library::genre_tagger::normalize_genre_tag;
+use rechord_pc::storage::persistence::ThemeMode;
+use rechord_pc::ui::theme::{AdaptivePalette, UiThemeTokens};
+
+fn lum(c: Color32) -> f32 {
+    let ch = |v: u8| { let s = v as f32 / 255.0; if s <= 0.04045 { s / 12.92 } else { ((s + 0.055) / 1.055).powf(2.4) } };
+    0.2126 * ch(c.r()) + 0.7152 * ch(c.g()) + 0.0722 * ch(c.b())
+}
+
+fn contrast_ratio(a: Color32, b: Color32) -> f32 {
+    let (l1, l2) = (lum(a).max(lum(b)), lum(a).min(lum(b)));
+    (l1 + 0.05) / (l2 + 0.05)
+}
+
+#[test]
+fn all_four_themes_have_distinct_surfaces_and_legible_contrast() {
+    let pal = AdaptivePalette::cyan_ocean();
+    let sys = UiThemeTokens::for_mode(ThemeMode::System, &pal, false);
+    let light = UiThemeTokens::for_mode(ThemeMode::Light, &pal, false);
+    let dark = UiThemeTokens::for_mode(ThemeMode::Dark, &pal, false);
+    let glass = UiThemeTokens::for_mode(ThemeMode::Glass, &pal, false);
+
+    assert!(light.is_light && lum(light.canvas) > 0.85 && lum(light.surface_card) > 0.90);
+    assert!(contrast_ratio(light.text_primary, light.surface_card) >= 7.0);
+    assert_eq!(dark.canvas, Color32::from_rgb(0, 0, 0));
+    assert!((dark.surface_card.b() as i16 - dark.surface_card.r() as i16).abs() <= 4);
+    assert_ne!(dark.accent, Color32::from_rgb(230, 92, 40));
+    assert!(glass.is_glass);
+    assert!((glass.surface_card.b() as i16 - glass.surface_card.r() as i16).abs() <= 8);
+    assert_ne!(sys.canvas, dark.canvas);
+}
+
+#[test]
+fn genre_tag_normalization_handles_id3v1_and_delimiters() {
+    assert_eq!(normalize_genre_tag("(17)").as_deref(), Some("Rock"));
+    assert_eq!(normalize_genre_tag("J-Pop; Anime").as_deref(), Some("J-Pop"));
+    assert_eq!(normalize_genre_tag("Unknown").as_deref(), None);
+}
