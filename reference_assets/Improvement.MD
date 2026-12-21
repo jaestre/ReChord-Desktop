@@ -543,6 +543,12 @@ This section records the complete process that took the UI from the old 1.08b gl
 - Merged `ReChord-Desktop-v1.13-Rev3` (true descendant) with further fixes and Share-export refinements (per-layout frame styles, source labels).
 - Same class of broken drops as before, all repaired: the truncated `ReChordLogoMark` arm with the new Meta-style share glyph spliced inside it (re-ordered and the glyph re-pointed at `painter`), undefined `rail_rect` / `slot_h` in the rail share block, and a `SnippetExportRequest` initializer missing `frame_style`, `source_label` and `layout_snapshot_rgba`.
 
+### 5.58 v1.13-Rev4 Story Snippets merge (2026-12-22, no cold reset)
+
+- Merged `ReChord-Desktop-v1.13-Rev4-Story-Snippets` (true descendant) with further story-snippet export work.
+- Repaired two broken drops: `poster_layout` referenced a non-existent `theme_t.surface_elevated` (now `surface_card`), and `snippet_exporter` called `TrackEntry::default()` which does not exist (now an explicit placeholder entry).
+- `cargo test --all-targets` PASS (44 tests).
+
 ### 5.43 60 FPS glass clock and the first-letter song index (2026-12-20, no cold reset)
 
 - **60 FPS glass clock:** from the merged `ReChord-Desktop-v1.12` tree - the glass shader animation is locked to a fixed 60 Hz clock (`16,666,667 ns`), with 30 FPS unfocused, 4 FPS on static tabs and 0 FPS idle, reducing glass-mode GPU spikes and crashes.

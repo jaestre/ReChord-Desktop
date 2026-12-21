@@ -273,17 +273,18 @@ pub fn paint_glass_circle(
     mat.tier_index = 0;
     if let Some(g) = active_glass(p.ctx()) {
         if !g.animated_backdrop {
+            let theme_t = crate::ui::theme::theme_tokens(p.ctx());
             let fill = if active {
                 Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), if hovered { 82 } else { 62 })
             } else if hovered {
-                Color32::from_rgba_unmultiplied(32, 35, 44, 236)
+                theme_t.control_hover
             } else {
-                Color32::from_rgba_unmultiplied(20, 22, 28, 224)
+                theme_t.control_fill
             };
             let rim = if active {
                 Stroke::new(1.25, accent)
             } else {
-                Stroke::new(1.0, Color32::from_white_alpha(if hovered { 64 } else { 30 }))
+                Stroke::new(1.0, if hovered { theme_t.border_hover } else { theme_t.border })
             };
             p.circle_filled(center, radius, fill);
             p.circle_stroke(center, (radius - 0.5).max(1.0), rim);

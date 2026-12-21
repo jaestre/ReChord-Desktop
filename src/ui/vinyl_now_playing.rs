@@ -186,6 +186,7 @@ pub fn show_vinyl_now_playing(
         ),
         (IconKind::NextTrack, "Next Track"),
         (IconKind::SlidersEq, "Parametric EQ (Peace GUI)"),
+        (IconKind::ShareArrow, "Share"),
     ];
 
     for (idx, (icon, tooltip)) in rail_buttons.iter().enumerate() {
@@ -209,62 +210,19 @@ pub fn show_vinyl_now_playing(
         if resp.clicked() {
             match idx {
                 0 => {}
-                1 => { actions.open_overflow_menu = true; actions.overflow_anchor = Some(btn_rect.right_top()); }
+                1 => {
+                    actions.open_overflow_menu = true;
+                    actions.overflow_anchor = Some(btn_rect.right_top());
+                }
                 2 => actions.toggle_like = true,
                 3 => actions.prev_track = true,
                 4 => actions.toggle_play = true,
                 5 => actions.next_track = true,
                 6 => actions.open_peq = true,
+                7 => actions.share_snippet = true,
                 _ => {}
             }
         }
-        // Theme-congruent "Share" snippet button sitting below the PEQ button.
-        {
-            let theme_t = crate::ui::theme::theme_tokens(ui.ctx());
-            let eq_idx = 6usize;
-            let slot_h = btn_diam + btn_gap;
-            let rail_rect = Rect::from_min_size(
-                Pos2::new(rail_x - btn_diam * 0.5, rail_top),
-                Vec2::new(btn_diam, 7.0 * btn_diam + 6.0 * btn_gap),
-            );
-            let eq_y = rail_rect.top() + (eq_idx as f32 + 0.5) * slot_h;
-            let share_center = Pos2::new(rail_rect.center().x, eq_y + slot_h * 0.92);
-            let share_rect = Rect::from_center_size(share_center, Vec2::splat(30.0 * s));
-            let s_resp = ui.interact(share_rect, ui.id().with("vinyl_share_snippet_btn"), Sense::click());
-            let s_hot = s_resp.hovered();
-            crate::ui::glass_shell::paint_glass_circle(
-                ui.painter(),
-                share_center,
-                14.5 * s,
-                false,
-                s_hot,
-                theme_t.accent,
-            );
-            draw_icon(
-                ui.painter(),
-                IconKind::ShareArrow,
-                share_center,
-                10.5 * s,
-                if s_hot { theme_t.text_primary } else { theme_t.text_secondary },
-            );
-            if s_hot {
-                let font = egui::TextStyle::Button.resolve(ui.style());
-                let label = "Share";
-                let gal = ui.painter().layout_no_wrap(label.to_string(), font.clone(), theme_t.text_primary);
-                let tip_rect = Rect::from_min_size(
-                    Pos2::new(share_rect.right() + 8.0, share_center.y - gal.size().y * 0.5 - 4.0),
-                    gal.size() + Vec2::new(14.0, 8.0),
-                );
-                let fg_p = ui.ctx().layer_painter(egui::LayerId::new(egui::Order::Tooltip, egui::Id::new("vinyl_share_tip")));
-                fg_p.rect_filled(tip_rect, CornerRadius::same(8), theme_t.surface_modal);
-                fg_p.rect_stroke(tip_rect, CornerRadius::same(8), Stroke::new(1.0, theme_t.border_hover), egui::StrokeKind::Inside);
-                fg_p.text(tip_rect.center(), Align2::CENTER_CENTER, label, font, theme_t.text_primary);
-            }
-            if s_resp.clicked() {
-                actions.share_snippet = true;
-            }
-        }
-
 
         if idx == 0 {
             let popup_id = ui.id().with("layout_menu_popup");

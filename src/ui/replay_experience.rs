@@ -983,6 +983,7 @@ pub fn show_replay_26_modal(
     const SLIDE_DURATION_SECS: f32 = 6.5;
     state.active_slide = state.active_slide.min(SLIDE_COUNT - 1);
 
+    let allow_keys = !ctx.wants_keyboard_input();
     let dt = ctx.input(|i| i.unstable_dt).clamp(0.0, 0.05);
     let pointer_down = ctx.input(|i| i.pointer.any_down());
     let key_prev = ctx.input(|i| i.key_pressed(egui::Key::ArrowLeft));
@@ -995,14 +996,14 @@ pub fn show_replay_26_modal(
         state.slide_elapsed_secs = 0.0;
         return None;
     }
-    if key_space {
+    if allow_keys && key_space {
         state.paused = !state.paused;
     }
-    if key_prev {
+    if allow_keys && key_prev {
         state.active_slide = if state.active_slide == 0 { SLIDE_COUNT - 1 } else { state.active_slide - 1 };
         state.slide_elapsed_secs = 0.0;
     }
-    if key_next {
+    if allow_keys && key_next {
         state.active_slide = (state.active_slide + 1) % SLIDE_COUNT;
         state.slide_elapsed_secs = 0.0;
     }
@@ -1021,7 +1022,7 @@ pub fn show_replay_26_modal(
     let theme_t = crate::ui::theme::theme_tokens(ctx);
 
     egui::Area::new(egui::Id::new("rechord_replay_story_backdrop"))
-        .order(egui::Order::Foreground)
+        .order(egui::Order::Middle)
         .fixed_pos(screen.min)
         .show(ctx, |ui| {
             let (r, resp) = ui.allocate_exact_size(screen.size(), Sense::click());
@@ -1062,7 +1063,7 @@ pub fn show_replay_26_modal(
                         } else {
                             0.0
                         };
-                        ui.painter().rect_filled(br, CornerRadius::same(2), Color32::from_white_alpha(48));
+                        ui.painter().rect_filled(br, CornerRadius::same(2), theme_t.track_bg);
                         if frac > 0.0 {
                             let fill_r = Rect::from_min_size(br.min, Vec2::new(br.width() * frac, br.height()));
                             ui.painter().rect_filled(fill_r, CornerRadius::same(2), palette.accent);

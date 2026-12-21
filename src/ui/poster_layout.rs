@@ -24,9 +24,15 @@ pub fn show_poster_now_playing(
 
     // Header-safe canvas: starts strictly below `page_header` (Classic) or `mobile_header` (Mobile)
     // so the Poster artwork can never cover or crowd the Search bar!
+    let theme_t = crate::ui::theme::theme_tokens(ui.ctx());
     let canvas = ui.available_rect_before_wrap();
     if !crate::ui::glass_shell::is_glass_enabled(ui.ctx()) {
-        paint_vertical_backdrop(ui.painter(), canvas, palette.bg_top, palette.bg_bottom);
+        let (top_c, bot_c) = if theme_t.is_light {
+            (theme_t.surface_card, theme_t.canvas)
+        } else {
+            (palette.bg_top, palette.bg_bottom)
+        };
+        paint_vertical_backdrop(ui.painter(), canvas, top_c, bot_c);
     }
 
     let m = compute_now_playing_metrics(canvas, meta.full_disc_mode);
@@ -44,7 +50,7 @@ pub fn show_poster_now_playing(
             Image::new((tex, Vec2::splat(art_side))).corner_radius(art_cr),
         );
     } else {
-        painter.rect_filled(art_rect, art_cr, Color32::from_rgb(232, 186, 192));
+        painter.rect_filled(art_rect, art_cr, theme_t.surface_card);
         let ph_font = FontId::proportional(24.0 * s);
         let ph_title = truncate_to_width(&painter, meta.title, ph_font.clone(), art_side * 0.86);
         painter.text(
@@ -52,7 +58,7 @@ pub fn show_poster_now_playing(
             Align2::CENTER_CENTER,
             ph_title,
             ph_font,
-            Color32::from_rgb(30, 26, 28),
+            theme_t.text_primary,
         );
     }
 
@@ -74,11 +80,9 @@ pub fn show_poster_now_playing(
     {
         actions.open_audio_pipeline = true;
     }
-    painter.rect_filled(
-        pill_rect,
-        CornerRadius::same((8.0 * s).round().clamp(6.0, 18.0) as u8),
-        Color32::from_white_alpha(28),
-    );
+    let pill_cr = CornerRadius::same((8.0 * s).round().clamp(6.0, 18.0) as u8);
+    painter.rect_filled(pill_rect, pill_cr, theme_t.control_fill);
+    painter.rect_stroke(pill_rect, pill_cr, Stroke::new(1.0, theme_t.border), egui::StrokeKind::Inside);
     painter.text(
         pill_rect.center(),
         Align2::CENTER_CENTER,
@@ -90,7 +94,7 @@ pub fn show_poster_now_playing(
             "Direct"
         },
         FontId::proportional(11.5 * s),
-        Color32::from_gray(235),
+        theme_t.text_primary,
     );
 
     let title_font = FontId::proportional(22.5 * s);
@@ -100,18 +104,18 @@ pub fn show_poster_now_playing(
         Align2::CENTER_TOP,
         title_str,
         title_font,
-        Color32::WHITE,
+        theme_t.text_primary,
     );
 
     let sub_font = FontId::proportional(14.0 * s);
-    let sub_raw = format!("{} · {}", meta.artist, meta.album);
+    let sub_raw = format!("{} \u{00b7} {}", meta.artist, meta.album);
     let sub_str = truncate_to_width(&painter, &sub_raw, sub_font.clone(), max_text_w);
     painter.text(
         Pos2::new(cx, art_rect.bottom() + 66.0 * s),
         Align2::CENTER_TOP,
         sub_str,
         sub_font,
-        Color32::from_gray(190),
+        theme_t.text_secondary,
     );
 
     let spec_y = art_rect.bottom() + 95.0 * s;
@@ -126,9 +130,9 @@ pub fn show_poster_now_playing(
     let dot_col = if snap.is_strict_bit_perfect() {
         Color32::from_rgb(86, 156, 255)
     } else if snap.peq_active {
-        Color32::from_rgb(108, 222, 168)
+        Color32::from_rgb(46, 194, 138)
     } else {
-        Color32::from_rgb(245, 178, 72)
+        Color32::from_rgb(230, 152, 44)
     };
     let tier_prefix = if snap.is_hi_res() {
         String::new()
@@ -169,7 +173,7 @@ pub fn show_poster_now_playing(
     let knob_x = scrub_rect.left() + scrub_rect.width() * meta.progress_01.clamp(0.0, 1.0);
     painter.line_segment(
         [Pos2::new(knob_x, scrub_y), Pos2::new(scrub_rect.right(), scrub_y)],
-        Stroke::new(3.0 * s, Color32::from_white_alpha(38)),
+        Stroke::new(3.0 * s, theme_t.track_bg),
     );
     let wave_steps = 48;
     let mut wave_pts = Vec::with_capacity(wave_steps + 1);
@@ -181,7 +185,7 @@ pub fn show_poster_now_playing(
         wave_pts.push(Pos2::new(x, y));
     }
     painter.add(egui::Shape::line(wave_pts, Stroke::new(3.2 * s, palette.accent)));
-    painter.circle_filled(Pos2::new(knob_x, scrub_y), 6.0 * s, Color32::WHITE);
+    painter.circle_filled(Pos2::new(knob_x, scrub_y), 6.0 * s, theme_t.text_primary);
     painter.circle_stroke(
         Pos2::new(knob_x, scrub_y),
         6.0 * s,
@@ -201,47 +205,61 @@ pub fn show_poster_now_playing(
         Align2::LEFT_TOP,
         meta.elapsed_str,
         FontId::proportional(11.5 * s),
-        Color32::from_rgb(196, 130, 146),
+        palette.accent,
     );
     painter.text(
         Pos2::new(scrub_rect.right(), scrub_y + 14.0 * s),
         Align2::RIGHT_TOP,
         meta.duration_str,
         FontId::proportional(11.5 * s),
-        Color32::from_gray(160),
+        theme_t.text_muted,
     );
 
     let sec_y = art_rect.bottom() + 176.0 * s;
     let repeat_icon = IconKind::from_repeat_mode(meta.repeat_mode);
     let sec_icons = [
-            (IconKind::ShareArrow, "Share (Export 9:16 Story Snippet)", false),
-            (IconKind::SlidersEq, "Parametric EQ (Peace GUI)", snap.peq_active),
-            (IconKind::Shuffle, "Toggle Shuffle", meta.shuffle),
-            (repeat_icon, meta.repeat_mode.label(), meta.repeat_mode != RepeatMode::Off),
-            (IconKind::Headphones, "Audio Output & USB DAC", snap.is_external_usb_dac),
-            (IconKind::MoreDots, "More Options", false),
-        ];
-    let step_x = 64.0 * s;
-    let start_x = cx - step_x * 2.0;
+        (IconKind::ShareArrow, "Share", false),
+        (IconKind::SlidersEq, "Parametric EQ (Peace GUI)", snap.peq_active),
+        (IconKind::Shuffle, "Toggle Shuffle", meta.shuffle),
+        (repeat_icon, meta.repeat_mode.label(), meta.repeat_mode != RepeatMode::Off),
+        (IconKind::Headphones, "Audio Output & USB DAC", snap.is_external_usb_dac),
+        (IconKind::MoreDots, "More Options", false),
+    ];
+    let step_x = 60.0 * s;
+    let start_x = cx - step_x * ((sec_icons.len() as f32 - 1.0) * 0.5);
     for (i, (icon, tip, active)) in sec_icons.iter().enumerate() {
         let pos = Pos2::new(start_x + i as f32 * step_x, sec_y);
         let r = Rect::from_center_size(pos, Vec2::splat(38.0 * s));
         let resp = ui
             .interact(r, ui.id().with(("poster_sec", i)), Sense::click())
             .on_hover_text(*tip);
-        if *active {
-            painter.circle_filled(pos, 19.0 * s, Color32::from_white_alpha(28));
-            painter.circle_stroke(pos, 19.0 * s, Stroke::new(1.0 * s, Color32::from_white_alpha(70)));
-        }
-        draw_icon(&painter, *icon, pos, 11.5 * s, Color32::from_gray(235));
+        crate::ui::glass_shell::paint_glass_circle(
+            &painter,
+            pos,
+            19.0 * s,
+            *active,
+            resp.hovered(),
+            palette.accent,
+        );
+        let ic_col = if *active {
+            palette.accent
+        } else if resp.hovered() {
+            theme_t.text_primary
+        } else {
+            theme_t.text_secondary
+        };
+        draw_icon(&painter, *icon, pos, 11.5 * s, ic_col);
         if resp.clicked() {
             match i {
                 0 => actions.share_snippet = true,
-                            1 => actions.open_peq = true,
+                1 => actions.open_peq = true,
                 2 => actions.toggle_shuffle = true,
                 3 => actions.cycle_repeat = true,
                 4 => actions.open_audio_output = true,
-                4 => { actions.open_overflow_menu = true; actions.overflow_anchor = Some(r.right_top()); }
+                5 => {
+                    actions.open_overflow_menu = true;
+                    actions.overflow_anchor = Some(r.right_top());
+                }
                 _ => {}
             }
         }
@@ -255,7 +273,7 @@ pub fn show_poster_now_playing(
         let r = Rect::from_center_size(pos, Vec2::splat(diam));
         let resp = ui.interact(r, ui.id().with(("poster_trans", i)), Sense::click());
         if i == 2 {
-            painter.circle_filled(pos, 32.0 * s, Color32::WHITE);
+            painter.circle_filled(pos, 32.0 * s, theme_t.text_primary);
             draw_icon(
                 &painter,
                 if meta.is_playing {
@@ -265,7 +283,7 @@ pub fn show_poster_now_playing(
                 },
                 pos,
                 16.0 * s,
-                Color32::from_rgb(18, 18, 22),
+                theme_t.canvas,
             );
         } else {
             let icon = match i {
@@ -280,7 +298,14 @@ pub fn show_poster_now_playing(
                     }
                 }
             };
-            draw_icon(&painter, icon, pos, 13.0 * s, Color32::WHITE);
+            let fg = if i == 4 && meta.is_liked {
+                palette.accent
+            } else if resp.hovered() {
+                theme_t.text_primary
+            } else {
+                theme_t.text_secondary
+            };
+            draw_icon(&painter, icon, pos, 13.0 * s, fg);
         }
         if resp.clicked() {
             match i {
