@@ -11,7 +11,10 @@ It is a fork that continues the ReChord desktop line; the full build history liv
   reusable core.
 - `tests/spec_verification.rs` - spec tests (run with `--all-targets`).
 - `examples/` - headless probes (`test_room`, `voice_probe`).
-- `assets/` - app icon and Hi-Res badges (embedded at compile time).
+- `assets/` - runtime assets embedded at compile time (icon, fonts, Hi-Res badges, vinyl/tape art).
+- `reference_assets/` - design references (Android UI PNGs, `Vinyl.zip`, tape/cassette photos and clips).
+- `server/` - Cloudflare Worker source for the Listen Together relay.
+- `macos/` - macOS `.app` bundling script (Windows is the supported release target).
 
 ## Build
 
@@ -20,8 +23,7 @@ cargo test --all-targets
 cargo build --release
 ```
 
-`src/Loading.gif` is required by `include_bytes!` but is intentionally not tracked;
-place it in `src/` before building (CI writes a placeholder).
+`src/Loading.gif` is required by `include_bytes!` and is tracked in the repository.
 
 ## Ground rules
 
@@ -103,16 +105,14 @@ Every build of ReChord PC is compiled directly as the complete production binary
 
 # Code signing policy
 
-Windows, macOS and Linux releases are built from this repository by [GitHub Actions](.github/workflows/release.yml); nothing is built or signed on a personal machine.
+Windows releases are built from this repository by [GitHub Actions](.github/workflows/release.yml); nothing is built or signed on a personal machine.
 
 The releases are **not code-signed**. On Windows, SmartScreen may warn about an
-unsigned download — choose **More info → Run anyway**. On macOS, right-click the app
-and pick **Open** the first time (see the README's installation steps).
+unsigned download — choose **More info → Run anyway**.
 
 ## Team
 
-- Committer and reviewer: [LoserDenji](https://github.com/LoserDenji)
-- Approvers: [LoserDenji](https://github.com/LoserDenji), [nxfu](https://github.com/nxfu)
+- Maintainer: [jaestre](https://github.com/jaestre)
 
 ## Build-time credentials of the project's own
 
@@ -134,13 +134,13 @@ ships with both features disabled.
 
 ## Privacy
 
-BitChord only talks to the services it needs to play your music:
+ReChord Desktop only talks to the services it needs to play your music:
 
 - **YouTube Music and Google** (`music.youtube.com`, `youtube.com`, `googlevideo.com`, `accounts.google.com`) for browsing, playback, likes, playlists and sign-in. Your sign-in cookie stays on your PC.
-- **Music sources you configure** — JioSaavn and Monochrome providers, BitChord addons and any custom provider URL — for the hi-res, lossless and Atmos copies they carry.
+- **Music sources you configure** — JioSaavn and Monochrome providers, ReChord add-ons and any custom provider URL — for the hi-res, lossless and Atmos copies they carry.
 - **Lyrics providers** (`lyrics.api.dacubeking.com`, `unison.betterlyrics.org`, `lrc.red`, `lyrics.paxsenix.org`, the LyricsPlus mirrors, `genius.com`) receive the song's title, artist and IDs to find synced lyrics.
 - **Apple Music's catalog** (`music.apple.com`, `amp-api.music.apple.com`) is queried for a song's animated cover.
-- **The jam relay** (`api.bitchord.kushagrasingh.in`, or the server you set in Settings) relays Listen Together control messages — song IDs and positions, never audio, and only while you're in a room.
+- **The jam relay** (`bitchord-listen-together.onrender.com`, or the server you set in Settings) relays Listen Together control messages — song IDs and positions, never audio, and only while you're in a room.
 - **GitHub** (`github.com`) to check for and download updates, to download `yt-dlp` when an age-restricted song is played on an account without Premium, and to refresh it weekly after that.
 - **Discord**, through the Discord app on your PC, when the "Show what I'm playing on Discord" setting is on.
 - **Last.fm** when scrobbling is on, and **Spotify** when you use the playlist transfer.

@@ -1,7 +1,7 @@
 name: Release
 
 # Builds the Windows binary from a tagged source and attaches it to that
-# GitHub release. v1.08 is the only published release of ReChord Desktop.
+# GitHub release. The asset is named after the pushed tag.
 
 on:
   push:
@@ -22,7 +22,7 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
 
-      # The animated spinner asset is not tracked in this repository.
+      # The animated spinner asset is tracked; this fallback keeps older checkouts working.
       - name: Placeholder spinner asset
         shell: bash
         run: |
@@ -39,9 +39,12 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
-          cp target/release/rechord.exe ReChord-PC.exe
           tag="${GITHUB_REF_NAME}"
+          asset="ReChord-PC-${tag}.exe"
+          cp target/release/rechord.exe "$asset"
           if ! gh release view "$tag" >/dev/null 2>&1; then
-            gh release create "$tag" --title "ReChord Desktop $tag" --notes "ReChord Desktop $tag"
+            gh release create "$tag" --title "ReChord Desktop $tag" --notes-file RELEASE_NOTES.md
           fi
-          gh release upload "$tag" ReChord-PC.exe --clobber
+          if ! gh release view "$tag" --json assets --jq '.assets[].name' | grep -qx "$asset"; then
+            gh release upload "$tag" "$asset"
+          fi
