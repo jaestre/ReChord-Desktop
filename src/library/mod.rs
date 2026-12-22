@@ -372,7 +372,17 @@ impl MediaLibrary {
             fs::create_dir_all(parent).map_err(|e| e.to_string())?;
         }
         let json = serde_json::to_string_pretty(self).map_err(|e| e.to_string())?;
-        fs::write(path, json).map_err(|e| e.to_string())
+        let tmp = path.with_extension(format!("tmp_{}", std::process::id()));
+        let bak = path.with_extension(format!("bak_{}", std::process::id()));
+        fs::write(&tmp, json).map_err(|e| e.to_string())?;
+        if path.exists() {
+            crate::library::genre_tagger::replace_file_safely(&tmp, path, &bak)
+        } else {
+            fs::rename(&tmp, path).map_err(|e| {
+                let _ = fs::remove_file(&tmp);
+                e.to_string()
+            })
+        }
     }
 
     pub fn add_folder_and_scan(&mut self, folder: &Path) -> usize {

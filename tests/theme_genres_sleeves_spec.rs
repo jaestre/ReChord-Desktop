@@ -62,3 +62,51 @@ fn genre_tag_normalization_handles_id3v1_and_delimiters() {
     assert_eq!(normalize_genre_tag("J-Pop; Anime").as_deref(), Some("J-Pop"));
     assert_eq!(normalize_genre_tag("Unknown").as_deref(), None);
 }
+
+#[test]
+fn genre_classify_pipeline_batches_and_respects_cancel() {
+    use std::sync::{atomic::AtomicBool, Arc};
+    use rechord_pc::library::{
+        genre_tagger::{clean_lookup_title, run_genre_classify_pipeline, ClassifyJobConfig},
+        TrackEntry,
+    };
+
+    assert_eq!(clean_lookup_title("Song Name (Official Video) [Remastered]"), "Song Name");
+
+    let mut tracks = Vec::new();
+    let mut seed = TrackEntry::stream_stub("seed".into(), "Track 0", "Artist A", "Album 1", "FLAC", "Local");
+    seed.genre = "Synthwave".into();
+    tracks.push(seed);
+    for i in 1..=60 {
+        tracks.push(TrackEntry::stream_stub(
+            format!("t{i}"),
+            &format!("Track {i}"),
+            "Artist A",
+            "Album 1",
+            "FLAC",
+            "Local",
+        ));
+    }
+
+    let cancel = Arc::new(AtomicBool::new(false));
+    let mut batch_count = 0usize;
+    let report = run_genre_classify_pipeline(
+        ClassifyJobConfig {
+            watched_folders: Vec::new(),
+            existing_tracks: tracks,
+            active_playing_path: None,
+            allow_network_lookup: false,
+            write_file_tags: false,
+            batch_size: 25,
+        },
+        cancel,
+        |_, _, _| {},
+        |_batch| {
+            batch_count += 1;
+        },
+    );
+
+    assert!(!report.cancelled);
+    assert_eq!(report.mapped_local, 60);
+    assert_eq!(batch_count, 3);
+}
