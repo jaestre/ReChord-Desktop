@@ -706,30 +706,30 @@ fn paint_stylized_mobile_cassette(
         p.circle_stroke(*rc, roller_r * 0.84, Stroke::new(0.9 * s, Color32::from_white_alpha(65)));
     }
 
-    // 2. Matte-black magnetic tape ribbon anchored to the live wound-tape pack radii
-    //    (drawn BEFORE the GPU reels so the strand feeds cleanly underneath the reel rims!)
+    // 2. Tape ribbon: wraps each roller tangentially (the same path the 9:16
+    //    snippet uses), so no segment is left dangling past a roller.
     let supply_attach = if vinyl.cassette_full_art { 0.94 } else { supply_tape_norm } * reel_r;
     let takeup_attach = if vinyl.cassette_full_art { 0.94 } else { takeup_tape_norm } * reel_r;
 
-    let p_supply_out = supply_c + Vec2::new(-0.985 * supply_attach, -0.14 * supply_attach);
-    let p_r1_in = r1 + Vec2::new(-roller_r * 0.96, roller_r * 0.12);
-    let p_r1_out = r1 + Vec2::new(-roller_r * 0.18, -roller_r * 0.96);
-    let p_r2_in = r2 + Vec2::new(roller_r * 0.34, roller_r * 0.92);
+    // Endpoints of the r2 -> r3 run, kept for the head / LED block below.
     let p_r2_out = r2 + Vec2::new(roller_r * 0.92, -roller_r * 0.34);
     let p_r3_in = r3 + Vec2::new(roller_r * 0.88, roller_r * 0.36);
-    let p_r3_out = r3 + Vec2::new(roller_r * 0.16, -roller_r * 0.96);
-    let p_takeup_in = takeup_c + Vec2::new(-0.55 * takeup_attach, -0.83 * takeup_attach);
 
-    let tape_pts = vec![
-        p_supply_out,
-        p_r1_in,
-        p_r1_out,
-        p_r2_in,
-        p_r2_out,
-        p_r3_in,
-        p_r3_out,
-        p_takeup_in,
-    ];
+    let p_supply_out = supply_c + Vec2::new(-0.385, -0.923) * supply_attach;
+    let p_takeup_in = takeup_c + Vec2::new(-0.482, -0.876) * takeup_attach;
+
+    let tr = roller_r + 2.5 * s;
+    let push_arc = |out: &mut Vec<Pos2>, center: Pos2, rad: f32, deg0: f32, deg1: f32, steps: usize| {
+        for i in 0..=steps {
+            let a = (deg0 + (deg1 - deg0) * (i as f32 / steps as f32)).to_radians();
+            out.push(center + Vec2::new(a.cos() * rad, a.sin() * rad));
+        }
+    };
+    let mut tape_pts: Vec<Pos2> = vec![p_supply_out];
+    push_arc(&mut tape_pts, r1, tr, -172.0, -104.0, 10);
+    push_arc(&mut tape_pts, r2, tr, 104.0, 14.0, 12);
+    push_arc(&mut tape_pts, r3, tr, -166.0, -114.0, 10);
+    tape_pts.push(p_takeup_in);
     let tape_w = (2.8 * s).max(2.0);
     p.add(egui::Shape::line(
         tape_pts.iter().map(|pt| *pt + Vec2::new(1.5 * s, 2.5 * s)).collect(),
@@ -737,11 +737,11 @@ fn paint_stylized_mobile_cassette(
     ));
     p.add(egui::Shape::line(
         tape_pts.clone(),
-        Stroke::new(tape_w, if vinyl.cassette_tape_brown { Color32::from_rgb(66, 44, 28) } else { Color32::from_rgb(18, 20, 25) }),
+        Stroke::new(tape_w, if vinyl.cassette_tape_brown { Color32::from_rgb(94, 62, 38) } else { Color32::from_rgb(18, 20, 25) }),
     ));
     p.add(egui::Shape::line(
         tape_pts,
-        Stroke::new((0.9 * s).max(0.8), Color32::from_rgba_unmultiplied(178, 190, 208, 96)),
+        Stroke::new((0.9 * s).max(0.8), if vinyl.cassette_tape_brown { Color32::from_rgba_unmultiplied(212, 170, 126, 160) } else { Color32::from_rgba_unmultiplied(178, 190, 208, 96) }),
     ));
 
     // 3. Tilted Magnetic Tape Head & Dual Green/Red LED Block along the r2 -> r3 run
