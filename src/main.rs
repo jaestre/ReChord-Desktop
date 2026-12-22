@@ -503,6 +503,7 @@ impl ReChordApp {
  vinyl.custom_color = config.vinyl_custom_color;
  vinyl.photorealistic = config.photorealistic_playback;
  vinyl.cassette_full_art = config.cassette_full_art;
+ vinyl.cassette_tape_brown = config.cassette_tape_brown;
 
  let layout = if config.layout_is_cassette {
  PlayerLayout::Cassette
@@ -1858,6 +1859,7 @@ impl ReChordApp {
             volume_01: self.player.volume_01,
             vinyl_full_art: self.vinyl.finish == VinylFinish::PictureDisc,
             cassette_full_art: self.vinyl.cassette_full_art,
+            cassette_tape_brown: self.vinyl.cassette_tape_brown,
             photorealistic_tonearm: self.vinyl.photorealistic,
             is_playing: self.player.is_playing,
             is_liked: track.favorite,
@@ -2122,6 +2124,7 @@ impl ReChordApp {
  self.config.vinyl_custom_color = self.vinyl.custom_color;
  self.config.photorealistic_playback = self.vinyl.photorealistic;
  self.config.cassette_full_art = self.vinyl.cassette_full_art;
+ self.config.cassette_tape_brown = self.vinyl.cassette_tape_brown;
  self.config.layout_is_poster = self.layout == PlayerLayout::Poster;
  self.config.layout_is_cassette = self.layout == PlayerLayout::Cassette;
  self.config.library_sort_mode = self.library_ui.sort_mode;
@@ -5739,6 +5742,7 @@ impl eframe::App for ReChordApp {
  self.player.lead_in_silence_ms = self.config.dac_lead_in_silence_ms;
  self.vinyl.photorealistic = self.config.photorealistic_playback;
  self.vinyl.cassette_full_art = self.config.cassette_full_art;
+ self.vinyl.cassette_tape_brown = self.config.cassette_tape_brown;
  self.persist_config();
  self.refresh_palette();
  }

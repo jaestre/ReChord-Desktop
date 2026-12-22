@@ -115,9 +115,11 @@ pub struct VinylEngine {
     /// `false` (default) = simplified mobile-matched vector tonearm + OpenGL stylized cassette reels.
     /// `true` = photographic `tonearm_flat.png` + `flanges_mechanism.png`.
     pub photorealistic: bool,
-    /// `false` (default) = Partial Art (3-spoke flange with visible matte-black tape spools).
+    /// `false` (default) = Reel (3-spoke flange with visible tape spools).
     /// `true` = Full Mode Art (continuous 360-degree spun-metal reel art).
     pub cassette_full_art: bool,
+    /// Tape colour: `false` (default) = black, `true` = brown.
+    pub cassette_tape_brown: bool,
     pub angle_rad: f32,
     pub angular_velocity: f32,
     /// Continuous (never wrapped) platter angle so multiplied cassette spool angles never jump at TAU.
@@ -162,6 +164,7 @@ impl VinylEngine {
             custom_color: [0.35, 0.24, 0.72],
             photorealistic: false,
             cassette_full_art: false,
+            cassette_tape_brown: false,
             angle_rad: 0.0,
             angular_velocity: 0.0,
             spin_accum_rad: 0.0,

@@ -129,17 +129,21 @@ pub fn show_settings_view(
             }
             ui.add_space(6.0);
             ui.horizontal(|ui| {
-                ui.label(egui::RichText::new("Tape deck / Cassette art mode:").size(12.5).color(theme_t.text_secondary));
-                ui.visuals_mut().selection.bg_fill = palette.accent.gamma_multiply(0.30);
-                ui.visuals_mut().selection.stroke = egui::Stroke::new(1.0, palette.accent);
-                if ui.selectable_label(!config.cassette_full_art, "Visible spools (partial art)").clicked() && config.cassette_full_art {
-                    config.cassette_full_art = false;
-                    actions.config_changed = true;
-                }
-                if ui.selectable_label(config.cassette_full_art, "Full mode art").clicked() && !config.cassette_full_art {
-                    config.cassette_full_art = true;
-                    actions.config_changed = true;
-                }
+                ui.label(egui::RichText::new("Tape reel options:").size(12.5).strong().color(theme_t.text_secondary));
+                egui::ComboBox::from_id_salt("tape_color_combo")
+                    .selected_text(if config.cassette_tape_brown { "Brown tape" } else { "Black tape" })
+                    .width(120.0)
+                    .show_ui(ui, |ui| {
+                        if ui.selectable_value(&mut config.cassette_tape_brown, false, "Black tape").clicked() { actions.config_changed = true; }
+                        if ui.selectable_value(&mut config.cassette_tape_brown, true, "Brown tape").clicked() { actions.config_changed = true; }
+                    });
+                egui::ComboBox::from_id_salt("tape_mode_combo")
+                    .selected_text(if config.cassette_full_art { "Full Art" } else { "Reel" })
+                    .width(110.0)
+                    .show_ui(ui, |ui| {
+                        if ui.selectable_value(&mut config.cassette_full_art, false, "Reel").clicked() { actions.config_changed = true; }
+                        if ui.selectable_value(&mut config.cassette_full_art, true, "Full Art").clicked() { actions.config_changed = true; }
+                    });
             });
             ui.add_space(4.0);
             if ui.checkbox(&mut config.romanize_cjk_lyrics, "Auto-romanize Korean/Japanese lyrics (Hangul & Kana)").changed() {
@@ -204,7 +208,7 @@ pub fn show_settings_view(
                 let mut choice = ui_state.pending_ui_mode.unwrap_or(config.android_ui);
                 egui::ComboBox::from_id_salt("ui_mode_combo")
                     .selected_text(if choice { "Android" } else { "Windows" })
-                    .width(205.0)
+                    .width(120.0)
                     .show_ui(ui, |ui| {
                         ui.selectable_value(&mut choice, false, "Windows");
                         ui.selectable_value(&mut choice, true, "Android");

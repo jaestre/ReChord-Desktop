@@ -638,8 +638,8 @@ fn paint_stylized_mobile_cassette(
     let norm_wound = |w: f32| {
         ((w - CASSETTE_TAPE_MIN_R) / (CASSETTE_TAPE_MAX_R - CASSETTE_TAPE_MIN_R)).clamp(0.0, 1.0)
     };
-    let supply_w01 = norm_wound(left_wound);
-    let takeup_w01 = norm_wound(right_wound);
+    let supply_w01 = norm_wound(right_wound);
+    let takeup_w01 = norm_wound(left_wound);
 
     let supply_tape_norm = cassette_shader_tape_radius(supply_w01);
     let takeup_tape_norm = cassette_shader_tape_radius(takeup_w01);
@@ -659,6 +659,31 @@ fn paint_stylized_mobile_cassette(
             Color32::from_black_alpha(88),
         );
     }
+
+    // 1b. Reels first: the tape ribbon is drawn afterwards so it is never
+    //     hidden behind a flange (that hiding showed up as broken tape).
+    let supply_rect = Rect::from_center_size(supply_c, Vec2::splat(reel_r * 2.0));
+    let takeup_rect = Rect::from_center_size(takeup_c, Vec2::splat(reel_r * 2.0));
+    vinyl.paint_cassette_reel_in_rect(
+        ui,
+        takeup_rect,
+        None,
+        takeup_spin,
+        takeup_w01,
+        vinyl.cassette_full_art,
+        album_cols,
+        album_gl_tex,
+    );
+    vinyl.paint_cassette_reel_in_rect(
+        ui,
+        supply_rect,
+        None,
+        supply_spin,
+        supply_w01,
+        vinyl.cassette_full_art,
+        album_cols,
+        album_gl_tex,
+    );
 
     // 2. Matte-black magnetic tape ribbon anchored to the live wound-tape pack radii
     //    (drawn BEFORE the GPU reels so the strand feeds cleanly underneath the reel rims!)
@@ -691,7 +716,7 @@ fn paint_stylized_mobile_cassette(
     ));
     p.add(egui::Shape::line(
         tape_pts.clone(),
-        Stroke::new(tape_w, Color32::from_rgb(18, 20, 25)),
+        Stroke::new(tape_w, if vinyl.cassette_tape_brown { Color32::from_rgb(66, 44, 28) } else { Color32::from_rgb(18, 20, 25) }),
     ));
     p.add(egui::Shape::line(
         tape_pts,
@@ -774,31 +799,7 @@ fn paint_stylized_mobile_cassette(
         p.circle_stroke(*rc, roller_r * 0.84, Stroke::new(0.9 * s, Color32::from_white_alpha(65)));
     }
 
-    // 5. OpenGL 3.3 Core Reels (Visible Black-Tape Spools OR Full Mode Art + All 16 Finishes!)
-    let supply_rect = Rect::from_center_size(supply_c, Vec2::splat(reel_r * 2.0));
-    let takeup_rect = Rect::from_center_size(takeup_c, Vec2::splat(reel_r * 2.0));
-    vinyl.paint_cassette_reel_in_rect(
-        ui,
-        takeup_rect,
-        None,
-        takeup_spin,
-        takeup_w01,
-        vinyl.cassette_full_art,
-        album_cols,
-        album_gl_tex,
-    );
-    vinyl.paint_cassette_reel_in_rect(
-        ui,
-        supply_rect,
-        None,
-        supply_spin,
-        supply_w01,
-        vinyl.cassette_full_art,
-        album_cols,
-        album_gl_tex,
-    );
-
-    // 6. Supply Reel Drag-to-Rewind (25% per CCW turn) + Click Either Reel for Appearance Modal
+    // 5. Supply Reel Drag-to-Rewind (25% per CCW turn) + Click Either Reel for Appearance Modal
     let seek_id = ui.id().with("cassette_seek");
     let supply_resp = ui
         .interact(supply_rect, seek_id, Sense::click_and_drag())
@@ -886,8 +887,8 @@ fn paint_photorealistic_cassette(
     // reels reads as two mechanisms instead of one cassette.
     let reel_spin = vinyl.spin_accum_rad * 2.5;
     for (sx, sy, wound) in [
-        (745.0_f32, 747.0_f32, left_wound),
-        (1934.0, 745.0, right_wound),
+        (745.0_f32, 747.0_f32, right_wound),
+        (1934.0, 745.0, left_wound),
     ] {
         let c = spool_pos(sx, sy);
         let spin = reel_spin;
@@ -940,7 +941,8 @@ fn paint_photorealistic_cassette(
                     );
                 }
                 if t_wound > 0.001 && tape_r > core_r + 0.5 {
-                    // Matte-black / dark-graphite magnetic tape windings
+                    // Magnetic tape windings: black/graphite or warm brown.
+                    let brown = vinyl.cassette_tape_brown;
                     const BANDS: usize = 46;
                     for idx in 0..BANDS {
                         let t0 = idx as f32 / BANDS as f32;
@@ -952,13 +954,23 @@ fn paint_photorealistic_cassette(
                             .fract()
                             .abs();
                         let sheen = 0.55 + 0.45 * t0;
-                        let base = if idx % 2 == 0 { 18.0 } else { 44.0 };
-                        let l = (base + hash * 16.0) * sheen;
-                        let col = Color32::from_rgb(
-                            l.min(255.0) as u8,
-                            (l * 1.03).min(255.0) as u8,
-                            (l * 1.10).min(255.0) as u8,
-                        );
+                        let col = if brown {
+                            let base = if idx % 2 == 0 { 34.0 } else { 88.0 };
+                            let l = (base + hash * 26.0) * sheen;
+                            Color32::from_rgb(
+                                (l * 1.15).min(255.0) as u8,
+                                (l * 0.92).min(255.0) as u8,
+                                (l * 0.72).min(255.0) as u8,
+                            )
+                        } else {
+                            let base = if idx % 2 == 0 { 18.0 } else { 44.0 };
+                            let l = (base + hash * 16.0) * sheen;
+                            Color32::from_rgb(
+                                l.min(255.0) as u8,
+                                (l * 1.03).min(255.0) as u8,
+                                (l * 1.10).min(255.0) as u8,
+                            )
+                        };
                         push_annular_sector(&mut tape_mesh, c, r0, r1, a0, a1, col, 14);
                     }
                     push_annular_sector(
@@ -968,7 +980,7 @@ fn paint_photorealistic_cassette(
                         tape_r,
                         a0,
                         a1,
-                        Color32::from_rgba_unmultiplied(152, 158, 170, 175),
+                        if brown { Color32::from_rgba_unmultiplied(196, 168, 128, 175) } else { Color32::from_rgba_unmultiplied(152, 158, 170, 175) },
                         14,
                     );
                 }
