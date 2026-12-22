@@ -109,9 +109,9 @@ pub fn show_vinyl_appearance_modal(
                             Pos2::new(reel_center.x, preview_rect.bottom() - 14.0),
                             Align2::CENTER_CENTER,
                             if vinyl.cassette_full_art {
-                                "Cassette · Full Art"
+                                "Tape reel · Full Art"
                             } else {
-                                "Cassette · Visible Spools"
+                                "Tape reel · Reel"
                             },
                             FontId::proportional(11.0),
                             theme_t.text_secondary,
@@ -121,20 +121,33 @@ pub fn show_vinyl_appearance_modal(
 
                 ui.add_space(10.0);
 
-                // 1b. Cassette Art Mode & Photorealistic Playback Toggle
+                // 1b. Tape Reel Art Mode, Tape Color & Photorealistic Playback Toggle
                 ui.horizontal(|ui| {
-                    ui.label(egui::RichText::new("Cassette:").size(12.5).color(theme_t.text_secondary));
+                    ui.label(egui::RichText::new("Tape reel:").size(12.5).color(theme_t.text_secondary));
                     if ui
-                        .selectable_label(!vinyl.cassette_full_art, "Visible spools")
+                        .selectable_label(!vinyl.cassette_full_art, "Reel")
                         .clicked()
                     {
                         vinyl.cassette_full_art = false;
                     }
                     if ui
-                        .selectable_label(vinyl.cassette_full_art, "Full mode art")
+                        .selectable_label(vinyl.cassette_full_art, "Full Art")
                         .clicked()
                     {
                         vinyl.cassette_full_art = true;
+                    }
+                    ui.separator();
+                    if ui
+                        .selectable_label(!vinyl.cassette_tape_brown, "Black tape")
+                        .clicked()
+                    {
+                        vinyl.cassette_tape_brown = false;
+                    }
+                    if ui
+                        .selectable_label(vinyl.cassette_tape_brown, "Brown tape")
+                        .clicked()
+                    {
+                        vinyl.cassette_tape_brown = true;
                     }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         ui.checkbox(&mut vinyl.photorealistic, "Photorealistic playback");
@@ -196,7 +209,7 @@ pub fn show_vinyl_appearance_modal(
 
                 ui.add_space(12.0);
                 ui.label(
-                    egui::RichText::new("Surface finish (all 16 styles, shared by Vinyl & Cassette)")
+                    egui::RichText::new("Surface finish (all 16 styles, shared by Vinyl & Tape reel)")
                         .size(14.5)
                         .strong()
                         .color(theme_t.text_primary),

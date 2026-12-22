@@ -258,6 +258,7 @@ impl VinylEngine {
                     finish_id,
                     0,
                     0.0,
+                    false,
                     colors,
                     album_gl_tex,
                 );
@@ -286,6 +287,7 @@ impl VinylEngine {
         let finish_id = finish_override.unwrap_or(self.finish) as i32;
         let mode = if full_art { 2 } else { 1 };
         let tape_r = cassette_shader_tape_radius(wound_norm_01);
+        let tape_brown = self.cassette_tape_brown;
         let colors = self.resolved_colors(album_palette);
         let shader = Arc::clone(&self.gl_shader);
 
@@ -298,6 +300,7 @@ impl VinylEngine {
                     finish_id,
                     mode,
                     tape_r,
+                    tape_brown,
                     colors,
                     album_gl_tex,
                 );
@@ -539,6 +542,7 @@ struct VinylGlShader {
     u_finish: Option<glow::UniformLocation>,
     u_mode: Option<glow::UniformLocation>,
     u_tape_r: Option<glow::UniformLocation>,
+    u_tape_brown: Option<glow::UniformLocation>,
     u_col0: Option<glow::UniformLocation>,
     u_col1: Option<glow::UniformLocation>,
     u_col2: Option<glow::UniformLocation>,
@@ -562,8 +566,9 @@ out vec4 frag_color;
 
 uniform float u_angle;
 uniform int   u_finish;       // 0..15 matching VinylFinish enum (all 16 finishes)
-uniform int   u_mode;         // 0 = Vinyl Disc, 1 = Cassette Spools (Partial Art + Black Tape), 2 = Cassette Full Art
-uniform float u_tape_r;       // Dynamic black-tape outer radius (0.472 .. 0.908) when u_mode == 1
+uniform int   u_mode;         // 0 = Vinyl Disc, 1 = Cassette Spools (Partial Art + Tape), 2 = Cassette Full Art
+uniform float u_tape_r;       // Dynamic tape outer radius (0.472 .. 0.908) when u_mode == 1
+uniform int   u_tape_brown;   // 0 = matte-black graphite tape, 1 = warm brown magnetic tape
 uniform vec3  u_col0;         // Primary color
 uniform vec3  u_col1;         // Secondary color
 uniform vec3  u_col2;         // Accent / highlight color
@@ -773,11 +778,19 @@ void main() {
             float tape_aniso = pow(abs(cos(screen_ang * 2.0 - 0.62)), 6.0) * 0.115
                              + pow(abs(cos(screen_ang + 2.25)), 4.0) * 0.055;
             float base_graphite = mix(0.055, 0.132, fine_windings * 0.65 + layer_hash * 0.35);
-            vec3 black_tape_rgb = vec3(base_graphite, base_graphite * 1.02, base_graphite * 1.08) + vec3(tape_aniso);
+            vec3 tape_rgb;
+            if (u_tape_brown != 0) {
+                float base_brown = mix(0.115, 0.265, fine_windings * 0.65 + layer_hash * 0.35);
+                tape_rgb = vec3(base_brown * 1.16, base_brown * 0.86, base_brown * 0.60)
+                         + vec3(tape_aniso * 1.15, tape_aniso * 0.90, tape_aniso * 0.65);
+            } else {
+                tape_rgb = vec3(base_graphite, base_graphite * 1.02, base_graphite * 1.08) + vec3(tape_aniso);
+            }
 
-            // Crisp outer black-tape winding lip + rotating silver splice/leader tick
+            // Crisp outer tape winding lip + rotating silver splice/leader tick
             float tape_lip = smoothstep(0.011, 0.001, abs(r - u_tape_r + 0.005)) * step(0.485, u_tape_r);
-            black_tape_rgb += vec3(0.20, 0.21, 0.24) * tape_lip;
+            vec3 lip_tint = (u_tape_brown != 0) ? vec3(0.32, 0.25, 0.17) : vec3(0.20, 0.21, 0.24);
+            vec3 black_tape_rgb = tape_rgb + lip_tint * tape_lip;
             float splice_r = mix(0.47, u_tape_r, 0.68);
             float splice = smoothstep(0.010, 0.001, abs(r - splice_r))
                          * smoothstep(0.16, 0.02, abs(mod(theta + PI + 0.55, TAU) - PI))
@@ -880,6 +893,7 @@ impl VinylGlShader {
                 u_finish: gl.get_uniform_location(program, "u_finish"),
                 u_mode: gl.get_uniform_location(program, "u_mode"),
                 u_tape_r: gl.get_uniform_location(program, "u_tape_r"),
+                u_tape_brown: gl.get_uniform_location(program, "u_tape_brown"),
                 u_col0: gl.get_uniform_location(program, "u_col0"),
                 u_col1: gl.get_uniform_location(program, "u_col1"),
                 u_col2: gl.get_uniform_location(program, "u_col2"),
@@ -899,6 +913,7 @@ impl VinylGlShader {
         finish_id: i32,
         mode: i32,
         tape_r: f32,
+        tape_brown: bool,
         colors: [[f32; 3]; 3],
         album_tex: Option<glow::Texture>,
     ) {
@@ -914,6 +929,7 @@ impl VinylGlShader {
             gl.uniform_1_i32(self.u_finish.as_ref(), finish_id);
             gl.uniform_1_i32(self.u_mode.as_ref(), mode);
             gl.uniform_1_f32(self.u_tape_r.as_ref(), tape_r);
+            gl.uniform_1_i32(self.u_tape_brown.as_ref(), if tape_brown { 1 } else { 0 });
             gl.uniform_3_f32_slice(self.u_col0.as_ref(), &colors[0]);
             gl.uniform_3_f32_slice(self.u_col1.as_ref(), &colors[1]);
             gl.uniform_3_f32_slice(self.u_col2.as_ref(), &colors[2]);
@@ -999,4 +1015,87 @@ pub fn cassette_spool_radii(progress: f32) -> (f32, f32) {
         (mx * mx * c * c + mn * mn * s * s).sqrt(),
         (mx * mx * s * s + mn * mn * c * c).sqrt(),
     )
+}
+
+/// Exact analytical 2D circle-to-circle tangent solver in screen coordinates (`+x` right, `+y` down).
+/// `s1` and `s2` are wrap senses (`+1.0` = clockwise / increasing angle, `-1.0` = counter-clockwise).
+/// Returns `(angle_on_c1, angle_on_c2, point_on_c1, point_on_c2)`.
+pub fn solve_circle_tangent(
+    c1: (f32, f32),
+    r1: f32,
+    s1: f32,
+    c2: (f32, f32),
+    r2: f32,
+    s2: f32,
+) -> (f32, f32, (f32, f32), (f32, f32)) {
+    let dx = c2.0 - c1.0;
+    let dy = c2.1 - c1.1;
+    let d = dx.hypot(dy).max(1e-4);
+    let phi = dy.atan2(dx);
+    let same_sense = (s1 * s2) > 0.0;
+    let r_eff = if same_sense { r1 - r2 } else { r1 + r2 };
+    let ratio = (r_eff / d).clamp(-0.999, 0.999);
+    let beta = ratio.acos();
+    let a1 = phi - s1 * beta;
+    let a2 = if same_sense {
+        a1
+    } else {
+        a1 + std::f32::consts::PI
+    };
+    let p1 = (c1.0 + a1.cos() * r1, c1.1 + a1.sin() * r1);
+    let p2 = (c2.0 + a2.cos() * r2, c2.1 + a2.sin() * r2);
+    (a1, a2, p1, p2)
+}
+
+/// Appends points stepping smoothly around circle `(c, r)` from `a_start` to `a_end` in
+/// wrap direction `sense` (`+1.0` CW, `-1.0` CCW).
+pub fn append_tangent_wrap_arc(
+    out: &mut Vec<(f32, f32)>,
+    c: (f32, f32),
+    r: f32,
+    a_start: f32,
+    a_end: f32,
+    sense: f32,
+    steps: usize,
+) {
+    let mut delta = (a_end - a_start).rem_euclid(TAU);
+    if sense < 0.0 && delta > 0.0 {
+        delta -= TAU;
+    }
+    let n = steps.max(2);
+    for i in 0..=n {
+        let a = a_start + delta * (i as f32 / n as f32);
+        out.push((c.0 + a.cos() * r, c.1 + a.sin() * r));
+    }
+}
+
+/// Complete mathematically tangent tape path from Supply reel -> R1 (CW) -> R2 (CCW) -> R3 (CW) -> Take-up reel.
+/// Returns `(polyline_points, r2_exit_point, r3_entry_point)` so the magnetic head and LED strip
+/// anchor cleanly to the exact `R2 -> R3` tape run.
+pub fn compute_cassette_tape_path(
+    supply_c: (f32, f32),
+    supply_r: f32,
+    r1: (f32, f32),
+    r2: (f32, f32),
+    r3: (f32, f32),
+    roller_tape_r: f32,
+    takeup_c: (f32, f32),
+    takeup_r: f32,
+) -> (Vec<(f32, f32)>, (f32, f32), (f32, f32)) {
+    let (_a_sup, a_r1_in, p_sup, _p_r1_in) =
+        solve_circle_tangent(supply_c, supply_r, 1.0, r1, roller_tape_r, 1.0);
+    let (a_r1_out, a_r2_in, _p_r1_out, _p_r2_in) =
+        solve_circle_tangent(r1, roller_tape_r, 1.0, r2, roller_tape_r, -1.0);
+    let (a_r2_out, a_r3_in, p_r2_out, p_r3_in) =
+        solve_circle_tangent(r2, roller_tape_r, -1.0, r3, roller_tape_r, 1.0);
+    let (a_r3_out, _a_tak, _p_r3_out, p_tak) =
+        solve_circle_tangent(r3, roller_tape_r, 1.0, takeup_c, takeup_r, 1.0);
+
+    let mut pts = Vec::with_capacity(48);
+    pts.push(p_sup);
+    append_tangent_wrap_arc(&mut pts, r1, roller_tape_r, a_r1_in, a_r1_out, 1.0, 12);
+    append_tangent_wrap_arc(&mut pts, r2, roller_tape_r, a_r2_in, a_r2_out, -1.0, 14);
+    append_tangent_wrap_arc(&mut pts, r3, roller_tape_r, a_r3_in, a_r3_out, 1.0, 12);
+    pts.push(p_tak);
+    (pts, p_r2_out, p_r3_in)
 }

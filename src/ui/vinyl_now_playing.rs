@@ -612,7 +612,7 @@ fn paint_stylized_mobile_cassette(
 ) -> (Option<f32>, bool) {
     use crate::ui::vinyl_renderer::{
         apply_left_spool_drag_rewind, cassette_shader_tape_radius, cassette_spool_radii,
-        CASSETTE_TAPE_MAX_R, CASSETTE_TAPE_MIN_R,
+        compute_cassette_tape_path, CASSETTE_TAPE_MAX_R, CASSETTE_TAPE_MIN_R,
     };
 
     let s = m.s;
@@ -638,8 +638,8 @@ fn paint_stylized_mobile_cassette(
     let norm_wound = |w: f32| {
         ((w - CASSETTE_TAPE_MIN_R) / (CASSETTE_TAPE_MAX_R - CASSETTE_TAPE_MIN_R)).clamp(0.0, 1.0)
     };
-    let supply_w01 = norm_wound(right_wound);
-    let takeup_w01 = norm_wound(left_wound);
+    let supply_w01 = norm_wound(left_wound);
+    let takeup_w01 = norm_wound(right_wound);
 
     let supply_tape_norm = cassette_shader_tape_radius(supply_w01);
     let takeup_tape_norm = cassette_shader_tape_radius(takeup_w01);
@@ -660,8 +660,138 @@ fn paint_stylized_mobile_cassette(
         );
     }
 
-    // 1b. Reels first: the tape ribbon is drawn afterwards so it is never
-    //     hidden behind a flange (that hiding showed up as broken tape).
+    // 2. Exact analytical tangent tape ribbon (conforms smoothly to every circular
+    //    guide roller and live wound-tape radius; drawn BEFORE the reels so it feeds
+    //    cleanly underneath the reel rims without ever poking onto the album art).
+    let supply_attach = if vinyl.cassette_full_art { 0.88 } else { supply_tape_norm } * reel_r;
+    let takeup_attach = if vinyl.cassette_full_art { 0.88 } else { takeup_tape_norm } * reel_r;
+    let tape_w = (2.8 * s).max(2.0);
+    let roller_tape_r = roller_r + tape_w * 0.45;
+
+    let (raw_pts, p_r2_out_t, p_r3_in_t) = compute_cassette_tape_path(
+        (supply_c.x, supply_c.y),
+        supply_attach,
+        (r1.x, r1.y),
+        (r2.x, r2.y),
+        (r3.x, r3.y),
+        roller_tape_r,
+        (takeup_c.x, takeup_c.y),
+        takeup_attach,
+    );
+    let tape_pts: Vec<Pos2> = raw_pts.into_iter().map(|(x, y)| Pos2::new(x, y)).collect();
+    let p_r2_out = Pos2::new(p_r2_out_t.0, p_r2_out_t.1);
+    let p_r3_in = Pos2::new(p_r3_in_t.0, p_r3_in_t.1);
+
+    p.add(egui::Shape::line(
+        tape_pts.iter().map(|pt| *pt + Vec2::new(1.5 * s, 2.5 * s)).collect(),
+        Stroke::new(tape_w + 1.4 * s, Color32::from_black_alpha(110)),
+    ));
+    p.add(egui::Shape::line(
+        tape_pts.clone(),
+        Stroke::new(
+            tape_w,
+            if vinyl.cassette_tape_brown {
+                Color32::from_rgb(122, 82, 52)
+            } else {
+                Color32::from_rgb(18, 20, 25)
+            },
+        ),
+    ));
+    p.add(egui::Shape::line(
+        tape_pts,
+        Stroke::new(
+            (0.9 * s).max(0.8),
+            if vinyl.cassette_tape_brown {
+                Color32::from_rgba_unmultiplied(212, 170, 126, 175)
+            } else {
+                Color32::from_rgba_unmultiplied(178, 190, 208, 96)
+            },
+        ),
+    ));
+
+    // 3. Tilted Magnetic Tape Head & Dual Green/Red LED Block along the exact solved r2 -> r3 tangent run.
+    //    Screen coords (+y down): for upward-right `run_dir`, `right_perp = (-run_dir.y, run_dir.x)` points
+    //    RIGHT (toward the upper-right reel), so `-right_perp` points LEFT (outward).
+    let run_dir = (p_r3_in - p_r2_out).normalized();
+    let right_perp = Vec2::new(-run_dir.y, run_dir.x);
+
+    let head_anchor = p_r2_out + (p_r3_in - p_r2_out) * 0.44;
+    let poly = |center: Pos2, half_along: f32, r_min: f32, r_max: f32| -> Vec<Pos2> {
+        vec![
+            center - run_dir * half_along + right_perp * r_min,
+            center + run_dir * half_along + right_perp * r_min,
+            center + run_dir * half_along + right_perp * r_max,
+            center - run_dir * half_along + right_perp * r_max,
+        ]
+    };
+    let hw_along = reel_r * 0.145;
+    // Left slate-silver 2-screw housing (matches photorealistic & Le Sserafim reference)
+    p.add(egui::Shape::convex_polygon(
+        poly(head_anchor, hw_along, -reel_r * 0.19, -tape_w * 0.5),
+        Color32::from_rgb(128, 134, 144),
+        Stroke::new(1.0 * s, Color32::from_rgb(176, 186, 198)),
+    ));
+    for sd in [-0.075 * reel_r, 0.075 * reel_r] {
+        let sc = head_anchor + run_dir * sd - right_perp * (reel_r * 0.125);
+        p.circle_filled(sc, (2.2 * s).max(1.5), Color32::from_rgb(32, 36, 42));
+        p.circle_stroke(sc, (2.2 * s).max(1.5), Stroke::new(0.8 * s, Color32::from_gray(200)));
+    }
+    // Right dark C-bracket + warm champagne/brass magnetic head contact face touching the tape
+    p.add(egui::Shape::convex_polygon(
+        poly(head_anchor, hw_along * 0.96, tape_w * 0.4, reel_r * 0.115),
+        Color32::from_rgb(26, 28, 34),
+        Stroke::new(1.0 * s, Color32::from_rgb(176, 184, 196)),
+    ));
+    p.add(egui::Shape::convex_polygon(
+        poly(head_anchor, hw_along * 0.68, -tape_w * 0.15, reel_r * 0.072),
+        Color32::from_rgb(220, 188, 132),
+        Stroke::new(0.9 * s, Color32::from_rgb(154, 120, 72)),
+    ));
+    p.add(egui::Shape::convex_polygon(
+        poly(head_anchor, hw_along * 0.18, -reel_r * 0.08, -tape_w * 0.5),
+        Color32::from_rgb(28, 30, 36),
+        Stroke::NONE,
+    ));
+
+    // Dual LED housing: glowing green LED on LEFT (-right_perp), dim crimson LED on RIGHT (+right_perp)
+    let led_anchor = p_r2_out + (p_r3_in - p_r2_out) * 0.80;
+    p.add(egui::Shape::convex_polygon(
+        poly(led_anchor, reel_r * 0.062, -reel_r * 0.125, reel_r * 0.090),
+        Color32::from_rgb(22, 24, 30),
+        Stroke::new(1.0 * s, Color32::from_white_alpha(36)),
+    ));
+    let green_pos = led_anchor - right_perp * (reel_r * 0.062);
+    let red_pos = led_anchor + right_perp * (reel_r * 0.044);
+    if is_playing {
+        p.circle_filled(green_pos, reel_r * 0.048, Color32::from_rgba_unmultiplied(56, 232, 110, 54));
+        p.circle_filled(green_pos, reel_r * 0.024, Color32::from_rgb(82, 248, 134));
+    } else {
+        p.circle_filled(green_pos, reel_r * 0.022, Color32::from_rgb(34, 96, 52));
+    }
+    p.circle_filled(red_pos, reel_r * 0.018, Color32::from_rgb(118, 28, 32));
+
+    // 4. Three Rotating Brushed-Silver Guide Rollers (tape wraps cleanly outside `roller_r`)
+    let roller_spin = vinyl.spin_accum_rad * 6.0;
+    for (idx, rc) in [r1, r2, r3].iter().enumerate() {
+        p.circle_filled(*rc + Vec2::new(1.5 * s, 2.5 * s), roller_r * 1.04, Color32::from_black_alpha(95));
+        p.circle_filled(*rc, roller_r, Color32::from_rgb(38, 42, 50));
+        p.circle_filled(*rc, roller_r * 0.86, Color32::from_rgb(174, 180, 190));
+        p.circle_filled(
+            *rc + Vec2::new(-roller_r * 0.16, -roller_r * 0.16),
+            roller_r * 0.52,
+            Color32::from_rgb(224, 229, 238),
+        );
+        for hole in 0..3 {
+            let ha = roller_spin + idx as f32 * 0.7 + hole as f32 * (std::f32::consts::TAU / 3.0);
+            let hp = *rc + Vec2::new(ha.cos(), ha.sin()) * (roller_r * 0.46);
+            p.circle_filled(hp, (roller_r * 0.09).max(1.0), Color32::from_rgb(48, 52, 62));
+        }
+        p.circle_filled(*rc, (roller_r * 0.19).max(1.5), Color32::from_rgb(22, 25, 31));
+        p.circle_stroke(*rc, roller_r * 0.86, Stroke::new(0.9 * s, Color32::from_white_alpha(75)));
+    }
+
+    // 5. OpenGL 3.3 Core Reels (drawn AFTER the tape ribbon so the strand emerges cleanly
+    //    from underneath the reel flanges with zero broken ends or overlap on the cover art)
     let supply_rect = Rect::from_center_size(supply_c, Vec2::splat(reel_r * 2.0));
     let takeup_rect = Rect::from_center_size(takeup_c, Vec2::splat(reel_r * 2.0));
     vinyl.paint_cassette_reel_in_rect(
@@ -684,121 +814,6 @@ fn paint_stylized_mobile_cassette(
         album_cols,
         album_gl_tex,
     );
-
-    // 1c. Guide rollers before the strand: a roller drawn over the tape
-    //     looked like a broken tape end.
-    let roller_spin = vinyl.spin_accum_rad * 6.0;
-    for (idx, rc) in [r1, r2, r3].iter().enumerate() {
-        p.circle_filled(*rc + Vec2::new(1.5 * s, 2.5 * s), roller_r * 1.06, Color32::from_black_alpha(95));
-        p.circle_filled(*rc, roller_r, Color32::from_rgb(36, 40, 48));
-        p.circle_filled(*rc, roller_r * 0.84, Color32::from_rgb(186, 192, 202));
-        p.circle_filled(
-            *rc + Vec2::new(-roller_r * 0.18, -roller_r * 0.18),
-            roller_r * 0.48,
-            Color32::from_rgb(222, 227, 235),
-        );
-        for hole in 0..3 {
-            let ha = roller_spin + idx as f32 * 0.7 + hole as f32 * (std::f32::consts::TAU / 3.0);
-            let hp = *rc + Vec2::new(ha.cos(), ha.sin()) * (roller_r * 0.50);
-            p.circle_filled(hp, (roller_r * 0.13).max(1.2), Color32::from_rgb(38, 42, 50));
-        }
-        p.circle_filled(*rc, (roller_r * 0.22).max(1.6), Color32::from_rgb(22, 25, 31));
-        p.circle_stroke(*rc, roller_r * 0.84, Stroke::new(0.9 * s, Color32::from_white_alpha(65)));
-    }
-
-    // 2. Tape ribbon: wraps each roller tangentially (the same path the 9:16
-    //    snippet uses), so no segment is left dangling past a roller.
-    let supply_attach = if vinyl.cassette_full_art { 0.94 } else { supply_tape_norm } * reel_r;
-    let takeup_attach = if vinyl.cassette_full_art { 0.94 } else { takeup_tape_norm } * reel_r;
-
-    // Endpoints of the r2 -> r3 run, kept for the head / LED block below.
-    let p_r2_out = r2 + Vec2::new(roller_r * 0.92, -roller_r * 0.34);
-    let p_r3_in = r3 + Vec2::new(roller_r * 0.88, roller_r * 0.36);
-
-    let p_supply_out = supply_c + Vec2::new(-0.385, -0.923) * supply_attach;
-    let p_takeup_in = takeup_c + Vec2::new(-0.482, -0.876) * takeup_attach;
-
-    let tr = roller_r + 2.5 * s;
-    let push_arc = |out: &mut Vec<Pos2>, center: Pos2, rad: f32, deg0: f32, deg1: f32, steps: usize| {
-        for i in 0..=steps {
-            let a = (deg0 + (deg1 - deg0) * (i as f32 / steps as f32)).to_radians();
-            out.push(center + Vec2::new(a.cos() * rad, a.sin() * rad));
-        }
-    };
-    let mut tape_pts: Vec<Pos2> = vec![p_supply_out];
-    push_arc(&mut tape_pts, r1, tr, -172.0, -104.0, 10);
-    push_arc(&mut tape_pts, r2, tr, 104.0, 14.0, 12);
-    push_arc(&mut tape_pts, r3, tr, -166.0, -114.0, 10);
-    tape_pts.push(p_takeup_in);
-    let tape_w = (2.8 * s).max(2.0);
-    p.add(egui::Shape::line(
-        tape_pts.iter().map(|pt| *pt + Vec2::new(1.5 * s, 2.5 * s)).collect(),
-        Stroke::new(tape_w + 1.4 * s, Color32::from_black_alpha(110)),
-    ));
-    p.add(egui::Shape::line(
-        tape_pts.clone(),
-        Stroke::new(tape_w, if vinyl.cassette_tape_brown { Color32::from_rgb(94, 62, 38) } else { Color32::from_rgb(18, 20, 25) }),
-    ));
-    p.add(egui::Shape::line(
-        tape_pts,
-        Stroke::new((0.9 * s).max(0.8), if vinyl.cassette_tape_brown { Color32::from_rgba_unmultiplied(212, 170, 126, 160) } else { Color32::from_rgba_unmultiplied(178, 190, 208, 96) }),
-    ));
-
-    // 3. Tilted Magnetic Tape Head & Dual Green/Red LED Block along the r2 -> r3 run
-    let run_dir = (p_r3_in - p_r2_out).normalized();
-    let run_perp = Vec2::new(-run_dir.y, run_dir.x);
-
-    let head_anchor = p_r2_out + (p_r3_in - p_r2_out) * 0.42;
-    let poly = |center: Pos2, half_along: f32, out_min: f32, out_max: f32| -> Vec<Pos2> {
-        vec![
-            center - run_dir * half_along + run_perp * out_min,
-            center + run_dir * half_along + run_perp * out_min,
-            center + run_dir * half_along + run_perp * out_max,
-            center - run_dir * half_along + run_perp * out_max,
-        ]
-    };
-    let hw_along = reel_r * 0.145;
-    p.add(egui::Shape::convex_polygon(
-        poly(head_anchor, hw_along, tape_w * 0.5, reel_r * 0.19),
-        Color32::from_rgb(118, 126, 136),
-        Stroke::new(1.0 * s, Color32::from_rgb(176, 186, 198)),
-    ));
-    for sd in [-0.075 * reel_r, 0.075 * reel_r] {
-        let sc = head_anchor + run_dir * sd + run_perp * (reel_r * 0.125);
-        p.circle_filled(sc, (2.2 * s).max(1.5), Color32::from_rgb(32, 36, 42));
-        p.circle_stroke(sc, (2.2 * s).max(1.5), Stroke::new(0.8 * s, Color32::from_gray(195)));
-    }
-    p.add(egui::Shape::convex_polygon(
-        poly(head_anchor, hw_along * 0.92, -reel_r * 0.135, -tape_w * 0.4),
-        Color32::from_rgb(34, 37, 44),
-        Stroke::new(1.0 * s, Color32::from_rgb(165, 174, 186)),
-    ));
-    p.add(egui::Shape::convex_polygon(
-        poly(head_anchor, hw_along * 0.66, -reel_r * 0.105, -tape_w * 0.45),
-        Color32::from_rgb(208, 148, 72),
-        Stroke::new(0.9 * s, Color32::from_rgb(242, 204, 138)),
-    ));
-    p.add(egui::Shape::convex_polygon(
-        poly(head_anchor, hw_along * 0.24, -reel_r * 0.03, reel_r * 0.08),
-        Color32::from_rgb(220, 226, 234),
-        Stroke::NONE,
-    ));
-
-    let led_anchor = p_r2_out + (p_r3_in - p_r2_out) * 0.78;
-    p.add(egui::Shape::convex_polygon(
-        poly(led_anchor, reel_r * 0.065, -reel_r * 0.085, reel_r * 0.125),
-        Color32::from_rgb(20, 23, 29),
-        Stroke::new(1.0 * s, Color32::from_white_alpha(28)),
-    ));
-    let green_pos = led_anchor + run_perp * (reel_r * 0.065);
-    let red_pos = led_anchor - run_perp * (reel_r * 0.045);
-    if is_playing {
-        p.circle_filled(green_pos, reel_r * 0.048, Color32::from_rgba_unmultiplied(56, 232, 110, 54));
-        p.circle_filled(green_pos, reel_r * 0.024, Color32::from_rgb(76, 248, 128));
-    } else {
-        p.circle_filled(green_pos, reel_r * 0.022, Color32::from_rgb(34, 96, 52));
-    }
-    p.circle_filled(red_pos, reel_r * 0.018, Color32::from_rgb(118, 28, 32));
 
     // 5. Supply Reel Drag-to-Rewind (25% per CCW turn) + Click Either Reel for Appearance Modal
     let seek_id = ui.id().with("cassette_seek");
@@ -888,8 +903,8 @@ fn paint_photorealistic_cassette(
     // reels reads as two mechanisms instead of one cassette.
     let reel_spin = vinyl.spin_accum_rad * 2.5;
     for (sx, sy, wound) in [
-        (745.0_f32, 747.0_f32, right_wound),
-        (1934.0, 745.0, left_wound),
+        (745.0_f32, 747.0_f32, left_wound),
+        (1934.0, 745.0, right_wound),
     ] {
         let c = spool_pos(sx, sy);
         let spin = reel_spin;

@@ -2427,7 +2427,11 @@ BgTaskResult::HostTrackResolved {
  .library
  .tracks
  .iter()
- .filter(|t| t.file_path.is_some() && t.id != seed.id)
+ .filter(|t| {
+ t.file_path.is_some()
+ && t.media_kind == rechord_pc::library::MediaKind::Audio
+ && t.id != seed.id
+ })
  .map(|t| {
  let mut score = 0u8;
  if primary_artist_name(&t.artist).eq_ignore_ascii_case(&seed_artist) { score += 3; }
@@ -2487,6 +2491,15 @@ BgTaskResult::HostTrackResolved {
  };
  // User-selected auto-fill source: local-only avoids any streaming entry.
  if self.config.queue_autofill_source == rechord_pc::storage::persistence::QueueAutofillSource::LocalFiles {
+ // Fire at most once per seed (prevents 60 FPS full-library clone/sort storms
+ // when the library is already queued, and avoids hijacking short local albums).
+ if self.rec_chain_seed_id == seed.id && !force {
+ return;
+ }
+ if !force && self.player.queue.len() > 1 && self.rec_chain_added == 0 {
+ self.rec_chain_seed_id = seed.id.clone();
+ return;
+ }
  self.fill_queue_from_local_library(&seed);
  return;
  }
@@ -6061,6 +6074,7 @@ impl eframe::App for ReChordApp {
  self.vinyl.custom_color,
  self.vinyl.photorealistic,
  self.vinyl.cassette_full_art,
+ self.vinyl.cassette_tape_brown,
  );
  show_vinyl_appearance_modal(
  ctx,
@@ -6144,6 +6158,7 @@ impl eframe::App for ReChordApp {
  self.vinyl.custom_color,
  self.vinyl.photorealistic,
  self.vinyl.cassette_full_art,
+ self.vinyl.cassette_tape_brown,
  ) != before_finish
  {
  self.persist_config();

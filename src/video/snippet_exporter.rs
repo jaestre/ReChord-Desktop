@@ -5,6 +5,10 @@ use image::{imageops, Rgba, RgbaImage};
 
 use crate::library::{extract_cover_art_bytes, upgrade_artwork_url, TrackEntry};
 use crate::platform::process_utils::hidden_command;
+use crate::ui::vinyl_renderer::{
+    cassette_shader_tape_radius, cassette_spool_radii, compute_cassette_tape_path,
+    solve_circle_tangent, CASSETTE_TAPE_MAX_R, CASSETTE_TAPE_MIN_R,
+};
 
 pub const STORY_WIDTH: u32 = 1080;
 pub const STORY_HEIGHT: u32 = 1920;
@@ -632,7 +636,7 @@ fn build_cassette_reel_photo_sprite(
     art_img: Option<&RgbaImage>,
     radius: f32,
     full_art: bool,
-    is_takeup: bool,
+    tape_r_norm: f32,
     rot_offset: f32,
     accent: [u8; 3],
     tape_brown: bool,
@@ -648,7 +652,7 @@ fn build_cassette_reel_photo_sprite(
     let period = std::f32::consts::TAU / 3.0;
     let win_center = std::f32::consts::TAU / 6.0;
     let win_half = 38.0_f32.to_radians(); // 76 deg open cutout window, 44 deg solid flange spoke
-    let tape_r_norm = if is_takeup { 0.79 } else { 0.90 };
+    let tape_r_norm = tape_r_norm.clamp(0.47, 0.91);
 
     for y in 0..side {
         for x in 0..side {
@@ -787,7 +791,7 @@ fn build_cassette_reel_simple_sprite(
     art_img: Option<&RgbaImage>,
     radius: f32,
     full_art: bool,
-    is_takeup: bool,
+    _is_takeup: bool,
     rot_offset: f32,
     accent: [u8; 3],
     tape_brown: bool,
@@ -1055,41 +1059,52 @@ fn draw_tonearm_on_fg(fg: &mut RgbaImage, disc_cx: f32, disc_cy: f32, disc_r: f3
 // ==============================================================================
 // 5. SIMPLE CASSETTE TAPE FEEDER — EXACT LE SSERAFIM TANGENT-ARC FEEDER
 // ==============================================================================
-fn draw_cassette_guides_on_bg(bg: &mut RgbaImage, supply_c: (f32, f32), takeup_c: (f32, f32), reel_r: f32) {
+fn draw_cassette_guides_on_bg(
+    bg: &mut RgbaImage,
+    supply_c: (f32, f32),
+    takeup_c: (f32, f32),
+    reel_r: f32,
+    supply_tape_r: f32,
+    takeup_tape_r: f32,
+    tape_brown: bool,
+) {
     let r1 = (78.0f32, 514.0f32);
     let r2 = (268.0f32, 424.0f32);
     let r3 = (398.0f32, 152.0f32);
     let rr = 26.0f32;
     let tr = rr + 2.5;
 
-    let push_arc = |out: &mut Vec<(f32, f32)>, center: (f32, f32), rad: f32, deg0: f32, deg1: f32, steps: usize| {
-        for i in 0..=steps {
-            let a = (deg0 + (deg1 - deg0) * (i as f32 / steps as f32)).to_radians();
-            out.push((center.0 + a.cos() * rad, center.1 + a.sin() * rad));
-        }
+    let (pts, p_run0, p_run1) = compute_cassette_tape_path(
+        supply_c,
+        supply_tape_r.min(reel_r * 0.91),
+        r1,
+        r2,
+        r3,
+        tr,
+        takeup_c,
+        takeup_tape_r.min(reel_r * 0.91),
+    );
+
+    let (tape_edge, tape_mid, tape_hi) = if tape_brown {
+        (
+            Rgba([42, 26, 18, 255]),
+            Rgba([148, 106, 70, 255]),
+            Rgba([212, 170, 126, 200]),
+        )
+    } else {
+        (
+            Rgba([14, 16, 22, 255]),
+            Rgba([34, 38, 46, 255]),
+            Rgba([172, 184, 202, 125]),
+        )
     };
-
-    let sup_start = (supply_c.0 - reel_r * 0.38, supply_c.1 - reel_r * 0.91);
-    let tak_end = (takeup_c.0 - reel_r * 0.48, takeup_c.1 - reel_r * 0.87);
-
-    let mut pts = Vec::with_capacity(40);
-    pts.push(sup_start);
-    push_arc(&mut pts, r1, tr, -172.0, -104.0, 10);
-    push_arc(&mut pts, r2, tr, 104.0, 14.0, 12);
-    push_arc(&mut pts, r3, tr, -166.0, -114.0, 10);
-    pts.push(tak_end);
 
     for w in pts.windows(2) {
         draw_aa_segment(bg, w[0].0 + 3.5, w[0].1 + 5.0, w[1].0 + 3.5, w[1].1 + 5.0, 6.5, Rgba([0, 0, 0, 115]));
-        draw_aa_segment(bg, w[0].0, w[0].1, w[1].0, w[1].1, 5.2, Rgba([42, 26, 18, 255]));
-        draw_aa_segment(bg, w[0].0, w[0].1, w[1].0, w[1].1, 3.5, Rgba([148, 106, 70, 255]));
-        draw_aa_segment(bg, w[0].0 - 0.7, w[0].1 - 0.7, w[1].0 - 0.7, w[1].1 - 0.7, 1.2, Rgba([212, 170, 126, 200]));
+        draw_aa_segment(bg, w[0].0, w[0].1, w[1].0, w[1].1, 5.2, tape_edge);
+        draw_aa_segment(bg, w[0].0, w[0].1, w[1].0, w[1].1, 3.5, tape_mid);
+        draw_aa_segment(bg, w[0].0 - 0.7, w[0].1 - 0.7, w[1].0 - 0.7, w[1].1 - 0.7, 1.2, tape_hi);
     }
-
-    let a_r2 = 14.0_f32.to_radians();
-    let a_r3 = (-166.0_f32).to_radians();
-    let p_run0 = (r2.0 + a_r2.cos() * tr, r2.1 + a_r2.sin() * tr);
-    let p_run1 = (r3.0 + a_r3.cos() * tr, r3.1 + a_r3.sin() * tr);
     let rdx = p_run1.0 - p_run0.0;
     let rdy = p_run1.1 - p_run0.1;
     let rlen = rdx.hypot(rdy).max(1.0);
@@ -1184,7 +1199,15 @@ fn draw_photorealistic_cassette_feeder_on_bg(
     supply_c: (f32, f32),
     takeup_c: (f32, f32),
     reel_r: f32,
+    supply_tape_r: f32,
+    takeup_tape_r: f32,
+    tape_brown: bool,
 ) {
+    // Exact measured guide-roller axle centers in `flanges_mechanism.png` (2048x1152)
+    const LEFT_ROLLER_SRC: (f32, f32) = (831.5, 198.0);
+    const RIGHT_ROLLER_SRC: (f32, f32) = (1302.0, 135.8);
+    const ROLLER_OUTER_R_SRC: f32 = 28.0;
+
     let src_cx = 1031.5f32;
     let src_cy = 223.5f32;
     let dst_cx = 235.0f32;
@@ -1198,15 +1221,48 @@ fn draw_photorealistic_cassette_feeder_on_bg(
         (dst_cx + dx * cr - dy * sr, dst_cy + dx * sr + dy * cr)
     };
 
-    let left_roller = map_pt(756.9, 215.2);
-    let right_roller = map_pt(1294.7, 144.4);
-    let sup_attach = (supply_c.0 - reel_r * 0.42, supply_c.1 - reel_r * 0.89);
-    let tak_attach = (takeup_c.0 - reel_r * 0.48, takeup_c.1 - reel_r * 0.86);
+    // Exact external circle-to-circle tangents from supply reel -> left guide roller
+    // and from right guide roller -> take-up reel (zero breaks, zero stubs, zero forks).
+    let left_roller_dst = map_pt(LEFT_ROLLER_SRC.0, LEFT_ROLLER_SRC.1);
+    let right_roller_dst = map_pt(RIGHT_ROLLER_SRC.0, RIGHT_ROLLER_SRC.1);
+    let roller_r_dst = ROLLER_OUTER_R_SRC * scale;
 
-    draw_aa_segment(bg, sup_attach.0 + 2.0, sup_attach.1 + 4.0, left_roller.0 - 16.0, left_roller.1 + 4.0, 7.0, Rgba([0, 0, 0, 115]));
-    draw_aa_segment(bg, sup_attach.0, sup_attach.1, left_roller.0 - 16.0, left_roller.1, 4.8, Rgba([44, 30, 22, 248]));
-    draw_aa_segment(bg, right_roller.0 + 8.0, right_roller.1 - 10.0, tak_attach.0 + 2.0, tak_attach.1 + 4.0, 7.0, Rgba([0, 0, 0, 115]));
-    draw_aa_segment(bg, right_roller.0 + 8.0, right_roller.1 - 14.0, tak_attach.0, tak_attach.1, 4.8, Rgba([44, 30, 22, 248]));
+    let (_a0, _a1, p_sup, p_lr) = solve_circle_tangent(
+        supply_c,
+        supply_tape_r.min(reel_r * 0.90),
+        1.0,
+        left_roller_dst,
+        roller_r_dst,
+        1.0,
+    );
+    let (_b0, _b1, p_rr, p_tak) = solve_circle_tangent(
+        right_roller_dst,
+        roller_r_dst,
+        1.0,
+        takeup_c,
+        takeup_tape_r.min(reel_r * 0.90),
+        1.0,
+    );
+
+    // Extend tangent endpoints a couple pixels into each roller brass groove so they tuck cleanly under the roller cap
+    let tuck_into = |a: (f32, f32), b: (f32, f32), ext: f32| -> (f32, f32) {
+        let d = (b.0 - a.0).hypot(b.1 - a.1).max(1.0);
+        (b.0 + (b.0 - a.0) / d * ext, b.1 + (b.1 - a.1) / d * ext)
+    };
+    let p_lr_tucked = tuck_into(p_sup, p_lr, 6.0);
+    let p_rr_tucked = tuck_into(p_tak, p_rr, 6.0);
+
+    let (tape_main, tape_hi) = if tape_brown {
+        (Rgba([54, 34, 22, 250]), Rgba([164, 118, 78, 175]))
+    } else {
+        (Rgba([22, 24, 30, 250]), Rgba([128, 138, 152, 135]))
+    };
+
+    for (p0, p1) in [(p_sup, p_lr_tucked), (p_rr_tucked, p_tak)] {
+        draw_aa_segment(bg, p0.0 + 2.5, p0.1 + 4.0, p1.0 + 2.5, p1.1 + 4.0, 7.0, Rgba([0, 0, 0, 115]));
+        draw_aa_segment(bg, p0.0, p0.1, p1.0, p1.1, 4.8, tape_main);
+        draw_aa_segment(bg, p0.0 - 0.6, p0.1 - 0.6, p1.0 - 0.6, p1.1 - 0.6, 1.3, tape_hi);
+    }
 
     if let Ok(dyn_img) = image::load_from_memory(FLANGES_MECHANISM_PNG) {
         let src = dyn_img.to_rgba8();
@@ -1224,6 +1280,15 @@ fn draw_photorealistic_cassette_feeder_on_bg(
                 let sx = src_cx + dx * cr + dy * sr;
                 let sy = src_cy - dx * sr + dy * cr;
                 if sx >= 715.0 && sx <= 1355.0 && sy >= 98.0 && sy <= 355.0 && sx < iw - 2.0 && sy < ih - 2.0 {
+                    // Trim ONLY the photographed outer tape stubs outside the left/right guide roller rims
+                    // so they never fork or dangle next to our exact tangent ribbons.
+                    let dl_roller2 = (sx - LEFT_ROLLER_SRC.0).powi(2) + (sy - LEFT_ROLLER_SRC.1).powi(2);
+                    let dr_roller2 = (sx - RIGHT_ROLLER_SRC.0).powi(2) + (sy - RIGHT_ROLLER_SRC.1).powi(2);
+                    let in_left_stub = sx < 825.0 && sy < 252.0 && dl_roller2 > 30.5_f32.powi(2);
+                    let in_right_stub = sx > 1302.0 && sy < 175.0 && dr_roller2 > 31.5_f32.powi(2);
+                    if in_left_stub || in_right_stub {
+                        continue;
+                    }
                     let dl2 = (sx - lc.0).powi(2) + (sy - lc.1).powi(2);
                     let dr2 = (sx - rc.0).powi(2) + (sy - rc.1).powi(2);
                     if dl2 > excl_r2 && dr2 > excl_r2 {
@@ -1361,7 +1426,7 @@ fn draw_player_chrome_and_text(fg: &mut RgbaImage, req: &SnippetExportRequest) {
 
     if !req.lyric_line.trim().is_empty() && req.frame_style != SnippetFrameStyle::Poster {
         let preview = format!("{} \u{203a}", req.lyric_line.trim());
-        draw_text_line(fg, &stack_reg, &preview, left_x, 1682.0, 25.0, max_meta_w, white_hi, false);
+        draw_text_line(fg, &stack_reg, &preview, left_x, 1684.0, 24.0, max_meta_w, white_hi, false);
     }
 
     // 3. Clean Horizontal Playback Seek Bar (standardized at y=1746)
@@ -1483,14 +1548,39 @@ fn build_story_layers(
             let supply_c = (CASSETTE_SUPPLY_CX as f32, CASSETTE_SUPPLY_CY as f32);
             draw_aa_disc(&mut bg, takeup_c.0 + 8.0, takeup_c.1 + 14.0, reel_r + 6.0, Rgba([0, 0, 0, 125]));
             draw_aa_disc(&mut bg, supply_c.0 + 8.0, supply_c.1 + 14.0, reel_r + 6.0, Rgba([0, 0, 0, 125]));
+            let (left_w, right_w) = cassette_spool_radii(req.progress_01);
+            let norm_w = |w: f32| {
+                ((w - CASSETTE_TAPE_MIN_R) / (CASSETTE_TAPE_MAX_R - CASSETTE_TAPE_MIN_R)).clamp(0.0, 1.0)
+            };
+            let sup_tape_norm = cassette_shader_tape_radius(norm_w(left_w));
+            let tak_tape_norm = cassette_shader_tape_radius(norm_w(right_w));
+            let sup_attach_r = if req.cassette_full_art { 0.88 } else { sup_tape_norm } * reel_r;
+            let tak_attach_r = if req.cassette_full_art { 0.88 } else { tak_tape_norm } * reel_r;
+
             let (wh_tak, wh_sup) = if req.photorealistic_tonearm {
-                draw_photorealistic_cassette_feeder_on_bg(&mut bg, supply_c, takeup_c, reel_r);
+                draw_photorealistic_cassette_feeder_on_bg(
+                    &mut bg,
+                    supply_c,
+                    takeup_c,
+                    reel_r,
+                    sup_attach_r,
+                    tak_attach_r,
+                    req.cassette_tape_brown,
+                );
                 (
-                    build_cassette_reel_photo_sprite(art_img, reel_r, req.cassette_full_art, true, 0.22, req.accent_rgb, req.cassette_tape_brown),
-                    build_cassette_reel_photo_sprite(art_img, reel_r, req.cassette_full_art, false, 0.22, req.accent_rgb, req.cassette_tape_brown),
+                    build_cassette_reel_photo_sprite(art_img, reel_r, req.cassette_full_art, tak_tape_norm, 0.22, req.accent_rgb, req.cassette_tape_brown),
+                    build_cassette_reel_photo_sprite(art_img, reel_r, req.cassette_full_art, sup_tape_norm, 0.22, req.accent_rgb, req.cassette_tape_brown),
                 )
             } else {
-                draw_cassette_guides_on_bg(&mut bg, supply_c, takeup_c, reel_r);
+                draw_cassette_guides_on_bg(
+                    &mut bg,
+                    supply_c,
+                    takeup_c,
+                    reel_r,
+                    sup_attach_r,
+                    tak_attach_r,
+                    req.cassette_tape_brown,
+                );
                 (
                     build_cassette_reel_simple_sprite(art_img, reel_r, req.cassette_full_art, true, 0.22, req.accent_rgb, req.cassette_tape_brown),
                     build_cassette_reel_simple_sprite(art_img, reel_r, req.cassette_full_art, false, 0.22, req.accent_rgb, req.cassette_tape_brown),
