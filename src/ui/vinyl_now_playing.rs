@@ -685,6 +685,27 @@ fn paint_stylized_mobile_cassette(
         album_gl_tex,
     );
 
+    // 1c. Guide rollers before the strand: a roller drawn over the tape
+    //     looked like a broken tape end.
+    let roller_spin = vinyl.spin_accum_rad * 6.0;
+    for (idx, rc) in [r1, r2, r3].iter().enumerate() {
+        p.circle_filled(*rc + Vec2::new(1.5 * s, 2.5 * s), roller_r * 1.06, Color32::from_black_alpha(95));
+        p.circle_filled(*rc, roller_r, Color32::from_rgb(36, 40, 48));
+        p.circle_filled(*rc, roller_r * 0.84, Color32::from_rgb(186, 192, 202));
+        p.circle_filled(
+            *rc + Vec2::new(-roller_r * 0.18, -roller_r * 0.18),
+            roller_r * 0.48,
+            Color32::from_rgb(222, 227, 235),
+        );
+        for hole in 0..3 {
+            let ha = roller_spin + idx as f32 * 0.7 + hole as f32 * (std::f32::consts::TAU / 3.0);
+            let hp = *rc + Vec2::new(ha.cos(), ha.sin()) * (roller_r * 0.50);
+            p.circle_filled(hp, (roller_r * 0.13).max(1.2), Color32::from_rgb(38, 42, 50));
+        }
+        p.circle_filled(*rc, (roller_r * 0.22).max(1.6), Color32::from_rgb(22, 25, 31));
+        p.circle_stroke(*rc, roller_r * 0.84, Stroke::new(0.9 * s, Color32::from_white_alpha(65)));
+    }
+
     // 2. Matte-black magnetic tape ribbon anchored to the live wound-tape pack radii
     //    (drawn BEFORE the GPU reels so the strand feeds cleanly underneath the reel rims!)
     let supply_attach = if vinyl.cassette_full_art { 0.94 } else { supply_tape_norm } * reel_r;
@@ -778,26 +799,6 @@ fn paint_stylized_mobile_cassette(
         p.circle_filled(green_pos, reel_r * 0.022, Color32::from_rgb(34, 96, 52));
     }
     p.circle_filled(red_pos, reel_r * 0.018, Color32::from_rgb(118, 28, 32));
-
-    // 4. Three Rotating Pinholed Guide Rollers
-    let roller_spin = vinyl.spin_accum_rad * 6.0;
-    for (idx, rc) in [r1, r2, r3].iter().enumerate() {
-        p.circle_filled(*rc + Vec2::new(1.5 * s, 2.5 * s), roller_r * 1.06, Color32::from_black_alpha(95));
-        p.circle_filled(*rc, roller_r, Color32::from_rgb(36, 40, 48));
-        p.circle_filled(*rc, roller_r * 0.84, Color32::from_rgb(186, 192, 202));
-        p.circle_filled(
-            *rc + Vec2::new(-roller_r * 0.18, -roller_r * 0.18),
-            roller_r * 0.48,
-            Color32::from_rgb(222, 227, 235),
-        );
-        for hole in 0..3 {
-            let ha = roller_spin + idx as f32 * 0.7 + hole as f32 * (std::f32::consts::TAU / 3.0);
-            let hp = *rc + Vec2::new(ha.cos(), ha.sin()) * (roller_r * 0.50);
-            p.circle_filled(hp, (roller_r * 0.13).max(1.2), Color32::from_rgb(38, 42, 50));
-        }
-        p.circle_filled(*rc, (roller_r * 0.22).max(1.6), Color32::from_rgb(22, 25, 31));
-        p.circle_stroke(*rc, roller_r * 0.84, Stroke::new(0.9 * s, Color32::from_white_alpha(65)));
-    }
 
     // 5. Supply Reel Drag-to-Rewind (25% per CCW turn) + Click Either Reel for Appearance Modal
     let seek_id = ui.id().with("cassette_seek");

@@ -100,6 +100,21 @@ pub fn reveal_in_file_manager(path: &std::path::Path) {
             .strip_prefix(r"\?\")
             .unwrap_or(&raw)
             .replace('/', "\\");
+        // Reuse: an Explorer window already opened for this folder by this
+        // process is not duplicated (clipping several times used to spawn one
+        // window per clip).
+        let folder = if resolved.is_dir() {
+            clean.clone()
+        } else {
+            resolved.parent().map(|p| p.to_string_lossy().strip_prefix(r"\?\").unwrap_or(&p.to_string_lossy()).replace('/', "\\")).unwrap_or_else(|| clean.clone())
+        };
+        static LAST_FOLDER: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+        if let Ok(mut last) = LAST_FOLDER.lock() {
+            if last.as_deref() == Some(folder.as_str()) {
+                return;
+            }
+            *last = Some(folder);
+        }
         if resolved.is_file() {
             let _ = Command::new("explorer.exe")
                 .raw_arg(format!("/select,\"{clean}\""))

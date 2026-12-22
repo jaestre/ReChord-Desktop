@@ -2419,6 +2419,36 @@ BgTaskResult::HostTrackResolved {
  self.maybe_start_recommendations_ex(start_immediately_if_stopped, false);
  }
 
+ /// Auto-fills the Play Queue from the local Media Library only: same artist
+ /// first, then same genre, then the rest of the library.
+ fn fill_queue_from_local_library(&mut self, seed: &TrackEntry) {
+ let seed_artist = primary_artist_name(&seed.artist).to_lowercase();
+ let mut pool: Vec<(u8, TrackEntry)> = self
+ .library
+ .tracks
+ .iter()
+ .filter(|t| t.file_path.is_some() && t.id != seed.id)
+ .map(|t| {
+ let mut score = 0u8;
+ if primary_artist_name(&t.artist).eq_ignore_ascii_case(&seed_artist) { score += 3; }
+ if !t.genre.is_empty() && t.genre.eq_ignore_ascii_case(&seed.genre) { score += 2; }
+ if !t.album.is_empty() && t.album.eq_ignore_ascii_case(&seed.album) { score += 1; }
+ (score, t.clone())
+ })
+ .collect();
+ // Highest match first; equal scores keep a stable, library-order spread.
+ pool.sort_by(|a, b| b.0.cmp(&a.0));
+ let mut added = 0usize;
+ for (_, t) in pool {
+ if added >= 49 { break; }
+ if self.player.queue.iter().any(|q| q.id == t.id) { continue; }
+ self.player.enqueue_back(t);
+ added += 1;
+ }
+ self.rec_chain_seed_id = seed.id.clone();
+ self.rec_chain_added += added;
+ }
+
  /// Prefer the local library copy of a recommended song over its internet
  /// stream: matching by title + primary artist, a stream entry is replaced
  /// with the local file entry when the library owns it.
@@ -2455,6 +2485,11 @@ BgTaskResult::HostTrackResolved {
  let Some(seed) = self.player.queue.first().cloned() else {
  return;
  };
+ // User-selected auto-fill source: local-only avoids any streaming entry.
+ if self.config.queue_autofill_source == rechord_pc::storage::persistence::QueueAutofillSource::LocalFiles {
+ self.fill_queue_from_local_library(&seed);
+ return;
+ }
  if !force && !Self::is_stream_seed_eligible(&seed) {
  return;
  }
