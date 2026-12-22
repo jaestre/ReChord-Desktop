@@ -46,7 +46,7 @@ pub fn layout_menu(
                     for (label, lay) in [
                         ("Vinyl", PlayerLayout::Vinyl),
                         ("Poster", PlayerLayout::Poster),
-                        ("Cassette", PlayerLayout::Cassette),
+                        ("Tape reel", PlayerLayout::Cassette),
                     ] {
                         let active = current == lay;
                         let (r, rsp) = ui.allocate_exact_size(
@@ -115,7 +115,7 @@ pub fn layout_menu_with_cassette_mode(
                 for (label, lay) in [
                     ("Vinyl", PlayerLayout::Vinyl),
                     ("Poster", PlayerLayout::Poster),
-                    ("Cassette", PlayerLayout::Cassette),
+                    ("Tape reel", PlayerLayout::Cassette),
                 ] {
                     let active = current == lay;
                     let (r, rsp) = ui.allocate_exact_size(
@@ -148,7 +148,7 @@ pub fn layout_menu_with_cassette_mode(
                     }
                     // Nest the two cassette face modes under Cassette.
                     if lay == PlayerLayout::Cassette {
-                        for (fa, sub) in [(false, "Spools (partial art)"), (true, "Full Art")] {
+                        for (fa, sub) in [(false, "Reel"), (true, "Full Art")] {
                             let sub_active = current == PlayerLayout::Cassette && cassette_full_art == fa;
                             let (sr, ssp) = ui.allocate_exact_size(
                                 egui::Vec2::new(ui.available_width(), 24.0),

@@ -42,6 +42,8 @@ pub struct SnippetExportRequest {
     pub volume_01: f32,
     pub vinyl_full_art: bool,
     pub cassette_full_art: bool,
+    /// Tape colour in the snippet's tape-reel frame: false = black, true = brown.
+    pub cassette_tape_brown: bool,
     pub photorealistic_tonearm: bool,
     pub is_playing: bool,
     pub is_liked: bool,
@@ -633,6 +635,7 @@ fn build_cassette_reel_photo_sprite(
     is_takeup: bool,
     rot_offset: f32,
     accent: [u8; 3],
+    tape_brown: bool,
 ) -> RgbaImage {
     let side = (radius * 2.0 + 8.0).ceil() as u32;
     let c = side as f32 * 0.5;
@@ -701,12 +704,17 @@ fn build_cassette_reel_photo_sprite(
                     + 0.42 * ((r_norm - 0.452) / 0.45).clamp(0.0, 1.0)
                     + ((angle * 2.0 - 0.62).cos().max(0.0)).powi(5) * 0.35;
                 let l_val = (18.0 + fine_band * 24.0 + ring_hash * 14.0) * tape_sheen;
-                let mut tape_rgb = [l_val, l_val * 1.02, l_val * 1.08];
+                let mut tape_rgb = if tape_brown {
+                    [l_val * 1.18, l_val * 0.94, l_val * 0.74]
+                } else {
+                    [l_val, l_val * 1.02, l_val * 1.08]
+                };
 
                 let lip = (1.0 - (r_norm - (tape_r_norm - 0.005)).abs() / 0.007).clamp(0.0, 1.0) * 0.55;
-                tape_rgb[0] = tape_rgb[0] * (1.0 - lip) + 156.0 * lip;
-                tape_rgb[1] = tape_rgb[1] * (1.0 - lip) + 162.0 * lip;
-                tape_rgb[2] = tape_rgb[2] * (1.0 - lip) + 174.0 * lip;
+                let lip_col = if tape_brown { [196.0, 168.0, 128.0] } else { [156.0, 162.0, 174.0] };
+                tape_rgb[0] = tape_rgb[0] * (1.0 - lip) + lip_col[0] * lip;
+                tape_rgb[1] = tape_rgb[1] * (1.0 - lip) + lip_col[1] * lip;
+                tape_rgb[2] = tape_rgb[2] * (1.0 - lip) + lip_col[2] * lip;
 
                 let win_rgb = [
                     chamber[0] * (1.0 - in_tape) + tape_rgb[0] * in_tape,
@@ -782,6 +790,7 @@ fn build_cassette_reel_simple_sprite(
     is_takeup: bool,
     rot_offset: f32,
     accent: [u8; 3],
+    tape_brown: bool,
 ) -> RgbaImage {
     let side = (radius * 2.0 + 8.0).ceil() as u32;
     let c = side as f32 * 0.5;
@@ -858,16 +867,16 @@ fn build_cassette_reel_simple_sprite(
                 let win_sdf = smin(smin(d1, d2, 11.0), d3, 11.0);
                 let win_alpha = (win_sdf * 0.82 + 0.5).clamp(0.0, 1.0);
 
-                let tape_rgb = if is_takeup {
-                    // Upper-right take-up: warm dark-bronze concentrically grooved wound tape
-                    let tape_g = ((r_norm * 310.0).sin() * 0.5 + 0.5) * 20.0
-                        + ((r_norm * 92.0).cos() * 0.5 + 0.5) * 10.0;
-                    let base = 34.0 + tape_g + sheen * 0.82;
-                    [base * 1.22, base * 0.90, base * 0.56]
+                let tape_rgb = if tape_brown {
+                    // Warm brown magnetic tape - both reels share the colour.
+                    let tape_g = ((r_norm * 310.0).sin() * 0.5 + 0.5) * 18.0
+                        + ((r_norm * 92.0).cos() * 0.5 + 0.5) * 8.0;
+                    let base = 36.0 + tape_g + sheen * 0.72;
+                    [base * 1.14, base * 0.92, base * 0.72]
                 } else {
-                    // Lower-left supply: deep matte-black wound magnetic tape pack
+                    // Deep matte-black wound magnetic tape pack.
                     let tape_g = ((r_norm * 270.0).sin() * 0.5 + 0.5) * 3.5;
-                    let base = 7.0 + tape_g + sheen * 0.10;
+                    let base = 10.0 + tape_g + sheen * 0.14;
                     [base, base + 0.4, base + 1.0]
                 };
 
@@ -1477,14 +1486,14 @@ fn build_story_layers(
             let (wh_tak, wh_sup) = if req.photorealistic_tonearm {
                 draw_photorealistic_cassette_feeder_on_bg(&mut bg, supply_c, takeup_c, reel_r);
                 (
-                    build_cassette_reel_photo_sprite(art_img, reel_r, req.cassette_full_art, true, 0.22, req.accent_rgb),
-                    build_cassette_reel_photo_sprite(art_img, reel_r, req.cassette_full_art, false, 0.22, req.accent_rgb),
+                    build_cassette_reel_photo_sprite(art_img, reel_r, req.cassette_full_art, true, 0.22, req.accent_rgb, req.cassette_tape_brown),
+                    build_cassette_reel_photo_sprite(art_img, reel_r, req.cassette_full_art, false, 0.22, req.accent_rgb, req.cassette_tape_brown),
                 )
             } else {
                 draw_cassette_guides_on_bg(&mut bg, supply_c, takeup_c, reel_r);
                 (
-                    build_cassette_reel_simple_sprite(art_img, reel_r, req.cassette_full_art, true, 0.22, req.accent_rgb),
-                    build_cassette_reel_simple_sprite(art_img, reel_r, req.cassette_full_art, false, 0.22, req.accent_rgb),
+                    build_cassette_reel_simple_sprite(art_img, reel_r, req.cassette_full_art, true, 0.22, req.accent_rgb, req.cassette_tape_brown),
+                    build_cassette_reel_simple_sprite(art_img, reel_r, req.cassette_full_art, false, 0.22, req.accent_rgb, req.cassette_tape_brown),
                 )
             };
             draw_player_chrome_and_text(&mut fg, req);
@@ -1600,6 +1609,7 @@ pub fn compose_story_card_rgba(
         volume_01: 0.72,
         vinyl_full_art: true,
         cassette_full_art: false,
+        cassette_tape_brown: false,
         photorealistic_tonearm: false,
         is_playing: true,
         is_liked: false,
