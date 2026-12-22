@@ -106,6 +106,22 @@ pub fn show_settings_view(
             if !ui_state.spotify_status.is_empty() {
                 ui.label(egui::RichText::new(&ui_state.spotify_status).size(11.5).color(theme_t.text_secondary));
             }
+            ui.add_space(8.0);
+            // Queue auto-fill source: decide where the Play Queue pulls from.
+            ui.horizontal(|ui| {
+                ui.label(egui::RichText::new("Select source to auto-fill Play Queue").strong().color(theme_t.text_primary));
+                egui::ComboBox::from_id_salt("queue_autofill_combo")
+                    .selected_text(config.queue_autofill_source.label())
+                    .width(130.0)
+                    .show_ui(ui, |ui| {
+                        for src in [crate::storage::persistence::QueueAutofillSource::LocalFiles, crate::storage::persistence::QueueAutofillSource::Streaming] {
+                            if ui.selectable_value(&mut config.queue_autofill_source, src, src.label()).clicked() {
+                                actions.config_changed = true;
+                            }
+                        }
+                    });
+            });
+            ui.label(egui::RichText::new("Local files fills the queue only from your Media Library; Streaming mixes YouTube Music with local songs.").size(11.0).color(theme_t.text_muted));
         });
 
         ui.add_space(10.0);

@@ -9,6 +9,25 @@ use crate::storage::secure_vault::SecureSecrets;
 
 pub const PRODUCTION_CLEAN_BUILD: u32 = 103;
 
+/// What auto-fills the Play Queue after a song starts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum QueueAutofillSource {
+    /// Only songs from the local Media Library.
+    #[default]
+    LocalFiles,
+    /// A mix of YouTube Music and local library songs.
+    Streaming,
+}
+
+impl QueueAutofillSource {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::LocalFiles => "Local files",
+            Self::Streaming => "Streaming",
+        }
+    }
+}
+
 /// Appearance theme, chosen with the Android-style segmented slider.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub enum ThemeMode {
@@ -158,6 +177,9 @@ pub struct AppConfig {
     pub clean_state_build: u32,
     #[serde(default)]
     pub downloads_folder: String,
+    /// Play Queue auto-fill source: local library only, or a streaming mix.
+    #[serde(default)]
+    pub queue_autofill_source: QueueAutofillSource,
     /// Video downloads are capped at 720p by default (set false for best available).
     #[serde(default = "default_true")] pub video_quality_cap_720p: bool,
     /// Music video playback is off by default: video results play their audio
@@ -222,7 +244,7 @@ impl Default for AppConfig {
             prefinal_v097_reset_done: false, clean_state_build: 0, listen_together_port: 48731,
             listen_together_nickname: "ReChord Listener".into(),
             listen_together_relay_url: crate::integrations::listen_together::DEFAULT_RELAY_URL.into(),
-            listen_together_device_id: String::new(), discord_rpc_enabled: false, downloads_folder: String::new(), video_quality_cap_720p: true,
+            listen_together_device_id: String::new(), discord_rpc_enabled: false, downloads_folder: String::new(), queue_autofill_source: QueueAutofillSource::LocalFiles, video_quality_cap_720p: true,
             video_playback_enabled: false,
             tidal_manifest_url: crate::integrations::tidal::DEFAULT_TIDAL_MANIFEST_URL.into(),
             tidal_addon_json: crate::integrations::tidal::DEFAULT_TIDAL_MANIFEST_JSON.into(),
