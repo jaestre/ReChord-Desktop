@@ -1,25 +1,33 @@
 use std::collections::{HashMap, HashSet};
+use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
+
+use serde::{Deserialize, Serialize};
 
 use crate::library::{primary_artist_name, MediaLibrary, TrackEntry};
 
 /// How many classified tracks accumulate before flushing an incremental batch
 /// to the UI and persisting a checkpoint to disk.
-pub const CLASSIFY_BATCH_SIZE: usize = 25;
+pub const CLASSIFY_BATCH_SIZE: usize = 64;
 
 /// Cap on the online lookup cache so 50,000+ track runs stay memory-bounded.
-const MAX_NET_CACHE_ENTRIES: usize = 20_000;
+const MAX_NET_CACHE_ENTRIES: usize = 30_000;
 
 /// Minimum spacing between progress events sent over the UI channel so the
 /// egui event loop is never flooded on huge libraries.
 const PROGRESS_EMIT_INTERVAL: Duration = Duration::from_millis(120);
 
-/// Polite delay between live HTTP requests to avoid HTTP 429 bans from public
-/// metadata endpoints during multi-thousand-song batch runs.
-const BASE_HTTP_PACING: Duration = Duration::from_millis(220);
+/// Per-host polite pacing (iTunes & Deezer each get their own limiter instead of
+/// blocking all hosts globally on one 220 ms sleep).
+const ITUNES_PACING: Duration = Duration::from_millis(95);
+const DEEZER_PACING: Duration = Duration::from_millis(110);
+const MUSICBRAINZ_PACING: Duration = Duration::from_millis(1050);
+
+/// Number of concurrent HTTP workers for deduplicated artist/album lookups.
+const NET_WORKERS: usize = 4;
 
 #[derive(Debug, Clone)]
 pub struct GenreMapInputTrack {
@@ -66,32 +74,201 @@ pub struct ClassifyJobConfig {
     pub batch_size: usize,
 }
 
-pub fn normalize_genre_tag(raw: &str) -> Option<String> {
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum GenreTier {
+    /// Umbrella / regional / non-musical buckets (e.g. "Asian Music", "OPM", "Worldwide").
+    Umbrella = 0,
+    /// Broad parent genre (e.g. "Pop", "Rock", "Electronic").
+    Broad = 1,
+    /// Specific genre (e.g. "K-Pop", "Alternative Rock", "J-Rock", "City Pop").
+    Specific = 2,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+struct PersistedGenreCache {
+    /// Keyed by `"artist_lower|album_lower"` -> `Some("K-Pop")` or `Some("")` (negative cache).
+    album_genres: HashMap<String, String>,
+    /// Keyed by `"artist_lower"` -> `Some("Alternative Rock")` or `Some("")` (negative cache).
+    artist_genres: HashMap<String, String>,
+}
+
+fn persistent_cache_path() -> PathBuf {
+    crate::storage::persistence::data_root_dir().join("genre_lookup_cache.json")
+}
+
+fn load_persistent_cache() -> PersistedGenreCache {
+    let p = persistent_cache_path();
+    let Ok(raw) = fs::read_to_string(&p) else {
+        return PersistedGenreCache::default();
+    };
+    serde_json::from_str(&raw).unwrap_or_default()
+}
+
+fn save_persistent_cache(cache: &PersistedGenreCache) {
+    let p = persistent_cache_path();
+    if let Some(parent) = p.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    let mut trimmed = PersistedGenreCache::default();
+    for (k, v) in cache.album_genres.iter().take(MAX_NET_CACHE_ENTRIES) {
+        trimmed.album_genres.insert(k.clone(), v.clone());
+    }
+    for (k, v) in cache.artist_genres.iter().take(MAX_NET_CACHE_ENTRIES / 2) {
+        trimmed.artist_genres.insert(k.clone(), v.clone());
+    }
+    if let Ok(json) = serde_json::to_string(&trimmed) {
+        let _ = fs::write(&p, json);
+    }
+}
+
+fn is_umbrella_or_noise_token(lower: &str) -> bool {
+    matches!(
+        lower,
+        ""
+            | "unknown"
+            | "none"
+            | "other"
+            | "n/a"
+            | "null"
+            | "genre"
+            | "music"
+            | "asian music"
+            | "asian"
+            | "asia"
+            | "opm"
+            | "original pilipino music"
+            | "pinoy"
+            | "pinoy pop"
+            | "pinoy rock"
+            | "world"
+            | "worldwide"
+            | "international"
+            | "regional"
+            | "foreign"
+            | "vocal"
+            | "general"
+            | "miscellaneous"
+            | "misc"
+            | "hits"
+            | "top 40"
+            | "seen live"
+            | "favorites"
+            | "favourites"
+            | "korean"
+            | "japanese"
+            | "filipino"
+            | "philippines"
+    )
+}
+
+fn canonicalize_single_genre(raw: &str) -> Option<(String, GenreTier)> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         return None;
     }
-    let first_part = trimmed.split([';', '/', '|']).next().unwrap_or(trimmed).trim();
-    if first_part.is_empty() {
-        return None;
-    }
-    let code_str = first_part
+    let code_str = trimmed
         .strip_prefix('(')
         .and_then(|s| s.strip_suffix(')'))
-        .unwrap_or(first_part);
-    if let Ok(code) = code_str.parse::<u8>() {
-        if let Some(name) = id3v1_genre_name(code) {
-            return Some(name.to_string());
-        }
-    }
-    let lower = first_part.to_ascii_lowercase();
-    if matches!(
-        lower.as_str(),
-        "unknown" | "none" | "other" | "n/a" | "null" | "genre" | "music"
-    ) {
+        .unwrap_or(trimmed);
+    let candidate = if let Ok(code) = code_str.parse::<u8>() {
+        id3v1_genre_name(code)?
+    } else {
+        trimmed
+    };
+
+    let lower = candidate.to_ascii_lowercase();
+    if is_umbrella_or_noise_token(&lower) {
         return None;
     }
-    Some(first_part.to_string())
+
+    // Canonicalize common synonyms and casing inconsistencies.
+    let (canon, tier) = match lower.as_str() {
+        "k-pop" | "kpop" | "k pop" | "korean pop" => ("K-Pop", GenreTier::Specific),
+        "j-pop" | "jpop" | "j pop" | "japanese pop" => ("J-Pop", GenreTier::Specific),
+        "j-rock" | "jrock" | "japanese rock" => ("J-Rock", GenreTier::Specific),
+        "city pop" => ("City Pop", GenreTier::Specific),
+        "c-pop" | "cpop" => ("C-Pop", GenreTier::Specific),
+        "alt-rock" | "alt rock" | "alternative rock" => ("Alternative Rock", GenreTier::Specific),
+        "pop rock" | "pop-rock" => ("Pop Rock", GenreTier::Specific),
+        "indie rock" | "indie-rock" => ("Indie Rock", GenreTier::Specific),
+        "indie pop" | "indie-pop" => ("Indie Pop", GenreTier::Specific),
+        "synth-pop" | "synthpop" | "synth pop" => ("Synth-Pop", GenreTier::Specific),
+        "hip hop" | "hip-hop" | "rap/hip hop" => ("Hip-Hop", GenreTier::Specific),
+        "r&b" | "r&b/soul" | "rnb" | "contemporary r&b" => ("R&B", GenreTier::Specific),
+        "dnb" | "drum and bass" | "drum & bass" => ("Drum & Bass", GenreTier::Specific),
+        "edm" | "dance/electronic" => ("Electronic", GenreTier::Broad),
+        "pop" => ("Pop", GenreTier::Broad),
+        "rock" => ("Rock", GenreTier::Broad),
+        "alternative" => ("Alternative", GenreTier::Broad),
+        "electronic" => ("Electronic", GenreTier::Broad),
+        "indie" => ("Indie", GenreTier::Broad),
+        "dance" => ("Dance", GenreTier::Broad),
+        "jazz" => ("Jazz", GenreTier::Broad),
+        "classical" => ("Classical", GenreTier::Broad),
+        "metal" => ("Metal", GenreTier::Broad),
+        "folk" => ("Folk", GenreTier::Broad),
+        "soundtrack" | "anime" | "shoegaze" | "synthwave" | "lo-fi" | "ambient" | "punk"
+        | "grunge" | "blues" | "soul" | "funk" | "disco" | "reggae" | "country" | "ska"
+        | "house" | "techno" | "trance" | "progressive rock" | "post-rock" | "chamber pop"
+        | "acoustic" | "instrumental" | "musical" => (candidate, GenreTier::Specific),
+        _ => (candidate, GenreTier::Specific),
+    };
+
+    Some((canon.to_string(), tier))
+}
+
+/// Evaluates all delimited genre tokens (`;`, `/`, `|`) and returns the most specific
+/// non-umbrella genre. Umbrella-only tags (e.g. `"Asian Music"`, `"OPM"`, `"Worldwide"`)
+/// return `None` so callers can escalate to verified lookups instead of settling for umbrellas.
+pub fn normalize_genre_tag(raw: &str) -> Option<String> {
+    pick_best_genre_candidate(raw.split([';', '|'])).map(|(g, _)| g)
+}
+
+fn pick_best_genre_candidate<'a, I>(candidates: I) -> Option<(String, GenreTier)>
+where
+    I: IntoIterator<Item = &'a str>,
+{
+    let mut best: Option<(String, GenreTier)> = None;
+    for item in candidates {
+        // Also inspect slash-separated pieces unless the whole phrase is a known slash genre.
+        let whole_trim = item.trim();
+        let pieces: Vec<&str> = if whole_trim.contains('/')
+            && !whole_trim.eq_ignore_ascii_case("r&b/soul")
+            && !whole_trim.eq_ignore_ascii_case("dance/electronic")
+            && !whole_trim.eq_ignore_ascii_case("rap/hip hop")
+        {
+            whole_trim.split('/').collect()
+        } else {
+            vec![whole_trim]
+        };
+        for piece in pieces {
+            if let Some((canon, tier)) = canonicalize_single_genre(piece) {
+                let replace = match &best {
+                    None => true,
+                    Some((_, cur_tier)) => tier > *cur_tier,
+                };
+                if replace {
+                    best = Some((canon, tier));
+                    if tier == GenreTier::Specific {
+                        return best;
+                    }
+                }
+            }
+        }
+    }
+    best
+}
+
+pub fn is_umbrella_genre_tag(raw: &str) -> bool {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return true;
+    }
+    if normalize_genre_tag(trimmed).is_some() {
+        return false;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    is_umbrella_or_noise_token(&lower)
 }
 
 fn id3v1_genre_name(code: u8) -> Option<&'static str> {
@@ -113,22 +290,61 @@ fn genre_http_agent() -> &'static ureq::Agent {
     static AGENT: OnceLock<ureq::Agent> = OnceLock::new();
     AGENT.get_or_init(|| {
         ureq::AgentBuilder::new()
-            .timeout_connect(Duration::from_secs(5))
-            .timeout_read(Duration::from_secs(8))
-            .user_agent("ReChord-PC/1.16")
+            .timeout_connect(Duration::from_secs(4))
+            .timeout_read(Duration::from_secs(6))
+            .user_agent("ReChord-PC/1.16 (genre-classifier)")
             .build()
     })
 }
 
-fn sleep_cancellable(dur: Duration, cancel: &AtomicBool) {
-    let end = Instant::now() + dur;
-    while Instant::now() < end {
+struct HostPacer {
+    last_call: Instant,
+    backoff_shift: u32,
+}
+
+fn pace_host(lock: &Mutex<HostPacer>, base_pacing: Duration, cancel: &AtomicBool) -> bool {
+    let wait_until = {
+        let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+        let mult = 1u32.checked_shl(guard.backoff_shift.min(4)).unwrap_or(16);
+        let spacing = base_pacing.saturating_mul(mult);
+        let target = guard.last_call + spacing;
+        let now = Instant::now();
+        let next = if target > now { target } else { now };
+        guard.last_call = next;
+        next
+    };
+    while Instant::now() < wait_until {
         if cancel.load(Ordering::Relaxed) {
-            return;
+            return false;
         }
-        let rem = end.saturating_duration_since(Instant::now());
-        std::thread::sleep(rem.min(Duration::from_millis(50)));
+        let rem = wait_until.saturating_duration_since(Instant::now());
+        std::thread::sleep(rem.min(Duration::from_millis(40)));
     }
+    !cancel.load(Ordering::Relaxed)
+}
+
+fn record_host_outcome(lock: &Mutex<HostPacer>, rate_limited: bool) {
+    let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+    if rate_limited {
+        guard.backoff_shift = (guard.backoff_shift + 1).min(5);
+    } else {
+        guard.backoff_shift = 0;
+    }
+}
+
+fn itunes_pacer() -> &'static Mutex<HostPacer> {
+    static P: OnceLock<Mutex<HostPacer>> = OnceLock::new();
+    P.get_or_init(|| Mutex::new(HostPacer { last_call: Instant::now() - ITUNES_PACING, backoff_shift: 0 }))
+}
+
+fn deezer_pacer() -> &'static Mutex<HostPacer> {
+    static P: OnceLock<Mutex<HostPacer>> = OnceLock::new();
+    P.get_or_init(|| Mutex::new(HostPacer { last_call: Instant::now() - DEEZER_PACING, backoff_shift: 0 }))
+}
+
+fn musicbrainz_pacer() -> &'static Mutex<HostPacer> {
+    static P: OnceLock<Mutex<HostPacer>> = OnceLock::new();
+    P.get_or_init(|| Mutex::new(HostPacer { last_call: Instant::now() - MUSICBRAINZ_PACING, backoff_shift: 0 }))
 }
 
 /// Cleans common noise from track titles ("(Official Video)", "[Remastered]", etc.)
@@ -155,8 +371,6 @@ pub fn clean_lookup_title(raw: &str) -> String {
     }
 }
 
-/// Returns true if `file_path` lies inside one of the Manage Media Library directories.
-/// If `watched_folders` is empty, all local library tracks are eligible.
 fn is_in_watched_folders(file_path: Option<&str>, watched_folders: &[String]) -> bool {
     if watched_folders.is_empty() {
         return true;
@@ -183,8 +397,6 @@ fn is_path_currently_playing(path: &Path, active_playing_path: Option<&str>) -> 
         .eq_ignore_ascii_case(&active.replace('\\', "/"))
 }
 
-/// Checks once whether `ffmpeg` is available on the system before trying
-/// thousands of per-file property writes.
 fn is_ffmpeg_available() -> bool {
     crate::platform::process_utils::hidden_command("ffmpeg")
         .arg("-version")
@@ -219,7 +431,6 @@ pub fn infer_and_fill_library_genres(library: &mut MediaLibrary, allow_network_l
     (report.mapped_local, report.mapped_net)
 }
 
-/// Backwards-compatible worker entrypoint (in-memory classification).
 pub fn run_genre_map_worker<F>(
     tracks: Vec<GenreMapInputTrack>,
     allow_network_lookup: bool,
@@ -254,12 +465,22 @@ where
     )
 }
 
-/// Full crash-safe, freeze-proof Genre classification pipeline:
-/// 1. Scans Manage Media Library `watched_folders` (if configured) to include all files on disk.
-/// 2. Finds every track lacking a valid genre tag.
-/// 3. Resolves genres via embedded tags -> album/artist inference -> rate-limited online lookup (iTunes + Deezer).
-/// 4. Persists the genre tag directly into the audio file's properties via Windows-safe atomic rewrite.
-/// 5. Flushes incremental `GenreBatchUpdate` chunks so the UI and `library.json` stay updated in batches.
+#[derive(Debug, Clone)]
+struct LookupKey {
+    artist: String,
+    artist_k: String,
+    album: String,
+    album_k: String,
+    sample_title: String,
+}
+
+/// Fast 3-stage, umbrella-verified Genre classification pipeline:
+/// - Stage 1 (instant, local): normalize tags, propagate album/artist genres, and
+///   re-verify umbrella/regional tags (like `"Asian Music"` or `"OPM"`) in memory.
+/// - Stage 2 (parallel, deduplicated): group remaining untagged/umbrella tracks by
+///   `(artist, album)` and query iTunes + Deezer across 4 workers with per-host pacing,
+///   automatically escalating umbrella results to MusicBrainz weighted tags.
+/// - Stage 3 (batched): flush patches to the UI/disk and optionally write tags via `ffmpeg`.
 pub fn run_genre_classify_pipeline<P, B>(
     cfg: ClassifyJobConfig,
     cancel: Arc<AtomicBool>,
@@ -272,256 +493,300 @@ where
 {
     let batch_size = cfg.batch_size.max(1);
 
-    // Step 1: Sync Manage Media Library directories off the UI thread.
-    let (mut all_tracks, newly_discovered) = if !cfg.watched_folders.is_empty() {
-        on_progress("Checking Manage Media Library folders...".to_string(), 0, 0);
+    // Optional folder scan only when no existing library snapshot was pre-loaded,
+    // or when explicitly requested with empty existing_tracks.
+    let (mut all_tracks, newly_discovered) = if !cfg.watched_folders.is_empty() && cfg.existing_tracks.is_empty() {
+        on_progress("Scanning Media Library folders...".to_string(), 0, 0);
         if cancel.load(Ordering::Relaxed) {
-            return GenreMapReport {
-                patches: Vec::new(),
-                scanned_tracks: None,
-                newly_discovered: 0,
-                mapped_local: 0,
-                mapped_net: 0,
-                files_tagged: 0,
-                files_skipped: 0,
-                untagged_remaining: 0,
-                cancelled: true,
-            };
+            return empty_report(true);
         }
         MediaLibrary::scan_folders(&cfg.watched_folders, &cfg.existing_tracks)
     } else {
         (cfg.existing_tracks, 0)
     };
 
-    // Build initial album & artist genre dictionaries from already-tagged tracks.
-    let mut album_genres: HashMap<String, String> = HashMap::new();
-    let mut artist_genres: HashMap<String, String> = HashMap::new();
-    let mut pending_indices: Vec<usize> = Vec::new();
+    // Stage 1A: Seed dictionaries from tracks that already have specific/broad genres.
+    let mut album_genres: HashMap<String, (String, GenreTier)> = HashMap::new();
+    let mut artist_genres: HashMap<String, (String, GenreTier)> = HashMap::new();
     let mut all_patches: Vec<(String, String)> = Vec::new();
     let mut batch_patches: Vec<(String, String)> = Vec::with_capacity(batch_size);
 
-    for (i, t) in all_tracks.iter_mut().enumerate() {
-        if let Some(norm) = normalize_genre_tag(&t.genre) {
-            let art_clean = primary_artist_name(&t.artist).to_ascii_lowercase();
-            let alb_k = format!("{}|{}", t.album.trim().to_ascii_lowercase(), art_clean);
+    for t in &mut all_tracks {
+        if t.is_video() {
+            continue;
+        }
+        let art_clean = primary_artist_name(&t.artist);
+        let art_k = art_clean.to_ascii_lowercase();
+        let alb_k = format!("{}|{}", t.album.trim().to_ascii_lowercase(), art_k);
+        if let Some((canon, tier)) = pick_best_genre_candidate(t.genre.split([';', '|'])) {
             if !t.album.trim().is_empty() {
-                album_genres.entry(alb_k).or_insert_with(|| norm.clone());
+                let replace = album_genres.get(&alb_k).map(|(_, cur)| tier > *cur).unwrap_or(true);
+                if replace {
+                    album_genres.insert(alb_k, (canon.clone(), tier));
+                }
             }
-            if !art_clean.is_empty() && art_clean != "unknown artist" {
-                artist_genres.entry(art_clean).or_insert_with(|| norm.clone());
+            if !art_k.is_empty() && art_k != "unknown artist" {
+                let replace = artist_genres.get(&art_k).map(|(_, cur)| tier > *cur).unwrap_or(true);
+                if replace {
+                    artist_genres.insert(art_k, (canon.clone(), tier));
+                }
             }
-            if norm != t.genre {
-                t.genre = norm.clone();
-                all_patches.push((t.id.clone(), norm.clone()));
-                batch_patches.push((t.id.clone(), norm));
+            if canon != t.genre {
+                t.genre = canon.clone();
+                all_patches.push((t.id.clone(), canon.clone()));
+                batch_patches.push((t.id.clone(), canon));
             }
-        } else if !t.is_video() && is_in_watched_folders(t.file_path.as_deref(), &cfg.watched_folders) {
+        }
+    }
+
+    // Stage 1B: Propagate local album/artist genres to missing or umbrella-tagged tracks.
+    let mut pending_indices: Vec<usize> = Vec::new();
+    let mut mapped_local = 0usize;
+    let total_tracks = all_tracks.len();
+    for (i, t) in all_tracks.iter_mut().enumerate() {
+        if t.is_video() || !is_in_watched_folders(t.file_path.as_deref(), &cfg.watched_folders) {
+            continue;
+        }
+        let cur_best = pick_best_genre_candidate(t.genre.split([';', '|']));
+        let needs_upgrade = match &cur_best {
+            None => true,
+            Some((_, tier)) => *tier == GenreTier::Umbrella,
+        };
+        if !needs_upgrade {
+            continue;
+        }
+        let art_k = primary_artist_name(&t.artist).to_ascii_lowercase();
+        let alb_k = format!("{}|{}", t.album.trim().to_ascii_lowercase(), art_k);
+        let propagated = album_genres
+            .get(&alb_k)
+            .filter(|_| !t.album.trim().is_empty())
+            .or_else(|| artist_genres.get(&art_k))
+            .cloned();
+
+        if let Some((g, _)) = propagated {
+            if t.genre != g {
+                t.genre = g.clone();
+                mapped_local += 1;
+                all_patches.push((t.id.clone(), g.clone()));
+                batch_patches.push((t.id.clone(), g));
+                // Same 25-track checkpointing as stage 2C: flush as batches
+                // grow so the UI and library.json update progressively.
+                if batch_patches.len() >= batch_size {
+                    on_batch(GenreBatchUpdate {
+                        patches: std::mem::take(&mut batch_patches),
+                        done: mapped_local,
+                        total: total_tracks,
+                        mapped_local,
+                        mapped_net: 0,
+                        files_tagged: 0,
+                        files_skipped: 0,
+                        current_track: String::new(),
+                    });
+                }
+            }
+        } else {
             pending_indices.push(i);
         }
     }
 
-    let total = pending_indices.len();
-    on_progress(
-        format!("Found {total} untagged song{} to classify...", if total == 1 { "" } else { "s" }),
-        0,
-        total,
-    );
-
-    if total == 0 {
-        if !batch_patches.is_empty() {
-            on_batch(GenreBatchUpdate {
-                patches: std::mem::take(&mut batch_patches),
-                done: 0,
-                total: 0,
-                mapped_local: 0,
-                mapped_net: 0,
-                files_tagged: 0,
-                files_skipped: 0,
-                current_track: String::new(),
-            });
-        }
-        return GenreMapReport {
-            patches: all_patches,
-            scanned_tracks: if !cfg.watched_folders.is_empty() { Some(all_tracks) } else { None },
-            newly_discovered,
-            mapped_local: 0,
+    if !batch_patches.is_empty() {
+        on_batch(GenreBatchUpdate {
+            patches: std::mem::take(&mut batch_patches),
+            done: mapped_local,
+            total: mapped_local + pending_indices.len(),
+            mapped_local,
             mapped_net: 0,
             files_tagged: 0,
             files_skipped: 0,
-            untagged_remaining: 0,
-            cancelled: false,
+            current_track: "Local & album genre propagation".into(),
+        });
+    }
+
+    let total_net = pending_indices.len();
+    if total_net == 0 || !cfg.allow_network_lookup || cancel.load(Ordering::Relaxed) {
+        let cancelled = cancel.load(Ordering::Relaxed);
+        return GenreMapReport {
+            patches: all_patches,
+            scanned_tracks: if newly_discovered > 0 { Some(all_tracks) } else { None },
+            newly_discovered,
+            mapped_local,
+            mapped_net: 0,
+            files_tagged: 0,
+            files_skipped: 0,
+            untagged_remaining: total_net,
+            cancelled,
         };
     }
 
-    let ffmpeg_ready = cfg.write_file_tags && is_ffmpeg_available();
-    let mut net_cache: HashMap<String, Option<String>> = HashMap::new();
-    let mut artist_net_cache: HashMap<String, Option<String>> = HashMap::new();
-    let mut seen_failed_dirs: HashSet<PathBuf> = HashSet::new();
+    // Stage 2A: Deduplicate remaining tracks by (artist, album) and consult persistent cache.
+    let mut persisted = load_persistent_cache();
+    let mut album_resolved: HashMap<String, Option<String>> = HashMap::new();
+    let mut artist_resolved: HashMap<String, Option<String>> = HashMap::new();
+    let mut keys_to_query: Vec<LookupKey> = Vec::new();
+    let mut seen_query_keys: HashSet<String> = HashSet::new();
 
-    let (mut mapped_local, mut mapped_net) = (0usize, 0usize);
-    let (mut files_tagged, mut files_skipped) = (0usize, 0usize);
+    for &idx in &pending_indices {
+        let t = &all_tracks[idx];
+        let art_clean = primary_artist_name(&t.artist);
+        let art_k = art_clean.to_ascii_lowercase();
+        let alb_k = format!("{}|{}", t.album.trim().to_ascii_lowercase(), art_k);
+        if art_clean.is_empty() || art_k == "unknown artist" {
+            continue;
+        }
+        if let Some(cached_g) = persisted.album_genres.get(&alb_k) {
+            album_resolved.insert(
+                alb_k.clone(),
+                if cached_g.is_empty() { None } else { Some(cached_g.clone()) },
+            );
+            continue;
+        }
+        if let Some(cached_g) = persisted.artist_genres.get(&art_k) {
+            artist_resolved.insert(
+                art_k.clone(),
+                if cached_g.is_empty() { None } else { Some(cached_g.clone()) },
+            );
+            continue;
+        }
+        let dedup_k = if t.album.trim().is_empty() {
+            art_k.clone()
+        } else {
+            alb_k.clone()
+        };
+        if seen_query_keys.insert(dedup_k) {
+            keys_to_query.push(LookupKey {
+                artist: art_clean.to_string(),
+                artist_k: art_k,
+                album: t.album.trim().to_string(),
+                album_k: alb_k,
+                sample_title: clean_lookup_title(&t.title),
+            });
+        }
+    }
+
+    // Stage 2B: Parallel worker pool with per-host pacing & umbrella escalation.
+    let key_count = keys_to_query.len();
+    let next_idx = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let keys_arc = Arc::new(keys_to_query);
+    let results_mutex = Arc::new(Mutex::new(Vec::<(LookupKey, Option<String>)>::with_capacity(key_count)));
+    let completed_keys = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let mut last_emit = Instant::now() - PROGRESS_EMIT_INTERVAL;
+
+    std::thread::scope(|scope| {
+        let worker_n = NET_WORKERS.min(key_count.max(1));
+        for _ in 0..worker_n {
+            let next_idx = Arc::clone(&next_idx);
+            let keys_arc = Arc::clone(&keys_arc);
+            let results_mutex = Arc::clone(&results_mutex);
+            let completed_keys = Arc::clone(&completed_keys);
+            let cancel = Arc::clone(&cancel);
+            scope.spawn(move || {
+                loop {
+                    if cancel.load(Ordering::Relaxed) {
+                        break;
+                    }
+                    let i = next_idx.fetch_add(1, Ordering::Relaxed);
+                    if i >= keys_arc.len() {
+                        break;
+                    }
+                    let key = &keys_arc[i];
+                    let found = lookup_verified_genre(key, &cancel);
+                    {
+                        let mut guard = results_mutex.lock().unwrap_or_else(|e| e.into_inner());
+                        guard.push((key.clone(), found));
+                    }
+                    completed_keys.fetch_add(1, Ordering::Relaxed);
+                }
+            });
+        }
+        while completed_keys.load(Ordering::Relaxed) < key_count {
+            if cancel.load(Ordering::Relaxed) {
+                break;
+            }
+            if last_emit.elapsed() >= PROGRESS_EMIT_INTERVAL {
+                let done_k = completed_keys.load(Ordering::Relaxed);
+                on_progress(
+                    format!("Verifying genres ({done_k}/{key_count} artists/albums)..."),
+                    done_k,
+                    key_count,
+                );
+                last_emit = Instant::now();
+            }
+            std::thread::sleep(Duration::from_millis(60));
+        }
+    });
+
+    let mut cache_dirty = false;
+    {
+        let guard = results_mutex.lock().unwrap_or_else(|e| e.into_inner());
+        for (k, found) in guard.iter() {
+            let store_val = found.clone().unwrap_or_default();
+            if !k.album.is_empty() {
+                persisted.album_genres.insert(k.album_k.clone(), store_val.clone());
+                album_resolved.insert(k.album_k.clone(), found.clone());
+            }
+            if let Some(ref g) = found {
+                persisted.artist_genres.insert(k.artist_k.clone(), g.clone());
+                artist_resolved.insert(k.artist_k.clone(), Some(g.clone()));
+            } else {
+                persisted.artist_genres.entry(k.artist_k.clone()).or_default();
+            }
+            cache_dirty = true;
+        }
+    }
+    if cache_dirty {
+        save_persistent_cache(&persisted);
+    }
+
+    // Stage 2C: Apply resolved genres to all pending tracks in batches.
+    let mut mapped_net = 0usize;
     let mut untagged_remaining = 0usize;
-    let mut cancelled = false;
-    let mut consecutive_rate_limits = 0u32;
-    let mut last_http_at: Option<Instant> = None;
-    let mut last_progress_emit = Instant::now() - PROGRESS_EMIT_INTERVAL;
+    let mut files_to_tag: Vec<(PathBuf, String)> = Vec::new();
+    let mut seen_failed_dirs: HashSet<PathBuf> = HashSet::new();
+    let ffmpeg_ready = cfg.write_file_tags && is_ffmpeg_available();
 
-    for (done_idx, track_idx) in pending_indices.into_iter().enumerate() {
+    for (done_i, &idx) in pending_indices.iter().enumerate() {
         if cancel.load(Ordering::Relaxed) {
-            cancelled = true;
             break;
         }
+        let art_k = primary_artist_name(&all_tracks[idx].artist).to_ascii_lowercase();
+        let alb_k = format!("{}|{}", all_tracks[idx].album.trim().to_ascii_lowercase(), art_k);
+        let resolved = album_resolved
+            .get(&alb_k)
+            .and_then(|o| o.clone())
+            .or_else(|| artist_resolved.get(&art_k).and_then(|o| o.clone()));
 
-        let (id, file_path, title, artist, album) = {
-            let t = &all_tracks[track_idx];
-            (
-                t.id.clone(),
-                t.file_path.clone(),
-                t.title.clone(),
-                t.artist.clone(),
-                t.album.clone(),
-            )
-        };
+        if let Some(g) = resolved {
+            let id = all_tracks[idx].id.clone();
+            let fp = all_tracks[idx].file_path.clone();
+            let title = all_tracks[idx].title.clone();
+            all_tracks[idx].genre = g.clone();
+            mapped_net += 1;
+            all_patches.push((id.clone(), g.clone()));
+            batch_patches.push((id, g.clone()));
 
-        if last_progress_emit.elapsed() >= PROGRESS_EMIT_INTERVAL {
-            let phase = format!(
-                "Classifying genres ({}/{total}) · {}...",
-                done_idx + 1,
-                truncate_label(&title, 34)
-            );
-            on_progress(phase, done_idx, total);
-            last_progress_emit = Instant::now();
-        }
-
-        let art_clean = primary_artist_name(&artist).to_string();
-        let art_k = art_clean.to_ascii_lowercase();
-        let alb_k = format!("{}|{}", album.trim().to_ascii_lowercase(), art_k);
-        let mut resolved_genre: Option<(String, bool)> = None;
-        let mut already_embedded_in_file = false;
-
-        if let Some(ref p) = file_path {
-            let path = Path::new(p);
-            if path.is_file() {
-                let probed = crate::library::probe_audio_file(path, &id);
-                if let Some(g) = normalize_genre_tag(&probed.genre) {
-                    already_embedded_in_file = true;
-                    resolved_genre = Some((g, false));
-                }
-            }
-        }
-
-        if resolved_genre.is_none() {
-            if let Some(g) = album_genres
-                .get(&alb_k)
-                .filter(|_| !album.trim().is_empty())
-                .or_else(|| artist_genres.get(&art_k))
-            {
-                resolved_genre = Some((g.clone(), false));
-            }
-        }
-
-        if resolved_genre.is_none()
-            && cfg.allow_network_lookup
-            && !art_clean.is_empty()
-            && !art_clean.eq_ignore_ascii_case("Unknown Artist")
-        {
-            let clean_title = clean_lookup_title(&title);
-            let track_key = format!("{}|{}", art_k, clean_title.to_ascii_lowercase());
-
-            let lookup = if let Some(cached) = net_cache.get(&track_key) {
-                cached.clone()
-            } else {
-                if let Some(prev) = last_http_at {
-                    let backoff_mult = 1u32.checked_shl(consecutive_rate_limits.min(4)).unwrap_or(16);
-                    let wait = BASE_HTTP_PACING.saturating_mul(backoff_mult);
-                    if let Some(rem) = wait.checked_sub(prev.elapsed()) {
-                        sleep_cancellable(rem, &cancel);
-                        if cancel.load(Ordering::Relaxed) {
-                            cancelled = true;
-                            break;
-                        }
-                    }
-                }
-                last_http_at = Some(Instant::now());
-
-                let (found, rate_limited) = lookup_online_genre(&art_clean, &clean_title, &artist_net_cache);
-                if rate_limited {
-                    consecutive_rate_limits = (consecutive_rate_limits + 1).min(5);
-                } else {
-                    consecutive_rate_limits = 0;
-                }
-
-                if net_cache.len() >= MAX_NET_CACHE_ENTRIES {
-                    net_cache.clear();
-                }
-                net_cache.insert(track_key, found.clone());
-                if let Some(ref g) = found {
-                    if artist_net_cache.len() >= MAX_NET_CACHE_ENTRIES / 2 {
-                        artist_net_cache.clear();
-                    }
-                    artist_net_cache.entry(art_k.clone()).or_insert_with(|| Some(g.clone()));
-                }
-                found
-            };
-
-            if let Some(g) = lookup.and_then(|s| normalize_genre_tag(&s)) {
-                resolved_genre = Some((g, true));
-            }
-        }
-
-        if let Some((genre, from_net)) = resolved_genre {
-            if !album.trim().is_empty() {
-                album_genres.entry(alb_k).or_insert_with(|| genre.clone());
-            }
-            if !art_k.is_empty() && art_k != "unknown artist" {
-                artist_genres.entry(art_k).or_insert_with(|| genre.clone());
-            }
-            if from_net {
-                mapped_net += 1;
-            } else {
-                mapped_local += 1;
-            }
-
-            if ffmpeg_ready && !already_embedded_in_file {
-                if let Some(ref p) = file_path {
-                    let path = Path::new(p);
-                    let parent_unwritable = path
+            if ffmpeg_ready {
+                if let Some(ref p_str) = fp {
+                    let path = Path::new(p_str);
+                    let blocked = path
                         .parent()
-                        .map(|dir| seen_failed_dirs.contains(dir))
-                        .unwrap_or(false);
-                    if !parent_unwritable
-                        && !is_path_currently_playing(path, cfg.active_playing_path.as_deref())
-                    {
-                        match write_genre_tag_lossless(path, &genre) {
-                            Ok(()) => files_tagged += 1,
-                            Err(err) => {
-                                files_skipped += 1;
-                                if err.contains("Permission denied") || err.contains("Access is denied") {
-                                    if let Some(dir) = path.parent() {
-                                        seen_failed_dirs.insert(dir.to_path_buf());
-                                    }
-                                }
-                            }
-                        }
-                    } else {
-                        files_skipped += 1;
+                        .map(|d| seen_failed_dirs.contains(d))
+                        .unwrap_or(false)
+                        || is_path_currently_playing(path, cfg.active_playing_path.as_deref());
+                    if !blocked && path.is_file() {
+                        files_to_tag.push((path.to_path_buf(), g));
                     }
                 }
             }
-
-            all_tracks[track_idx].genre = genre.clone();
-            all_patches.push((id.clone(), genre.clone()));
-            batch_patches.push((id, genre));
 
             if batch_patches.len() >= batch_size {
                 on_batch(GenreBatchUpdate {
                     patches: std::mem::take(&mut batch_patches),
-                    done: done_idx + 1,
-                    total,
+                    done: done_i + 1,
+                    total: total_net,
                     mapped_local,
                     mapped_net,
-                    files_tagged,
-                    files_skipped,
+                    files_tagged: 0,
+                    files_skipped: 0,
                     current_track: title,
                 });
             }
@@ -533,29 +798,46 @@ where
     if !batch_patches.is_empty() {
         on_batch(GenreBatchUpdate {
             patches: std::mem::take(&mut batch_patches),
-            done: if cancelled { mapped_local + mapped_net } else { total },
-            total,
+            done: total_net,
+            total: total_net,
             mapped_local,
             mapped_net,
-            files_tagged,
-            files_skipped,
+            files_tagged: 0,
+            files_skipped: 0,
             current_track: String::new(),
         });
     }
 
-    on_progress(
-        if cancelled {
-            "Classification cancelled — saving progress...".to_string()
-        } else {
-            "Finishing genre classification...".to_string()
-        },
-        if cancelled { mapped_local + mapped_net } else { total },
-        total,
-    );
+    // Stage 3: Optional disk tag writing (runs after classification finishes so
+    // the Genres view updates immediately).
+    let (mut files_tagged, mut files_skipped) = (0usize, 0usize);
+    if ffmpeg_ready && !files_to_tag.is_empty() {
+        let f_total = files_to_tag.len();
+        for (i, (path, genre)) in files_to_tag.into_iter().enumerate() {
+            if cancel.load(Ordering::Relaxed) {
+                break;
+            }
+            if i % 16 == 0 {
+                on_progress(format!("Writing file tags ({}/{f_total})...", i + 1), i, f_total);
+            }
+            match write_genre_tag_lossless(&path, &genre) {
+                Ok(()) => files_tagged += 1,
+                Err(err) => {
+                    files_skipped += 1;
+                    if err.contains("Permission denied") || err.contains("Access is denied") {
+                        if let Some(dir) = path.parent() {
+                            seen_failed_dirs.insert(dir.to_path_buf());
+                        }
+                    }
+                }
+            }
+        }
+    }
 
+    let cancelled = cancel.load(Ordering::Relaxed);
     GenreMapReport {
         patches: all_patches,
-        scanned_tracks: if !cfg.watched_folders.is_empty() { Some(all_tracks) } else { None },
+        scanned_tracks: if newly_discovered > 0 { Some(all_tracks) } else { None },
         newly_discovered,
         mapped_local,
         mapped_net,
@@ -566,58 +848,78 @@ where
     }
 }
 
-fn lookup_online_genre(
-    artist: &str,
-    title: &str,
-    artist_cache: &HashMap<String, Option<String>>,
-) -> (Option<String>, bool) {
-    let mut rate_limited = false;
-    match lookup_itunes_song_genre(artist, title) {
-        LookupOutcome::Found(g) => return (Some(g), false),
-        LookupOutcome::RateLimited => rate_limited = true,
-        LookupOutcome::Miss => {}
+fn empty_report(cancelled: bool) -> GenreMapReport {
+    GenreMapReport {
+        patches: Vec::new(),
+        scanned_tracks: None,
+        newly_discovered: 0,
+        mapped_local: 0,
+        mapped_net: 0,
+        files_tagged: 0,
+        files_skipped: 0,
+        untagged_remaining: 0,
+        cancelled,
     }
+}
 
-    match lookup_deezer_genre(artist, title) {
-        LookupOutcome::Found(g) => return (Some(g), rate_limited),
-        LookupOutcome::RateLimited => rate_limited = true,
-        LookupOutcome::Miss => {}
-    }
+/// Fast verified lookup with automatic umbrella escalation:
+/// 1. iTunes song/album search -> accept immediately if Specific (`K-Pop`, `J-Rock`, etc.).
+/// 2. Deezer search + full `genres.data[]` scan -> upgrade if more specific.
+/// 3. MusicBrainz weighted artist tags -> triggered ONLY when prior results are missing
+///    or umbrella-only (`Asian Music`, `OPM`, `Worldwide`), filtering out regional tags.
+fn lookup_verified_genre(key: &LookupKey, cancel: &AtomicBool) -> Option<String> {
+    let mut best: Option<(String, GenreTier)> = None;
 
-    let art_k = artist.to_ascii_lowercase();
-    if let Some(cached) = artist_cache.get(&art_k) {
-        return (cached.clone(), rate_limited);
-    }
-
-    if !rate_limited {
-        if let LookupOutcome::Found(g) = lookup_itunes_artist_genre(artist) {
-            return (Some(g), false);
+    if pace_host(itunes_pacer(), ITUNES_PACING, cancel) {
+        if let Some(cand) = lookup_itunes_genre(&key.artist, &key.album, &key.sample_title) {
+            best = Some(cand);
         }
     }
 
-    (None, rate_limited)
+    if best.as_ref().map(|(_, t)| *t) != Some(GenreTier::Specific)
+        && pace_host(deezer_pacer(), DEEZER_PACING, cancel)
+    {
+        if let Some(cand) = lookup_deezer_genre(&key.artist, &key.sample_title) {
+            best = match best {
+                None => Some(cand),
+                Some(cur) => Some(if cand.1 > cur.1 { cand } else { cur }),
+            };
+        }
+    }
+
+    if best.as_ref().map(|(_, t)| *t) != Some(GenreTier::Specific)
+        && pace_host(musicbrainz_pacer(), MUSICBRAINZ_PACING, cancel)
+    {
+        if let Some(cand) = lookup_musicbrainz_artist_genre(&key.artist) {
+            best = match best {
+                None => Some(cand),
+                Some(cur) => Some(if cand.1 > cur.1 { cand } else { cur }),
+            };
+        }
+    }
+
+    best.map(|(g, _)| g)
 }
 
-enum LookupOutcome {
-    Found(String),
-    Miss,
-    RateLimited,
-}
-
-fn lookup_itunes_song_genre(artist: &str, title: &str) -> LookupOutcome {
-    let term = crate::addons::url_encode_simple(&format!("{artist} {title}"));
-    let url = format!("https://itunes.apple.com/search?term={term}&media=music&entity=song&limit=3");
+fn lookup_itunes_genre(artist: &str, album: &str, title: &str) -> Option<(String, GenreTier)> {
+    let query = if album.is_empty() {
+        format!("{artist} {title}")
+    } else {
+        format!("{artist} {album}")
+    };
+    let term = crate::addons::url_encode_simple(&query);
+    let url = format!("https://itunes.apple.com/search?term={term}&media=music&entity=album&limit=3");
     let resp = match genre_http_agent().get(&url).call() {
         Ok(r) => r,
-        Err(ureq::Error::Status(429 | 403, _)) => return LookupOutcome::RateLimited,
-        Err(_) => return LookupOutcome::Miss,
+        Err(ureq::Error::Status(429 | 403, _)) => {
+            record_host_outcome(itunes_pacer(), true);
+            return None;
+        }
+        Err(_) => return None,
     };
-    let Ok(val) = resp.into_json::<serde_json::Value>() else {
-        return LookupOutcome::Miss;
-    };
-    let Some(results) = val.get("results").and_then(|v| v.as_array()) else {
-        return LookupOutcome::Miss;
-    };
+    record_host_outcome(itunes_pacer(), false);
+    let val = resp.into_json::<serde_json::Value>().ok()?;
+    let results = val.get("results")?.as_array()?;
     let art_lower = artist.to_ascii_lowercase();
     for item in results {
         let cand_art = item
@@ -626,80 +928,77 @@ fn lookup_itunes_song_genre(artist: &str, title: &str) -> LookupOutcome {
             .unwrap_or("")
             .to_ascii_lowercase();
         if cand_art.contains(&art_lower) || art_lower.contains(&cand_art) {
-            if let Some(g) = item
-                .get("primaryGenreName")
-                .and_then(|v| v.as_str())
-                .and_then(normalize_genre_tag)
-            {
-                return LookupOutcome::Found(g);
+            if let Some(raw_g) = item.get("primaryGenreName").and_then(|v| v.as_str()) {
+                if let Some(found) = canonicalize_single_genre(raw_g) {
+                    return Some(found);
+                }
             }
         }
     }
-    if let Some(g) = results
+    results
         .first()
         .and_then(|r| r.get("primaryGenreName"))
         .and_then(|v| v.as_str())
-        .and_then(normalize_genre_tag)
-    {
-        return LookupOutcome::Found(g);
-    }
-    LookupOutcome::Miss
+        .and_then(canonicalize_single_genre)
 }
 
-fn lookup_itunes_artist_genre(artist: &str) -> LookupOutcome {
-    let term = crate::addons::url_encode_simple(artist);
-    let url = format!("https://itunes.apple.com/search?term={term}&media=music&entity=musicArtist&limit=1");
-    let resp = match genre_http_agent().get(&url).call() {
-        Ok(r) => r,
-        Err(ureq::Error::Status(429 | 403, _)) => return LookupOutcome::RateLimited,
-        Err(_) => return LookupOutcome::Miss,
-    };
-    let Ok(val) = resp.into_json::<serde_json::Value>() else {
-        return LookupOutcome::Miss;
-    };
-    if let Some(g) = val
-        .pointer("/results/0/primaryGenreName")
-        .and_then(|v| v.as_str())
-        .and_then(normalize_genre_tag)
-    {
-        LookupOutcome::Found(g)
-    } else {
-        LookupOutcome::Miss
-    }
-}
-
-fn lookup_deezer_genre(artist: &str, title: &str) -> LookupOutcome {
+fn lookup_deezer_genre(artist: &str, title: &str) -> Option<(String, GenreTier)> {
     let q = crate::addons::url_encode_simple(&format!("artist:\"{artist}\" track:\"{title}\""));
     let search_url = format!("https://api.deezer.com/search/track?q={q}&limit=1");
     let resp = match genre_http_agent().get(&search_url).call() {
         Ok(r) => r,
-        Err(ureq::Error::Status(429, _)) => return LookupOutcome::RateLimited,
-        Err(_) => return LookupOutcome::Miss,
+        Err(ureq::Error::Status(429, _)) => {
+            record_host_outcome(deezer_pacer(), true);
+            return None;
+        }
+        Err(_) => return None,
     };
-    let Ok(val) = resp.into_json::<serde_json::Value>() else {
-        return LookupOutcome::Miss;
-    };
-    let Some(album_id) = val.pointer("/data/0/album/id").and_then(|v| v.as_u64()) else {
-        return LookupOutcome::Miss;
-    };
+    record_host_outcome(deezer_pacer(), false);
+    let val = resp.into_json::<serde_json::Value>().ok()?;
+    let album_id = val.pointer("/data/0/album/id")?.as_u64()?;
     let album_url = format!("https://api.deezer.com/album/{album_id}");
     let album_resp = match genre_http_agent().get(&album_url).call() {
         Ok(r) => r,
-        Err(ureq::Error::Status(429, _)) => return LookupOutcome::RateLimited,
-        Err(_) => return LookupOutcome::Miss,
+        Err(ureq::Error::Status(429, _)) => {
+            record_host_outcome(deezer_pacer(), true);
+            return None;
+        }
+        Err(_) => return None,
     };
-    let Ok(album_val) = album_resp.into_json::<serde_json::Value>() else {
-        return LookupOutcome::Miss;
+    let album_val = album_resp.into_json::<serde_json::Value>().ok()?;
+    let genres = album_val.pointer("/genres/data")?.as_array()?;
+    let names = genres
+        .iter()
+        .filter_map(|g| g.get("name").and_then(|v| v.as_str()));
+    pick_best_genre_candidate(names)
+}
+
+fn lookup_musicbrainz_artist_genre(artist: &str) -> Option<(String, GenreTier)> {
+    let q = crate::addons::url_encode_simple(&format!("artist:\"{artist}\""));
+    let url = format!("https://musicbrainz.org/ws/2/artist?query={q}&fmt=json&limit=1");
+    let resp = match genre_http_agent().get(&url).call() {
+        Ok(r) => r,
+        Err(ureq::Error::Status(503 | 429, _)) => {
+            record_host_outcome(musicbrainz_pacer(), true);
+            return None;
+        }
+        Err(_) => return None,
     };
-    if let Some(g) = album_val
-        .pointer("/genres/data/0/name")
-        .and_then(|v| v.as_str())
-        .and_then(normalize_genre_tag)
-    {
-        LookupOutcome::Found(g)
-    } else {
-        LookupOutcome::Miss
+    record_host_outcome(musicbrainz_pacer(), false);
+    let val = resp.into_json::<serde_json::Value>().ok()?;
+    let tags = val.pointer("/artists/0/tags")?.as_array()?;
+    let mut ranked: Vec<(u64, String, GenreTier)> = Vec::new();
+    for tag in tags {
+        let count = tag.get("count").and_then(|v| v.as_u64()).unwrap_or(0);
+        let Some(name) = tag.get("name").and_then(|v| v.as_str()) else {
+            continue;
+        };
+        if let Some((canon, tier)) = canonicalize_single_genre(name) {
+            ranked.push((count, canon, tier));
+        }
     }
+    ranked.sort_by(|a, b| b.2.cmp(&a.2).then_with(|| b.0.cmp(&a.0)));
+    ranked.into_iter().next().map(|(_, g, t)| (g, t))
 }
 
 /// Losslessly writes the normalized `genre` metadata tag into an audio file's
@@ -792,15 +1091,5 @@ pub fn replace_file_safely(tmp: &Path, dest: &Path, bak: &Path) -> Result<(), St
             let _ = std::fs::remove_file(tmp);
             Err(format!("replace file failed: {e}"))
         }
-    }
-}
-
-fn truncate_label(s: &str, max_chars: usize) -> String {
-    if s.chars().count() <= max_chars {
-        s.to_string()
-    } else {
-        let mut out: String = s.chars().take(max_chars.saturating_sub(1)).collect();
-        out.push('…');
-        out
     }
 }

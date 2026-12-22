@@ -3216,7 +3216,7 @@ BgTaskResult::HostTrackResolved {
  let _ = self.library.save();
  }
  }
- BgTaskResult::GenreMapDone(report) => { self.loading_job_label = None; self.loading_job_progress = None; self.loading_job_cancel = None; let patch_map: std::collections::HashMap<String, String> = report.patches.into_iter().collect(); for t in &mut self.library.tracks { if let Some(g) = patch_map.get(&t.id) { t.genre = g.clone(); } } let _ = self.library.save(); self.library_ui.status_message = if report.cancelled { format!("Genre mapping cancelled ({} local, {} online saved).", report.mapped_local, report.mapped_net) } else { format!("Mapped {} local & {} online genres.", report.mapped_local, report.mapped_net) }; }
+ BgTaskResult::GenreMapDone(report) => { self.loading_job_label = None; self.loading_job_progress = None; self.loading_job_cancel = None; if let Some(scanned) = report.scanned_tracks { if !scanned.is_empty() { self.library.tracks = scanned; } } let patch_map: std::collections::HashMap<String, String> = report.patches.into_iter().collect(); for t in &mut self.library.tracks { if let Some(g) = patch_map.get(&t.id) { t.genre = g.clone(); } } let _ = self.library.save(); self.library_ui.status_message = if report.cancelled { format!("Genre mapping cancelled ({} local, {} online saved).", report.mapped_local, report.mapped_net) } else { format!("Mapped {} local & {} online genres.", report.mapped_local, report.mapped_net) }; }
  BgTaskResult::LyricsLoaded { track_id, lyrics } => {
  if self.loaded_lyrics_track_id.as_deref() == Some(track_id.as_str()) {
  self.lyrics = lyrics;
