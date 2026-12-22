@@ -26,6 +26,7 @@ pub enum SnippetFrameStyle {
     Cassette,
     Vinyl,
     Poster,
+    Speaker,
 }
 
 #[derive(Debug, Clone)]
@@ -1595,7 +1596,7 @@ fn build_story_layers(
             imageops::overlay(&mut full, &fg, 0, 0);
             (bg, Some((wh_tak, Some(wh_sup))), fg, full)
         }
-        SnippetFrameStyle::Poster => {
+        SnippetFrameStyle::Poster | SnippetFrameStyle::Speaker => {
             let curve_y = |x: f32| -> f32 { 968.0 - 252.0 * (x / STORY_WIDTH as f32).powf(1.35) };
             if let Some(src) = art_img {
                 let top_art = imageops::resize(src, STORY_WIDTH, STORY_WIDTH, imageops::FilterType::Lanczos3);
@@ -1627,6 +1628,22 @@ fn build_story_layers(
                 prev_pt = (x, ny);
                 x += 12.0;
             }
+            draw_player_chrome_and_text(&mut fg, req);
+            let mut full = bg.clone();
+            imageops::overlay(&mut full, &fg, 0, 0);
+            (bg, None, fg, full)
+        }
+        SnippetFrameStyle::Speaker => {
+            let (cx, cy, r_rim) = (STORY_WIDTH as f32 * 0.50, 540.0f32, 445.0f32);
+            draw_aa_disc(&mut bg, cx, cy + 16.0, r_rim + 8.0, Rgba([0, 0, 0, 140]));
+            draw_aa_disc(&mut bg, cx, cy, r_rim, Rgba([36, 38, 46, 255]));
+            draw_aa_disc(&mut bg, cx, cy, r_rim * 0.890, Rgba([24, 25, 30, 255]));
+            draw_aa_disc(&mut bg, cx, cy, r_rim * 0.714, if req.photorealistic_tonearm { Rgba([76, 77, 82, 255]) } else { Rgba([56, 58, 66, 255]) });
+            draw_aa_ring(&mut bg, cx, cy, r_rim * 0.818, 6.0, Rgba([224, 204, 246, 225]));
+            for k in 0..8 { let a = (22.5 + k as f32 * 45.0).to_radians(); draw_aa_disc(&mut bg, cx + a.cos() * (r_rim * 0.930), cy + a.sin() * (r_rim * 0.930), 12.0, Rgba([88, 92, 102, 255])); }
+            let r_dc = r_rim * 0.327;
+            if let Some(src) = art_img { let d = (r_dc * 2.0).ceil().max(4.0) as u32; imageops::overlay(&mut bg, &imageops::resize(src, d, d, imageops::FilterType::Lanczos3), (cx - r_dc).round() as i64, (cy - r_dc).round() as i64); }
+            draw_aa_ring(&mut bg, cx, cy, r_dc, 4.0, Rgba([18, 19, 23, 255]));
             draw_player_chrome_and_text(&mut fg, req);
             let mut full = bg.clone();
             imageops::overlay(&mut full, &fg, 0, 0);

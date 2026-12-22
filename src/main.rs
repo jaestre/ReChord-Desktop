@@ -54,6 +54,9 @@ use rechord_pc::ui::theme::{apply_rechord_theme, install_multiscript_fonts, mix_
 use rechord_pc::ui::video_player_view::show_video_player_stage;
 use rechord_pc::ui::vinyl_appearance_view::show_vinyl_appearance_modal;
 use rechord_pc::ui::vinyl_now_playing::{show_vinyl_now_playing, TrackDisplayMeta};
+use rechord_pc::ui::speaker_appearance_view::show_speaker_appearance_modal;
+use rechord_pc::ui::speaker_now_playing::show_speaker_now_playing;
+use rechord_pc::ui::speaker_renderer::{SpeakerColorMode, SpeakerConeFinish, SpeakerEngine};
 use rechord_pc::ui::vinyl_renderer::{
  upload_rgba_to_gl_texture, VinylColorMode, VinylEngine, VinylFinish,
 };
@@ -92,9 +95,9 @@ fn load_window_icon() -> std::sync::Arc<egui::IconData> {
 }
 
 #[cfg(feature = "tts")]
-const BUILD_TITLE: &str = "ReChord PC v1.14";
+const BUILD_TITLE: &str = "ReChord PC v1.15";
 #[cfg(not(feature = "tts"))]
-const BUILD_TITLE: &str = "ReChord PC v1.14";
+const BUILD_TITLE: &str = "ReChord PC v1.15";
 
 fn install_gl_debug_guard(gl: &glow::Context) {
     use eframe::glow::HasContext;
@@ -290,6 +293,8 @@ struct ReChordApp {
  config: AppConfig,
  vault: SecureSecrets,
  badges: HiResBadges,
+ speaker: SpeakerEngine,
+ show_speaker_appearance: bool,
 
  active_tab: AppTab,
  nav_back: Vec<AppTab>,
@@ -499,6 +504,7 @@ impl ReChordApp {
  }
 
  let mut vinyl = VinylEngine::new(gl);
+ let mut speaker = SpeakerEngine::new(gl);
  let glass = GlassRenderer::new(gl);
  vinyl.finish = VinylFinish::from_index(config.vinyl_finish_index);
  vinyl.color_mode = VinylColorMode::from_index(config.vinyl_color_mode_index);
@@ -507,13 +513,13 @@ impl ReChordApp {
  vinyl.cassette_full_art = config.cassette_full_art;
  vinyl.cassette_tape_brown = config.cassette_tape_brown;
 
- let layout = if config.layout_is_cassette {
- PlayerLayout::Cassette
- } else if config.layout_is_poster {
- PlayerLayout::Poster
- } else {
- PlayerLayout::Vinyl
- };
+ speaker.cone_finish = SpeakerConeFinish::from_index(config.speaker_cone_finish_index);
+ speaker.color_mode = SpeakerColorMode::from_index(config.speaker_color_mode_index);
+ speaker.custom_color = config.speaker_custom_color;
+ speaker.whole_view = config.speaker_whole_view;
+ speaker.move_with_music = config.speaker_move_with_music;
+ speaker.photorealistic = config.photorealistic_playback;
+ let layout = if config.layout_is_speaker { PlayerLayout::Speaker } else if config.layout_is_cassette { PlayerLayout::Cassette } else if config.layout_is_poster { PlayerLayout::Poster } else { PlayerLayout::Vinyl };
 
  let discord = DiscordRpcManager::new(
  config.discord_rpc_enabled,
@@ -544,6 +550,8 @@ impl ReChordApp {
  config,
  vault,
  badges,
+ speaker,
+ show_speaker_appearance: false,
  active_tab: initial_tab,
  nav_back: Vec::new(),
  nav_forward: Vec::new(),
@@ -1817,6 +1825,7 @@ impl ReChordApp {
         let frame_style = match self.layout {
             PlayerLayout::Cassette => rechord_pc::video::snippet_exporter::SnippetFrameStyle::Cassette,
             PlayerLayout::Poster => rechord_pc::video::snippet_exporter::SnippetFrameStyle::Poster,
+            PlayerLayout::Speaker => rechord_pc::video::snippet_exporter::SnippetFrameStyle::Speaker,
             PlayerLayout::Vinyl => rechord_pc::video::snippet_exporter::SnippetFrameStyle::Vinyl,
         };
         let snap = self
@@ -2130,6 +2139,12 @@ impl ReChordApp {
  self.config.cassette_tape_brown = self.vinyl.cassette_tape_brown;
  self.config.layout_is_poster = self.layout == PlayerLayout::Poster;
  self.config.layout_is_cassette = self.layout == PlayerLayout::Cassette;
+ self.config.layout_is_speaker = self.layout == PlayerLayout::Speaker;
+ self.config.speaker_cone_finish_index = self.speaker.cone_finish as usize;
+ self.config.speaker_color_mode_index = self.speaker.color_mode as usize;
+ self.config.speaker_custom_color = self.speaker.custom_color;
+ self.config.speaker_whole_view = self.speaker.whole_view;
+ self.config.speaker_move_with_music = self.speaker.move_with_music;
  self.config.library_sort_mode = self.library_ui.sort_mode;
  let _ = save_config(&self.config);
  }
@@ -5292,6 +5307,7 @@ impl eframe::App for ReChordApp {
  let actions = match self.layout {
  PlayerLayout::Vinyl => show_vinyl_now_playing(ui, &self.vinyl, &self.palette, &meta, &snap_clone, self.album_gl_tex, &self.badges, false),
  PlayerLayout::Cassette => show_vinyl_now_playing(ui, &self.vinyl, &self.palette, &meta, &snap_clone, self.album_gl_tex, &self.badges, true),
+ PlayerLayout::Speaker => show_speaker_now_playing(ui, &self.speaker, &self.palette, &meta, &snap_clone, self.album_gl_tex, &self.badges),
  PlayerLayout::Poster => show_poster_now_playing(ui, &self.palette, &meta, &snap_clone, self.album_egui_tex.as_ref().map(|t| t.id()), self.elapsed_anim_secs, &self.badges),
  };
 
@@ -5809,6 +5825,7 @@ impl eframe::App for ReChordApp {
  self.vinyl.photorealistic = self.config.photorealistic_playback;
  self.vinyl.cassette_full_art = self.config.cassette_full_art;
  self.vinyl.cassette_tape_brown = self.config.cassette_tape_brown;
+ self.speaker.photorealistic = self.config.photorealistic_playback;
  self.persist_config();
  self.refresh_palette();
  }
@@ -6094,13 +6111,10 @@ impl eframe::App for ReChordApp {
  self.vinyl.cassette_full_art,
  self.vinyl.cassette_tape_brown,
  );
- show_vinyl_appearance_modal(
- ctx,
- &mut self.show_vinyl_appearance,
- &mut self.vinyl,
- &self.palette,
- self.album_gl_tex,
- );
+ show_vinyl_appearance_modal(ctx, &mut self.show_vinyl_appearance, &mut self.vinyl, &self.palette, self.album_gl_tex);
+ let spk_before = (self.speaker.cone_finish as usize, self.speaker.color_mode as usize, self.speaker.custom_color, self.speaker.whole_view, self.speaker.move_with_music);
+ show_speaker_appearance_modal(ctx, &mut self.show_speaker_appearance, &mut self.speaker, &self.palette, self.album_gl_tex);
+ if (self.speaker.cone_finish as usize, self.speaker.color_mode as usize, self.speaker.custom_color, self.speaker.whole_view, self.speaker.move_with_music) != spk_before { self.persist_config(); }
 
  // v0.096 first-run setup gate: no linked YouTube Music / Spotify account.
  if self.setup_gate_active {
