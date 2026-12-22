@@ -31,6 +31,7 @@ impl LinkServiceKind {
 #[derive(Debug, Default)]
 pub struct SettingsActions {
     pub open_audio_output: bool, pub open_audio_pipeline: bool, pub open_vinyl_appearance: bool,
+    pub open_speaker_appearance: bool,
     pub open_listen_together: bool, pub open_peq: bool, pub open_addons: bool,
     pub config_changed: bool, pub vault_changed: bool, pub link_youtube_browser: bool,
     pub finish_youtube_link: bool, pub reconnect_discord: bool, pub link_discord_instant: bool,
@@ -143,24 +144,7 @@ pub fn show_settings_view(
                     }
                 });
             }
-            ui.add_space(6.0);
-            ui.horizontal(|ui| {
-                ui.label(egui::RichText::new("Tape reel options:").size(12.5).strong().color(theme_t.text_secondary));
-                egui::ComboBox::from_id_salt("tape_color_combo")
-                    .selected_text(if config.cassette_tape_brown { "Brown tape" } else { "Black tape" })
-                    .width(120.0)
-                    .show_ui(ui, |ui| {
-                        if ui.selectable_value(&mut config.cassette_tape_brown, false, "Black tape").clicked() { actions.config_changed = true; }
-                        if ui.selectable_value(&mut config.cassette_tape_brown, true, "Brown tape").clicked() { actions.config_changed = true; }
-                    });
-                egui::ComboBox::from_id_salt("tape_mode_combo")
-                    .selected_text(if config.cassette_full_art { "Full Art" } else { "Reel" })
-                    .width(110.0)
-                    .show_ui(ui, |ui| {
-                        if ui.selectable_value(&mut config.cassette_full_art, false, "Reel").clicked() { actions.config_changed = true; }
-                        if ui.selectable_value(&mut config.cassette_full_art, true, "Full Art").clicked() { actions.config_changed = true; }
-                    });
-            });
+
             ui.add_space(4.0);
             if ui.checkbox(&mut config.romanize_cjk_lyrics, "Auto-romanize Korean/Japanese lyrics (Hangul & Kana)").changed() {
                 actions.config_changed = true;
@@ -176,8 +160,19 @@ pub fn show_settings_view(
             ui.label(egui::RichText::new("Shows player icons, text, and dark menus in plain white instead of tinting them with the artwork.").size(11.0).color(theme_t.text_muted));
             ui.add_space(6.0);
             ui.horizontal_wrapped(|ui| {
-                if ui.add(egui::Button::new(egui::RichText::new("Customize Vinyl & Tape Deck (All 16 Finishes)").color(theme_t.accent_ink).strong()).fill(palette.accent).corner_radius(CornerRadius::same(10))).clicked() {
+                let gold_btn = |label: &str| {
+                    egui::Button::new(egui::RichText::new(label).color(theme_t.accent_ink).strong())
+                        .fill(palette.accent)
+                        .corner_radius(CornerRadius::same(10))
+                };
+                if ui.add(gold_btn("Customize Vinyl")).clicked() {
                     actions.open_vinyl_appearance = true;
+                }
+                if ui.add(gold_btn("Customize Tape reel")).clicked() {
+                    actions.open_vinyl_appearance = true;
+                }
+                if ui.add(gold_btn("Customize Speakers")).clicked() {
+                    actions.open_speaker_appearance = true;
                 }
                 if ui.button("Audio Output & Fidelity").clicked() { actions.open_audio_output = true; }
                 if ui.button("Inspect Audio Pipeline").clicked() { actions.open_audio_pipeline = true; }
