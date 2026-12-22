@@ -8,8 +8,8 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::path::PathBuf;
-use std::sync::Arc;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use egui::{Align2, Color32, CornerRadius, FontId, Margin, Painter, Pos2, Rect, Sense, Stroke, TextureHandle, Ui, Vec2};
 use serde::{Deserialize, Serialize};
@@ -126,10 +126,232 @@ fn now_epoch() -> u64 {
         .unwrap_or(1_797_700_000)
 }
 
-/// Resolves the live Replay year from the device clock (automatically rolls over to 2027 on Jan 1, 2027).
+#[derive(Debug)]
+struct TrustedClockState {
+    anchor_net_utc: Option<u64>,
+    anchor_instant: Instant,
+    fetch_started: bool,
+}
+
+static TRUSTED_CLOCK: OnceLock<Mutex<TrustedClockState>> = OnceLock::new();
+
+fn trusted_clock_lock() -> &'static Mutex<TrustedClockState> {
+    TRUSTED_CLOCK.get_or_init(|| {
+        let persisted = crate::storage::secure_vault::load_vault().last_verified_net_utc;
+        Mutex::new(TrustedClockState {
+            anchor_net_utc: if persisted > 1_700_000_000 { Some(persisted) } else { None },
+            anchor_instant: Instant::now(),
+            fetch_started: false,
+        })
+    })
+}
+
+fn days_from_civil(year: i32, month: u32, day: u32) -> i64 {
+    let y = year as i64 - if month <= 2 { 1 } else { 0 };
+    let era = if y >= 0 { y } else { y - 399 } / 400;
+    let yoe = (y - era * 400) as u64;
+    let m = month as u64;
+    let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + day as u64 - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146_097 + doe as i64 - 719_468
+}
+
+/// Parses an RFC-7231 HTTP `Date` header (e.g. `"Tue, 22 Dec 2026 19:23:00 GMT"`) into UTC Unix seconds.
+pub fn parse_http_date_to_epoch(raw: &str) -> Option<u64> {
+    let parts: Vec<&str> = raw.split_whitespace().collect();
+    if parts.len() < 5 {
+        return None;
+    }
+    let day: u32 = parts[1].parse().ok()?;
+    let month: u32 = match parts[2] {
+        "Jan" => 1,
+        "Feb" => 2,
+        "Mar" => 3,
+        "Apr" => 4,
+        "May" => 5,
+        "Jun" => 6,
+        "Jul" => 7,
+        "Aug" => 8,
+        "Sep" => 9,
+        "Oct" => 10,
+        "Nov" => 11,
+        "Dec" => 12,
+        _ => return None,
+    };
+    let year: i32 = parts[3].parse().ok()?;
+    let hms: Vec<&str> = parts[4].split(':').collect();
+    if hms.len() != 3 {
+        return None;
+    }
+    let hr: u64 = hms[0].parse().ok()?;
+    let mn: u64 = hms[1].parse().ok()?;
+    let sc: u64 = hms[2].parse().ok()?;
+    if !(1..=31).contains(&day) || !(2020..=2100).contains(&year) || hr > 23 || mn > 59 || sc > 59 {
+        return None;
+    }
+    let days = days_from_civil(year, month, day);
+    if days < 0 {
+        return None;
+    }
+    Some((days as u64) * 86_400 + hr * 3600 + mn * 60 + sc)
+}
+
+fn fetch_trusted_network_utc() -> Option<u64> {
+    let endpoints = [
+        "https://www.google.com/generate_204",
+        "https://1.1.1.1/",
+        "https://music.youtube.com/",
+    ];
+    for url in endpoints {
+        let resp_opt = match ureq::head(url).timeout(Duration::from_secs(3)).call() {
+            Ok(r) => Some(r),
+            Err(ureq::Error::Status(_, r)) => Some(r),
+            Err(_) => None,
+        };
+        if let Some(resp) = resp_opt {
+            if let Some(date_hdr) = resp.header("Date").or_else(|| resp.header("date")) {
+                if let Some(ts) = parse_http_date_to_epoch(date_hdr) {
+                    return Some(ts);
+                }
+            }
+        }
+    }
+    None
+}
+
+/// Spawns a one-shot non-blocking HTTPS `Date` header check per session to anchor UTC time
+/// inside the OS-protected vault (`SecureSecrets::last_verified_net_utc`), preventing local
+/// clock-roll-forward exploits from prematurely unlocking future Recap years.
+pub fn ensure_network_clock_verified() {
+    let should_spawn = {
+        let mut st = trusted_clock_lock().lock().unwrap_or_else(|e| e.into_inner());
+        if st.fetch_started {
+            false
+        } else {
+            st.fetch_started = true;
+            true
+        }
+    };
+    if !should_spawn {
+        return;
+    }
+    std::thread::spawn(|| {
+        if let Some(net_utc) = fetch_trusted_network_utc() {
+            let mut should_save = false;
+            {
+                let mut st = trusted_clock_lock().lock().unwrap_or_else(|e| e.into_inner());
+                let prev = st.anchor_net_utc.unwrap_or(0);
+                if net_utc >= prev {
+                    st.anchor_net_utc = Some(net_utc);
+                    st.anchor_instant = Instant::now();
+                    if net_utc.saturating_sub(prev) >= 3600 {
+                        should_save = true;
+                    }
+                }
+            }
+            if should_save {
+                let mut vault = crate::storage::secure_vault::load_vault();
+                if net_utc > vault.last_verified_net_utc {
+                    vault.last_verified_net_utc = net_utc;
+                    let _ = crate::storage::secure_vault::save_vault(&vault);
+                }
+            }
+        }
+    });
+}
+
+/// Pure, testable tamper-resistant year resolution:
+/// 1. Device system time (`local_utc`) is checked first.
+/// 2. If `local_utc` claims a year `> CURRENT_REPLAY_YEAR` (`>= 2027`), unlocking that year
+///    requires a trusted HTTPS/vault UTC anchor (`verified_net_utc`) that has actually reached
+///    that year (within a 12-hour timezone/skew tolerance); advancing the OS clock forward
+///    online or offline cannot bypass this gate.
+pub fn resolve_tamper_resistant_year(local_utc: u64, verified_net_utc: Option<u64>) -> i32 {
+    let (local_yr, _, _) = epoch_to_ymh(local_utc);
+    let clamped_local = local_yr.max(CURRENT_REPLAY_YEAR);
+    if clamped_local <= CURRENT_REPLAY_YEAR {
+        return CURRENT_REPLAY_YEAR;
+    }
+    let Some(net_utc) = verified_net_utc else {
+        return CURRENT_REPLAY_YEAR;
+    };
+    let trusted_ceiling = net_utc.saturating_add(43_200);
+    let effective_utc = local_utc.min(trusted_ceiling);
+    let (trusted_yr, _, _) = epoch_to_ymh(effective_utc);
+    trusted_yr.max(CURRENT_REPLAY_YEAR)
+}
+
+/// Resolves the verified live Replay year (checks system clock first, defended against
+/// OS clock roll-forward spoofing via HTTPS `Date` header + DPAPI-sealed monotonic anchor).
 pub fn active_replay_year() -> i32 {
-    let (yr, _, _) = epoch_to_ymh(now_epoch());
-    yr.max(CURRENT_REPLAY_YEAR)
+    let local_utc = now_epoch();
+    let verified_net = {
+        let st = trusted_clock_lock().lock().unwrap_or_else(|e| e.into_inner());
+        st.anchor_net_utc
+            .map(|a| a.saturating_add(st.anchor_instant.elapsed().as_secs()))
+    };
+    resolve_tamper_resistant_year(local_utc, verified_net)
+}
+
+/// Returns all Replay years legitimately unlocked up to today (never includes future years).
+pub fn available_replay_years() -> Vec<i32> {
+    let max_yr = active_replay_year();
+    (CURRENT_REPLAY_YEAR..=max_yr).collect()
+}
+
+/// Paints a smooth vertical gradient strictly clipped to a rounded rectangle (zero corner bleed).
+fn paint_rounded_vertical_gradient(
+    p: &Painter,
+    rect: Rect,
+    radius: f32,
+    top_col: Color32,
+    bot_col: Color32,
+) {
+    let r = radius.clamp(0.0, (rect.width() * 0.5).min(rect.height() * 0.5));
+    let h = rect.height().max(1.0);
+    let color_at_y = |y: f32| -> Color32 {
+        let t = ((y - rect.top()) / h).clamp(0.0, 1.0);
+        let lerp = |a: u8, b: u8| -> u8 {
+            (a as f32 + (b as f32 - a as f32) * t).round().clamp(0.0, 255.0) as u8
+        };
+        Color32::from_rgba_unmultiplied(
+            lerp(top_col.r(), bot_col.r()),
+            lerp(top_col.g(), bot_col.g()),
+            lerp(top_col.b(), bot_col.b()),
+            lerp(top_col.a(), bot_col.a()),
+        )
+    };
+
+    const ARC_STEPS: usize = 12;
+    let corners = [
+        (Pos2::new(rect.right() - r, rect.top() + r), -std::f32::consts::FRAC_PI_2, 0.0_f32),
+        (Pos2::new(rect.right() - r, rect.bottom() - r), 0.0_f32, std::f32::consts::FRAC_PI_2),
+        (Pos2::new(rect.left() + r, rect.bottom() - r), std::f32::consts::FRAC_PI_2, std::f32::consts::PI),
+        (Pos2::new(rect.left() + r, rect.top() + r), std::f32::consts::PI, 1.5 * std::f32::consts::PI),
+    ];
+
+    let mut mesh = egui::Mesh::default();
+    let center = rect.center();
+    mesh.colored_vertex(center, color_at_y(center.y));
+
+    for (cc, a0, a1) in corners {
+        for step in 0..=ARC_STEPS {
+            let frac = step as f32 / ARC_STEPS as f32;
+            let ang = a0 + (a1 - a0) * frac;
+            let pt = Pos2::new(cc.x + ang.cos() * r, cc.y + ang.sin() * r);
+            mesh.colored_vertex(pt, color_at_y(pt.y));
+        }
+    }
+
+    let perimeter_count = (mesh.vertices.len().saturating_sub(1)) as u32;
+    if perimeter_count >= 3 {
+        for i in 0..perimeter_count {
+            let v1 = 1 + i;
+            let v2 = 1 + ((i + 1) % perimeter_count);
+            mesh.add_triangle(0, v1, v2);
+        }
+        p.add(egui::Shape::mesh(mesh));
+    }
 }
 
 fn is_leap_year(year: i32) -> bool {
@@ -587,6 +809,7 @@ pub fn compute_top_picks(
 }
 
 pub fn show_replay_26_pill(ui: &mut Ui, palette: &AdaptivePalette) -> bool {
+    ensure_network_clock_verified();
     let (w, h) = (114.0, 28.0);
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, h), Sense::click());
     let p = ui.painter();
@@ -1538,9 +1761,10 @@ pub fn show_replay_26_modal_with_art(
         6.0, 6.0, 7.0, 6.5, 5.5, 7.0, 7.0, 7.5, 6.5, 6.5, 8.5,
     ];
 
+    ensure_network_clock_verified();
     let live_year = active_replay_year();
-    if state.selected_year < CURRENT_REPLAY_YEAR {
-        // Gracefully default to live_year on Jan 1, 2027 (or 2026 in Dec 2026)
+    if state.selected_year < CURRENT_REPLAY_YEAR || state.selected_year > live_year {
+        // Never allow future years (e.g. 2027 before verified Jan 1, 2027)
         state.selected_year = live_year;
     }
     let yr = state.selected_year;
@@ -1724,17 +1948,9 @@ pub fn show_replay_26_modal_with_art(
             let (stage_r, stage_resp) = ui.allocate_exact_size(card_rect.size(), Sense::click());
             let p = ui.painter();
 
-            // Vertical two-tone story gradient background
+            // True rounded-rectangle vertical gradient fill (zero color bleed outside rounded corners)
             let cr = (22.0 * sc).round().clamp(14.0, 36.0) as u8;
-            let mut bg_mesh = egui::Mesh::default();
-            let inset = stage_r;
-            bg_mesh.colored_vertex(inset.left_top(), bg_top);
-            bg_mesh.colored_vertex(inset.right_top(), bg_top);
-            bg_mesh.colored_vertex(inset.right_bottom(), bg_bot);
-            bg_mesh.colored_vertex(inset.left_bottom(), bg_bot);
-            bg_mesh.add_triangle(0, 1, 2);
-            bg_mesh.add_triangle(0, 2, 3);
-            p.add(egui::Shape::mesh(bg_mesh));
+            paint_rounded_vertical_gradient(p, stage_r, cr as f32, bg_top, bg_bot);
             p.rect_stroke(
                 stage_r,
                 CornerRadius::same(cr),
@@ -1828,43 +2044,65 @@ pub fn show_replay_26_modal_with_art(
                 Color32::WHITE,
             );
 
-            // Interactive Year Toggle Pill (2026 <-> 2027)
-            let pill_rect = Rect::from_min_size(
-                Pos2::new(left_x + 72.0 * sc, sub_y - 10.5 * sc),
-                Vec2::new(54.0 * sc, 21.0 * sc),
-            );
-            let pill_resp = ui
-                .interact(pill_rect, ui.id().with("rp_year_toggle"), Sense::click())
-                .on_hover_text("Switch Replay Year (2026 / 2027)");
-            p.rect_filled(
-                pill_rect,
-                CornerRadius::same((10.0 * sc).round() as u8),
-                Color32::from_white_alpha(if pill_resp.hovered() { 48 } else { 26 }),
-            );
-            p.rect_stroke(
-                pill_rect,
-                CornerRadius::same((10.0 * sc).round() as u8),
-                Stroke::new(1.0, Color32::from_white_alpha(64)),
-                egui::StrokeKind::Inside,
-            );
-            p.text(
-                pill_rect.center(),
-                Align2::CENTER_CENTER,
-                format!("{yr} \u{25be}"),
-                FontId::proportional(10.5 * sc),
-                Color32::WHITE,
-            );
+            // Verified Year Badge / Switcher Pill (future years like 2027 remain completely invisible until unlocked)
+            let avail_years = available_replay_years();
             let mut year_clicked = false;
-            if pill_resp.clicked() {
-                let next_yr = if state.selected_year == CURRENT_REPLAY_YEAR {
-                    CURRENT_REPLAY_YEAR + 1
-                } else {
-                    CURRENT_REPLAY_YEAR
-                };
-                state.selected_year = next_yr;
-                state.active_slide = 0;
-                state.slide_elapsed_secs = 0.0;
-                year_clicked = true;
+            if avail_years.len() <= 1 {
+                let pill_rect = Rect::from_min_size(
+                    Pos2::new(left_x + 72.0 * sc, sub_y - 10.5 * sc),
+                    Vec2::new(46.0 * sc, 21.0 * sc),
+                );
+                p.rect_filled(
+                    pill_rect,
+                    CornerRadius::same((10.0 * sc).round() as u8),
+                    Color32::from_white_alpha(26),
+                );
+                p.rect_stroke(
+                    pill_rect,
+                    CornerRadius::same((10.0 * sc).round() as u8),
+                    Stroke::new(1.0, Color32::from_white_alpha(64)),
+                    egui::StrokeKind::Inside,
+                );
+                p.text(
+                    pill_rect.center(),
+                    Align2::CENTER_CENTER,
+                    format!("{yr}"),
+                    FontId::proportional(10.5 * sc),
+                    Color32::WHITE,
+                );
+            } else {
+                let pill_rect = Rect::from_min_size(
+                    Pos2::new(left_x + 72.0 * sc, sub_y - 10.5 * sc),
+                    Vec2::new(54.0 * sc, 21.0 * sc),
+                );
+                let pill_resp = ui
+                    .interact(pill_rect, ui.id().with("rp_year_toggle"), Sense::click())
+                    .on_hover_text("Switch Replay Year");
+                p.rect_filled(
+                    pill_rect,
+                    CornerRadius::same((10.0 * sc).round() as u8),
+                    Color32::from_white_alpha(if pill_resp.hovered() { 48 } else { 26 }),
+                );
+                p.rect_stroke(
+                    pill_rect,
+                    CornerRadius::same((10.0 * sc).round() as u8),
+                    Stroke::new(1.0, Color32::from_white_alpha(64)),
+                    egui::StrokeKind::Inside,
+                );
+                p.text(
+                    pill_rect.center(),
+                    Align2::CENTER_CENTER,
+                    format!("{yr} \u{25be}"),
+                    FontId::proportional(10.5 * sc),
+                    Color32::WHITE,
+                );
+                if pill_resp.clicked() {
+                    let cur_idx = avail_years.iter().position(|&y| y == state.selected_year).unwrap_or(0);
+                    state.selected_year = avail_years[(cur_idx + 1) % avail_years.len()];
+                    state.active_slide = 0;
+                    state.slide_elapsed_secs = 0.0;
+                    year_clicked = true;
+                }
             }
 
             // Right brand mark: dark rounded square + ReChordLogoMark + "ReChord"

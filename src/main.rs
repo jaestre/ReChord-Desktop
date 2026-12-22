@@ -92,9 +92,9 @@ fn load_window_icon() -> std::sync::Arc<egui::IconData> {
 }
 
 #[cfg(feature = "tts")]
-const BUILD_TITLE: &str = "ReChord PC v1.13";
+const BUILD_TITLE: &str = "ReChord PC v1.14";
 #[cfg(not(feature = "tts"))]
-const BUILD_TITLE: &str = "ReChord PC v1.13";
+const BUILD_TITLE: &str = "ReChord PC v1.14";
 
 fn install_gl_debug_guard(gl: &glow::Context) {
     use eframe::glow::HasContext;
