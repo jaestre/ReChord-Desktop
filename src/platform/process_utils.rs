@@ -94,9 +94,21 @@ pub fn open_url_in_browser(url: &str) {
 pub fn reveal_in_file_manager(path: &std::path::Path) {
     #[cfg(windows)]
     {
-        let _ = Command::new("explorer.exe")
-            .arg(format!("/select,{}", path.display()))
-            .spawn();
+        let resolved = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+        let raw = resolved.to_string_lossy();
+        let clean = raw
+            .strip_prefix(r"\?\")
+            .unwrap_or(&raw)
+            .replace('/', "\\");
+        if resolved.is_file() {
+            let _ = Command::new("explorer.exe")
+                .raw_arg(format!("/select,\"{clean}\""))
+                .spawn();
+        } else if let Some(parent) = resolved.parent() {
+            let p_raw = parent.to_string_lossy();
+            let p_clean = p_raw.strip_prefix(r"\?\").unwrap_or(&p_raw).replace('/', "\\");
+            let _ = Command::new("explorer.exe").arg(p_clean).spawn();
+        }
     }
     #[cfg(target_os = "macos")]
     {

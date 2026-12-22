@@ -1856,8 +1856,10 @@ impl ReChordApp {
             duration_str: fmt_mm_ss(dur_ms),
             progress_01: self.player.progress_01(),
             volume_01: self.player.volume_01,
+            vinyl_full_art: self.vinyl.finish == VinylFinish::PictureDisc,
             cassette_full_art: self.vinyl.cassette_full_art,
             photorealistic_tonearm: self.vinyl.photorealistic,
+            is_playing: self.player.is_playing,
             is_liked: track.favorite,
             accent_rgb: [
                 self.palette.accent.r(),
@@ -4266,6 +4268,7 @@ impl eframe::App for ReChordApp {
  if !is_minimized {
  let needs_smooth_anim = self.video_engine.is_playing
  || self.show_vinyl_appearance
+ || self.replay_modal.open
  || (self.active_tab == AppTab::NowPlaying
  && (self.player.is_playing || self.vinyl.angular_velocity > 0.01));
  // Fixed 60 FPS (16,666,667 ns) lock for Glass UI / Now Playing / Video,
@@ -5990,13 +5993,24 @@ impl eframe::App for ReChordApp {
  }
 
  show_audio_pipeline_modal(ctx, &mut self.show_pipeline, &snap_clone);
- if let Some(replay_mix) = rechord_pc::ui::replay_experience::show_replay_26_modal(
+ let (replay_mix_opt, replay_cov_reqs, replay_art_reqs) =
+ rechord_pc::ui::replay_experience::show_replay_26_modal_with_art(
  ctx,
  &mut self.replay_modal,
  &replay_summary_frame,
+ &self.listening_history,
  &self.library,
+ &self.library_cover_tex,
+ &self.artist_photo_tex,
  &self.palette,
- ) {
+ );
+ for (alb_k, tr) in replay_cov_reqs {
+ self.spawn_library_cover_load(alb_k, &tr);
+ }
+ for art_name in replay_art_reqs {
+ self.spawn_artist_photo_load(&art_name);
+ }
+ if let Some(replay_mix) = replay_mix_opt {
  self.video_engine.stop();
  self.player.play_queue(replay_mix, 0);
  self.navigate_to(AppTab::NowPlaying);
