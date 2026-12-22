@@ -54,3 +54,97 @@ finding in one must not be relearned in the other.
 ## License
 
 GPL-3.0 - see [LICENSE](LICENSE).
+
+
+---
+
+# Consolidated agent & build documentation
+
+
+---
+
+## Build and porting spec
+
+> Consolidated from `docs\BUILD_AND_PORTING_SPEC.md` - that file no longer exists on its own.
+
+# ReChord PC — Quick Build Guardrails
+
+> Read `../AGENT_HANDOFF_INSTRUCTIONS.md` for the full specification.
+
+1. **Zero PowerShell:** `#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]` on line 1 of `src/main.rs`; `wasapi = "=0.27.0"` COM only; `platform::process_utils::hidden_command` for any helper binary.
+2. **Rigid Outer-Edge Stylus:** Fixed pivot `(cx + 0.96R, cy - 0.82R)`, constant rigid arm `L_eff = 1.4159R` (flat photographic tonearm about its gimbal pivot, gimbal centre `(674.5, 160)` and left-side cartridge stylus `(601.5, 723.5)` in `tonearm_flat.png`), exact angles: `83.0°` (park; arm clear of the disc, never encroaching on the media buttons), `90.5°` (track start at `0:00`, stylus just inside the very outer edge at `0.989R`), `116.31°` (inner groove `0.425R`). The whole arm is nudged `5px` down plus the record and rail `4px` so the gimbal base clears the page search bar.
+3. **Un-mirrored Vinyl Artwork:** GLSL shader flips texture V (`0.5 - ruv.y * 0.5`).
+4. **Full 10-Band Persistent Peace PEQ:** Exact RBJ High-Shelf math (`0.000 dB` error at flat), full-width responsive 10-column layout, and permanent `.txt` storage in `%APPDATA%\ReChordPC\peq_presets\`.
+5. **Non-Overlapping 3-Zone Layout:** `SidePanel::left` (Nav) -> `SidePanel::right` (Lyrics / Queue) -> `CentralPanel` (Now Playing / Library / YTM / PEQ / Add-ons / Settings).
+
+
+
+---
+
+## Prototyping workflow
+
+> Consolidated from `docs\PROTOTYPING_WORKFLOW.md` - that file no longer exists on its own.
+
+# ReChord PC — Full-Product Verification Workflow
+
+Every build of ReChord PC is compiled directly as the complete production binary (`cargo build --release` -> `target\release\rechord.exe`) rather than a stripped prototype.
+
+1. **Automated Regression Gate:** Run `cargo test --all-targets` before every build (`tests/spec_verification.rs` verifies zero PowerShell calls, exact outer-edge stylus math, 0.000 dB flat PEQ math, persistent `.txt` preset round-trip, LRC timestamp sync, Media Library ratings/playlists, Custom Add-on persistence, 16 Vinyl finishes, and DAC brand detection).
+2. **1:1 Visual Parity Verification:** Compare live screenshots of `rechord.exe` against the 8 Android UI PNGs and `Vinyl.zip` in `reference_assets/`.
+3. **Hardware USB DAC Matrix:** Verify smooth `PollingExclusive` playback across 44.1 / 48 / 96 / 192 kHz FLACs on Cirrus Logic (`iBasso DC-Series`, `Fosi DS2`, `Shanling UA`), ESS/XMOS (`Topping`, `FiiO`, `Fosi ZD3/ZH3`), and generic UAC2 (`YULINGLONG`, `JCALLY`, Apple USB-C) DACs.
+
+
+
+---
+
+## Code signing
+
+> Consolidated from `CODE_SIGNING.md` - that file no longer exists on its own.
+
+# Code signing policy
+
+Windows, macOS and Linux releases are built from this repository by [GitHub Actions](.github/workflows/release.yml); nothing is built or signed on a personal machine.
+
+The releases are **not code-signed**. On Windows, SmartScreen may warn about an
+unsigned download — choose **More info → Run anyway**. On macOS, right-click the app
+and pick **Open** the first time (see the README's installation steps).
+
+## Team
+
+- Committer and reviewer: [LoserDenji](https://github.com/LoserDenji)
+- Approvers: [LoserDenji](https://github.com/LoserDenji), [nxfu](https://github.com/nxfu)
+
+## Build-time credentials of the project's own
+
+Two integrations use accounts the project had to register for itself (before 2.0.3 it
+rode on ytm-rs's, which belonged to that project's author):
+
+- **Discord** — the application behind Rich Presence. Its ID is baked in at build
+  time from the `YTM_DISCORD_ID` variable (Settings → Developer settings in the
+  Discord Developer Portal; `BITCHORD_DISCORD_CLIENT_ID` is the older name for
+  it, and `YTM_DISCORD_ID` also overrides it at runtime). Without it, the
+  Discord card stays off.
+- **Last.fm** — the API key and secret for scrobbling, from the
+  `BITCHORD_LASTFM_API_KEY` and `BITCHORD_LASTFM_SECRET` variables (registered at
+  [last.fm/api/accounts/create](https://www.last.fm/api/accounts/create)). Without
+  them, scrobbling stays off.
+
+Set the four as repository variables before cutting a release; a build without them
+ships with both features disabled.
+
+## Privacy
+
+BitChord only talks to the services it needs to play your music:
+
+- **YouTube Music and Google** (`music.youtube.com`, `youtube.com`, `googlevideo.com`, `accounts.google.com`) for browsing, playback, likes, playlists and sign-in. Your sign-in cookie stays on your PC.
+- **Music sources you configure** — JioSaavn and Monochrome providers, BitChord addons and any custom provider URL — for the hi-res, lossless and Atmos copies they carry.
+- **Lyrics providers** (`lyrics.api.dacubeking.com`, `unison.betterlyrics.org`, `lrc.red`, `lyrics.paxsenix.org`, the LyricsPlus mirrors, `genius.com`) receive the song's title, artist and IDs to find synced lyrics.
+- **Apple Music's catalog** (`music.apple.com`, `amp-api.music.apple.com`) is queried for a song's animated cover.
+- **The jam relay** (`api.bitchord.kushagrasingh.in`, or the server you set in Settings) relays Listen Together control messages — song IDs and positions, never audio, and only while you're in a room.
+- **GitHub** (`github.com`) to check for and download updates, to download `yt-dlp` when an age-restricted song is played on an account without Premium, and to refresh it weekly after that.
+- **Discord**, through the Discord app on your PC, when the "Show what I'm playing on Discord" setting is on.
+- **Last.fm** when scrobbling is on, and **Spotify** when you use the playlist transfer.
+- A custom proxy, if you set one in Settings, carries all of the above.
+
+It sends no analytics or telemetry, and nothing goes to the developer.
+

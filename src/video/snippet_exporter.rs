@@ -14,6 +14,8 @@ const FONT_SEMIBOLD: &[u8] = include_bytes!("../../assets/fonts/Inter-SemiBold.t
 const FONT_REGULAR: &[u8] = include_bytes!("../../assets/fonts/Inter-Regular.ttf");
 const FONT_DEVANAGARI: &[u8] = include_bytes!("../../assets/fonts/NotoSansDevanagari.ttf");
 const TONEARM_PNG: &[u8] = include_bytes!("../../assets/quality/tonearm_flat.png");
+const FLANGES_MECHANISM_PNG: &[u8] = include_bytes!("../../assets/quality/flanges_mechanism.png");
+const RECHORD_ICON_PNG: &[u8] = include_bytes!("../../assets/rechord_icon.png");
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SnippetFrameStyle {
@@ -38,8 +40,10 @@ pub struct SnippetExportRequest {
     pub duration_str: String,
     pub progress_01: f32,
     pub volume_01: f32,
+    pub vinyl_full_art: bool,
     pub cassette_full_art: bool,
     pub photorealistic_tonearm: bool,
+    pub is_playing: bool,
     pub is_liked: bool,
     pub accent_rgb: [u8; 3],
     pub bg_top_rgb: [u8; 3],
@@ -129,6 +133,31 @@ fn blend_px(canvas: &mut RgbaImage, x: i32, y: i32, src: Rgba<u8>) {
     );
 }
 
+#[inline]
+fn sample_bilinear(img: &RgbaImage, sx: f32, sy: f32) -> Rgba<u8> {
+    let x0 = sx.floor() as i32;
+    let y0 = sy.floor() as i32;
+    let fx = sx - x0 as f32;
+    let fy = sy - y0 as f32;
+    let w = img.width() as i32;
+    let h = img.height() as i32;
+    let get = |x: i32, y: i32| -> [f32; 4] {
+        let p = img.get_pixel(x.clamp(0, w - 1) as u32, y.clamp(0, h - 1) as u32);
+        [p[0] as f32, p[1] as f32, p[2] as f32, p[3] as f32]
+    };
+    let p00 = get(x0, y0);
+    let p10 = get(x0 + 1, y0);
+    let p01 = get(x0, y0 + 1);
+    let p11 = get(x0 + 1, y0 + 1);
+    let mut out = [0u8; 4];
+    for c in 0..4 {
+        let top = p00[c] * (1.0 - fx) + p10[c] * fx;
+        let bot = p01[c] * (1.0 - fx) + p11[c] * fx;
+        out[c] = (top * (1.0 - fy) + bot * fy).round().clamp(0.0, 255.0) as u8;
+    }
+    Rgba(out)
+}
+
 fn draw_aa_disc(canvas: &mut RgbaImage, cx: f32, cy: f32, radius: f32, color: Rgba<u8>) {
     let min_x = (cx - radius - 1.5).floor() as i32;
     let max_x = (cx + radius + 1.5).ceil() as i32;
@@ -191,6 +220,74 @@ fn draw_aa_segment(
             let py = y0 + t * vy;
             let d = ((x as f32 - px).powi(2) + (y as f32 - py).powi(2)).sqrt();
             let cov = (half + 0.5 - d).clamp(0.0, 1.0);
+            if cov > 0.0 {
+                let mut c = color;
+                c[3] = ((c[3] as f32) * cov).round() as u8;
+                blend_px(canvas, x, y, c);
+            }
+        }
+    }
+}
+
+fn draw_aa_triangle(
+    canvas: &mut RgbaImage,
+    a: (f32, f32),
+    b: (f32, f32),
+    c: (f32, f32),
+    color: Rgba<u8>,
+) {
+    let min_x = a.0.min(b.0).min(c.0).floor() as i32 - 1;
+    let max_x = a.0.max(b.0).max(c.0).ceil() as i32 + 1;
+    let min_y = a.1.min(b.1).min(c.1).floor() as i32 - 1;
+    let max_y = a.1.max(b.1).max(c.1).ceil() as i32 + 1;
+    let edge = |p: (f32, f32), v0: (f32, f32), v1: (f32, f32)| -> f32 {
+        let ex = v1.0 - v0.0;
+        let ey = v1.1 - v0.1;
+        let len = (ex * ex + ey * ey).sqrt().max(1e-4);
+        ((p.0 - v0.0) * ey - (p.1 - v0.1) * ex) / len
+    };
+    let area_sign = if (b.0 - a.0) * (c.1 - a.1) - (b.1 - a.1) * (c.0 - a.0) >= 0.0 {
+        -1.0
+    } else {
+        1.0
+    };
+    for y in min_y..=max_y {
+        for x in min_x..=max_x {
+            let p = (x as f32, y as f32);
+            let d0 = edge(p, a, b) * area_sign;
+            let d1 = edge(p, b, c) * area_sign;
+            let d2 = edge(p, c, a) * area_sign;
+            let min_d = d0.min(d1).min(d2);
+            let cov = (min_d + 0.5).clamp(0.0, 1.0);
+            if cov > 0.0 {
+                let mut col = color;
+                col[3] = ((col[3] as f32) * cov).round() as u8;
+                blend_px(canvas, x, y, col);
+            }
+        }
+    }
+}
+
+fn draw_rounded_box(
+    canvas: &mut RgbaImage,
+    cx: f32,
+    cy: f32,
+    half_w: f32,
+    half_h: f32,
+    radius: f32,
+    color: Rgba<u8>,
+) {
+    let min_x = (cx - half_w - 2.0).floor() as i32;
+    let max_x = (cx + half_w + 2.0).ceil() as i32;
+    let min_y = (cy - half_h - 2.0).floor() as i32;
+    let max_y = (cy + half_h + 2.0).ceil() as i32;
+    let r = radius.min(half_w).min(half_h);
+    for y in min_y..=max_y {
+        for x in min_x..=max_x {
+            let qx = (x as f32 - cx).abs() - half_w + r;
+            let qy = (y as f32 - cy).abs() - half_h + r;
+            let d = qx.max(qy).min(0.0) + (qx.max(0.0).powi(2) + qy.max(0.0).powi(2)).sqrt() - r;
+            let cov = (0.5 - d).clamp(0.0, 1.0);
             if cov > 0.0 {
                 let mut c = color;
                 c[3] = ((c[3] as f32) * cov).round() as u8;
@@ -311,9 +408,16 @@ fn draw_text_line(
     }
 }
 
+/// Builds the Vinyl Platter sprite supporting all 4 approved Vinyl recordings:
+/// - `full_art == false`: Partial Art matte-black grooved vinyl platter + circular center album label (0.37 R)
+/// - `full_art == true`: Full Art picture-disc vinyl platter + concentric vinyl micro-grooves + dark outer bezel
+/// - `photorealistic == false`: Simplified spindle ring + crisp white center dot
+/// - `photorealistic == true`: Realistic 3D metallic silver spindle dome
 fn build_vinyl_wheel_sprite(
     art_img: Option<&RgbaImage>,
     radius: f32,
+    full_art: bool,
+    photorealistic: bool,
     accent: [u8; 3],
 ) -> RgbaImage {
     let side = (radius * 2.0 + 8.0).ceil() as u32;
@@ -323,7 +427,13 @@ fn build_vinyl_wheel_sprite(
         let d = (radius * 2.0).ceil().max(2.0) as u32;
         imageops::resize(a, d, d, imageops::FilterType::Lanczos3)
     });
+    let label_r = radius * 0.37;
+    let label_art = art_img.map(|a| {
+        let d = (label_r * 2.0).ceil().max(2.0) as u32;
+        imageops::resize(a, d, d, imageops::FilterType::Lanczos3)
+    });
     let art_off = (c - radius).round() as i32;
+    let lbl_off = (c - label_r).round() as i32;
 
     for y in 0..side {
         for x in 0..side {
@@ -336,53 +446,95 @@ fn build_vinyl_wheel_sprite(
             let edge_aa = (radius + 0.8 - dist).clamp(0.0, 1.0);
             let r_norm = dist / radius;
             let angle = dy.atan2(dx);
-            let sheen = ((angle * 2.0 - 0.8).cos().max(0.0)).powi(3) * 26.0;
-            let groove = ((r_norm * 210.0).sin() * 0.5 + 0.5) * 11.0;
+            let sheen = ((angle * 2.0 - 0.72).cos().max(0.0)).powi(4) * 32.0
+                + ((angle * 2.0 + 0.85).cos().max(0.0)).powi(8) * 14.0;
+            let groove = ((r_norm * 235.0).sin() * 0.5 + 0.5) * 9.5
+                + ((r_norm * 92.0).sin() * 0.5 + 0.5) * 4.0;
 
-            let mut rgb = if let Some(ref art) = resized_art {
+            let mut rgb = if r_norm > 0.962 {
+                // Dark outer vinyl rim bezel
+                let rim = 16.0 + sheen * 0.45;
+                [rim, rim + 1.0, rim + 3.0]
+            } else if !full_art && r_norm > 0.37 {
+                // Approved Partial Art: deep matte-black grooved vinyl platter
+                let v = 13.0 + groove * 1.10 + sheen * 0.92;
+                [v, v + 1.0, v + 2.5]
+            } else if !full_art {
+                // Circular center album artwork label
+                if let Some(ref lbl) = label_art {
+                    let ax = (x as i32 - lbl_off).clamp(0, lbl.width() as i32 - 1) as u32;
+                    let ay = (y as i32 - lbl_off).clamp(0, lbl.height() as i32 - 1) as u32;
+                    let p = lbl.get_pixel(ax, ay);
+                    [p[0] as f32, p[1] as f32, p[2] as f32]
+                } else {
+                    [accent[0] as f32 * 0.65 + 24.0, accent[1] as f32 * 0.65 + 28.0, accent[2] as f32 * 0.65 + 36.0]
+                }
+            } else if let Some(ref art) = resized_art {
                 let ax = (x as i32 - art_off).clamp(0, art.width() as i32 - 1) as u32;
                 let ay = (y as i32 - art_off).clamp(0, art.height() as i32 - 1) as u32;
                 let p = art.get_pixel(ax, ay);
-                [p[0] as f32, p[1] as f32, p[2] as f32]
+                [
+                    (p[0] as f32 * 0.93 + groove * 0.8 + sheen * 0.55).clamp(0.0, 255.0),
+                    (p[1] as f32 * 0.93 + groove * 0.8 + sheen * 0.55).clamp(0.0, 255.0),
+                    (p[2] as f32 * 0.93 + groove * 0.8 + sheen * 0.55).clamp(0.0, 255.0),
+                ]
             } else {
                 [
-                    accent[0] as f32 * 0.35 + 22.0,
-                    accent[1] as f32 * 0.35 + 26.0,
-                    accent[2] as f32 * 0.35 + 34.0,
+                    accent[0] as f32 * 0.35 + 22.0 + groove,
+                    accent[1] as f32 * 0.35 + 26.0 + groove,
+                    accent[2] as f32 * 0.35 + 34.0 + groove,
                 ]
             };
 
-            if r_norm > 0.965 {
-                let rim = 42.0 + sheen * 1.4;
-                rgb = [rim, rim + 2.0, rim + 5.0];
-            } else if r_norm > 0.14 {
-                rgb[0] = (rgb[0] * 0.92 + groove + sheen).clamp(0.0, 255.0);
-                rgb[1] = (rgb[1] * 0.92 + groove + sheen).clamp(0.0, 255.0);
-                rgb[2] = (rgb[2] * 0.92 + groove + sheen).clamp(0.0, 255.0);
+            // Inner run-out ring shadow around 0.37 R
+            if (r_norm - 0.37).abs() < 0.008 {
+                rgb[0] *= 0.72;
+                rgb[1] *= 0.72;
+                rgb[2] *= 0.72;
             }
+
             sprite.put_pixel(
                 x,
                 y,
                 Rgba([
-                    rgb[0] as u8,
-                    rgb[1] as u8,
-                    rgb[2] as u8,
+                    rgb[0].clamp(0.0, 255.0) as u8,
+                    rgb[1].clamp(0.0, 255.0) as u8,
+                    rgb[2].clamp(0.0, 255.0) as u8,
                     (255.0 * edge_aa).round() as u8,
                 ]),
             );
         }
     }
-    draw_aa_ring(&mut sprite, c, c, radius * 0.33, 2.2, Rgba([18, 20, 24, 150]));
-    draw_aa_disc(&mut sprite, c, c, radius * 0.085, Rgba([24, 26, 32, 255]));
-    draw_aa_ring(&mut sprite, c, c, radius * 0.085, 2.5, Rgba([185, 192, 204, 210]));
-    draw_aa_disc(&mut sprite, c, c, radius * 0.028, Rgba([215, 220, 228, 255]));
+
+    draw_aa_ring(&mut sprite, c, c, radius * 0.962, 3.0, Rgba([10, 12, 16, 220]));
+    draw_aa_ring(&mut sprite, c, c, radius * 0.37, 2.2, Rgba([14, 16, 22, 175]));
+    if photorealistic {
+        // Realistic metallic 3D spindle pin
+        draw_aa_disc(&mut sprite, c, c, radius * 0.044, Rgba([22, 24, 30, 245]));
+        draw_aa_disc(&mut sprite, c, c, radius * 0.033, Rgba([176, 182, 192, 255]));
+        draw_aa_disc(&mut sprite, c - radius * 0.007, c - radius * 0.007, radius * 0.015, Rgba([242, 246, 252, 255]));
+        draw_aa_ring(&mut sprite, c, c, radius * 0.034, 1.8, Rgba([64, 68, 76, 230]));
+    } else {
+        // Approved Simplified spindle ring + crisp white center dot
+        if full_art {
+            draw_aa_disc(&mut sprite, c, c, radius * 0.118, Rgba([20, 22, 28, 225]));
+            draw_aa_ring(&mut sprite, c, c, radius * 0.118, 2.6, Rgba([218, 224, 234, 215]));
+        }
+        draw_aa_disc(&mut sprite, c, c, radius * 0.038, Rgba([246, 248, 252, 255]));
+    }
     sprite
 }
 
+/// Builds the Cassette Spool sprite supporting all 4 approved Cassette recordings:
+/// - `full_art == false`: Approved Partial Art spool (brushed-silver outer rim + wide dark
+///   concentrically grooved magnetic tape pack `0.425..0.935 R` + circular center album art + 3-slot hub)
+/// - `full_art == true`: Approved Full Art spool (continuous radial-grooved album art `0..0.935 R`
+///   inside brushed-silver outer rim + 3-slot center hub)
 fn build_cassette_reel_sprite(
     art_img: Option<&RgbaImage>,
     radius: f32,
     full_art: bool,
+    photorealistic: bool,
     accent: [u8; 3],
 ) -> RgbaImage {
     let side = (radius * 2.0 + 8.0).ceil() as u32;
@@ -392,7 +544,13 @@ fn build_cassette_reel_sprite(
         let d = (radius * 2.0).ceil().max(2.0) as u32;
         imageops::resize(a, d, d, imageops::FilterType::Lanczos3)
     });
+    let center_r = radius * 0.425;
+    let center_art = art_img.map(|a| {
+        let d = (center_r * 2.0).ceil().max(2.0) as u32;
+        imageops::resize(a, d, d, imageops::FilterType::Lanczos3)
+    });
     let art_off = (c - radius).round() as i32;
+    let ctr_off = (c - center_r).round() as i32;
 
     for y in 0..side {
         for x in 0..side {
@@ -405,44 +563,53 @@ fn build_cassette_reel_sprite(
             let edge_aa = (radius + 0.8 - dist).clamp(0.0, 1.0);
             let r_norm = dist / radius;
             let angle = dy.atan2(dx);
-            let sheen = ((angle * 2.0 + 0.6).cos().max(0.0)).powi(2) * 34.0;
-            let ring_tex = ((r_norm * 165.0).sin() * 0.5 + 0.5) * 10.0;
+            let sheen = ((angle * 2.0 + 0.65).cos().max(0.0)).powi(3) * 32.0;
+            let ring_tex = ((r_norm * 190.0).sin() * 0.5 + 0.5) * 10.0;
 
-            let art_px = if let Some(ref art) = resized_art {
-                let ax = (x as i32 - art_off).clamp(0, art.width() as i32 - 1) as u32;
-                let ay = (y as i32 - art_off).clamp(0, art.height() as i32 - 1) as u32;
-                let p = art.get_pixel(ax, ay);
-                [p[0] as f32, p[1] as f32, p[2] as f32]
-            } else {
-                [
-                    accent[0] as f32 * 0.45 + 95.0,
-                    accent[1] as f32 * 0.45 + 115.0,
-                    accent[2] as f32 * 0.45 + 135.0,
-                ]
-            };
-
-            let rgb = if r_norm > 0.945 {
-                let m = (146.0 + sheen).clamp(0.0, 245.0);
-                [m, m + 4.0, m + 8.0]
+            let rgb = if r_norm > 0.942 {
+                // Brushed metallic outer flange rim
+                let prof = (((r_norm - 0.942) / 0.058) * std::f32::consts::PI).sin();
+                let m = (138.0 + prof * 62.0 + sheen * 0.7).clamp(55.0, 244.0);
+                [m, m + 3.0, m + 7.0]
             } else if full_art {
+                let art_px = if let Some(ref art) = resized_art {
+                    let ax = (x as i32 - art_off).clamp(0, art.width() as i32 - 1) as u32;
+                    let ay = (y as i32 - art_off).clamp(0, art.height() as i32 - 1) as u32;
+                    let p = art.get_pixel(ax, ay);
+                    [p[0] as f32, p[1] as f32, p[2] as f32]
+                } else {
+                    [accent[0] as f32 * 0.55 + 65.0, accent[1] as f32 * 0.55 + 78.0, accent[2] as f32 * 0.55 + 95.0]
+                };
                 [
-                    (art_px[0] * 0.93 + ring_tex + sheen * 0.6).clamp(0.0, 255.0),
-                    (art_px[1] * 0.93 + ring_tex + sheen * 0.6).clamp(0.0, 255.0),
-                    (art_px[2] * 0.93 + ring_tex + sheen * 0.6).clamp(0.0, 255.0),
+                    (art_px[0] * 0.93 + ring_tex * 0.85 + sheen * 0.45).clamp(0.0, 255.0),
+                    (art_px[1] * 0.93 + ring_tex * 0.85 + sheen * 0.45).clamp(0.0, 255.0),
+                    (art_px[2] * 0.93 + ring_tex * 0.85 + sheen * 0.45).clamp(0.0, 255.0),
+                ]
+            } else if r_norm > 0.422 {
+                // Approved Partial Art: dark warm-graphite concentrically wound magnetic tape pack
+                let fine_tape = ((r_norm * 310.0).sin() * 0.5 + 0.5) * 9.0
+                    + ((r_norm * 95.0).cos() * 0.5 + 0.5) * 5.0;
+                let base = if photorealistic { 34.0 } else { 24.0 } + fine_tape + sheen * 0.62;
+                [
+                    (base * 1.06).clamp(0.0, 255.0),
+                    (base * 0.99).clamp(0.0, 255.0),
+                    (base * 0.86).clamp(0.0, 255.0),
                 ]
             } else {
-                let sector = (angle + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU / 3.0);
-                let in_window = r_norm > 0.40 && r_norm < 0.89 && sector > 0.44 && sector < 1.65;
-                if in_window {
-                    let tape = 12.0 + ring_tex * 0.9;
-                    [tape, tape + 1.0, tape + 2.0]
+                // Circular center album art inside 0.422 R
+                let art_px = if let Some(ref ctr) = center_art {
+                    let ax = (x as i32 - ctr_off).clamp(0, ctr.width() as i32 - 1) as u32;
+                    let ay = (y as i32 - ctr_off).clamp(0, ctr.height() as i32 - 1) as u32;
+                    let p = ctr.get_pixel(ax, ay);
+                    [p[0] as f32, p[1] as f32, p[2] as f32]
                 } else {
-                    [
-                        (art_px[0] * 0.62 + 64.0 + sheen).clamp(0.0, 255.0),
-                        (art_px[1] * 0.62 + 70.0 + sheen).clamp(0.0, 255.0),
-                        (art_px[2] * 0.62 + 76.0 + sheen).clamp(0.0, 255.0),
-                    ]
-                }
+                    [accent[0] as f32 * 0.65 + 45.0, accent[1] as f32 * 0.65 + 55.0, accent[2] as f32 * 0.65 + 70.0]
+                };
+                [
+                    (art_px[0] * 0.95 + ring_tex * 0.5).clamp(0.0, 255.0),
+                    (art_px[1] * 0.95 + ring_tex * 0.5).clamp(0.0, 255.0),
+                    (art_px[2] * 0.95 + ring_tex * 0.5).clamp(0.0, 255.0),
+                ]
             };
 
             sprite.put_pixel(
@@ -457,28 +624,37 @@ fn build_cassette_reel_sprite(
             );
         }
     }
-    draw_aa_ring(&mut sprite, c, c, radius * 0.945, 3.0, Rgba([42, 46, 54, 220]));
-    draw_aa_disc(&mut sprite, c, c, radius * 0.125, Rgba([186, 194, 204, 255]));
-    draw_aa_ring(&mut sprite, c, c, radius * 0.125, 2.5, Rgba([62, 68, 76, 240]));
-    draw_aa_disc(&mut sprite, c, c, radius * 0.048, Rgba([18, 20, 26, 255]));
+
+    draw_aa_ring(&mut sprite, c, c, radius * 0.942, 3.2, Rgba([24, 26, 32, 230]));
+    draw_aa_ring(&mut sprite, c, c, radius * 0.422, 3.0, Rgba([16, 18, 24, 210]));
+    // 3-slot machined cassette spindle hub
+    let hub_r = radius * 0.112;
+    draw_aa_disc(&mut sprite, c, c, hub_r + 3.0, Rgba([20, 22, 28, 220]));
+    draw_aa_disc(&mut sprite, c, c, hub_r, Rgba([202, 208, 216, 255]));
+    draw_aa_ring(&mut sprite, c, c, hub_r, 2.4, Rgba([56, 62, 70, 240]));
     for k in 0..3 {
-        let a = k as f32 * std::f32::consts::TAU / 3.0 - 0.5;
+        let a = k as f32 * std::f32::consts::TAU / 3.0 - 0.52;
         draw_aa_segment(
             &mut sprite,
-            c + a.cos() * radius * 0.045,
-            c + a.sin() * radius * 0.045,
-            c + a.cos() * radius * 0.105,
-            c + a.sin() * radius * 0.105,
-            5.0,
-            Rgba([18, 20, 26, 255]),
+            c + a.cos() * (hub_r * 0.36),
+            c + a.sin() * (hub_r * 0.36),
+            c + a.cos() * (hub_r * 0.92),
+            c + a.sin() * (hub_r * 0.92),
+            (radius * 0.016).max(5.5),
+            Rgba([22, 24, 30, 255]),
         );
     }
+    draw_aa_disc(&mut sprite, c, c, hub_r * 0.40, Rgba([16, 18, 24, 255]));
     sprite
 }
 
+/// Draws either the unclipped Photorealistic Chrome S-shaped Tonearm (`tonearm_flat.png`)
+/// or the exact Simplified Bent Vector Tonearm (with full top counterweight, dual-screw headshell,
+/// finger lift, and white stylus tip).
 fn draw_tonearm_on_fg(fg: &mut RgbaImage, disc_cx: f32, disc_cy: f32, disc_r: f32, photorealistic: bool) {
-    let pivot = (955.0f32, 138.0f32);
-    let stylus = (disc_cx + disc_r * 0.50, disc_cy + disc_r * 0.43);
+    // Pivot positioned at (882, 212) so 100% of the top counterweight and anti-skate dial stay inside 1080x1920!
+    let pivot = (882.0f32, 212.0f32);
+    let stylus = (disc_cx + disc_r * 0.48, disc_cy + disc_r * 0.40);
 
     if photorealistic {
         if let Ok(dyn_img) = image::load_from_memory(TONEARM_PNG) {
@@ -495,14 +671,14 @@ fn draw_tonearm_on_fg(fg: &mut RgbaImage, disc_cx: f32, disc_cy: f32, disc_r: f3
             let (sr, cr) = rot.sin_cos();
             let inv_s = 1.0 / scale.max(0.05);
 
-            for y in 0..860i32 {
-                for x in 360..1080i32 {
+            for y in 0..920i32 {
+                for x in 320..1080i32 {
                     let dx = (x as f32 - pivot.0) * inv_s;
                     let dy = (y as f32 - pivot.1) * inv_s;
                     let sx = piv_i.0 + dx * cr + dy * sr;
                     let sy = piv_i.1 - dx * sr + dy * cr;
-                    if sx >= 0.0 && sy >= 0.0 && sx < iw - 1.0 && sy < ih - 1.0 {
-                        let p = *ta.get_pixel(sx as u32, sy as u32);
+                    if sx >= 0.0 && sy >= 0.0 && sx < iw - 2.0 && sy < ih - 2.0 {
+                        let p = sample_bilinear(&ta, sx, sy);
                         if p[3] > 2 {
                             blend_px(fg, x, y, p);
                         }
@@ -513,69 +689,213 @@ fn draw_tonearm_on_fg(fg: &mut RgbaImage, disc_cx: f32, disc_cy: f32, disc_r: f3
         }
     }
 
-    draw_aa_segment(fg, pivot.0 - 18.0, pivot.1 - 24.0, pivot.0 - 18.0, pivot.1 + 78.0, 128.0, Rgba([18, 20, 26, 235]));
-    draw_aa_disc(fg, pivot.0 - 14.0, pivot.1 + 12.0, 52.0, Rgba([168, 176, 188, 255]));
-    draw_aa_disc(fg, pivot.0 - 14.0, pivot.1 + 12.0, 22.0, Rgba([34, 38, 44, 255]));
+    // Approved Simplified Tonearm (exact gimbal, full rear counterweight, elbow bend, 2-screw headshell + finger lift)
     let dir_x = stylus.0 - pivot.0;
     let dir_y = stylus.1 - pivot.1;
     let len = (dir_x * dir_x + dir_y * dir_y).sqrt().max(1.0);
     let ux = dir_x / len;
     let uy = dir_y / len;
+    let px = -uy;
+    let py = ux;
+
+    // 1. Circular dark plinth + light-grey gimbal disc + dark center pivot
+    draw_aa_disc(fg, pivot.0, pivot.1, 96.0, Rgba([20, 23, 29, 248]));
+    draw_aa_disc(fg, pivot.0, pivot.1, 72.0, Rgba([218, 223, 230, 255]));
+    draw_aa_ring(fg, pivot.0, pivot.1, 72.0, 2.0, Rgba([136, 142, 152, 230]));
+    draw_aa_disc(fg, pivot.0, pivot.1, 23.0, Rgba([32, 36, 42, 255]));
+
+    // 2. Full rear counterweight sticking out top-right (completely unclipped)
     draw_aa_segment(
         fg,
         pivot.0 - ux * 18.0,
         pivot.1 - uy * 18.0,
-        pivot.0 - ux * 82.0,
-        pivot.1 - uy * 82.0,
-        34.0,
-        Rgba([205, 212, 222, 255]),
+        pivot.0 - ux * 86.0,
+        pivot.1 - uy * 86.0,
+        42.0,
+        Rgba([198, 204, 212, 255]),
     );
-    draw_aa_segment(fg, pivot.0 + 8.0, pivot.1 + 14.0, stylus.0 + 8.0, stylus.1 + 14.0, 18.0, Rgba([0, 0, 0, 115]));
-    draw_aa_segment(fg, pivot.0, pivot.1, stylus.0, stylus.1, 15.0, Rgba([218, 224, 232, 255]));
-    draw_aa_segment(fg, pivot.0 - 2.0, pivot.1 - 2.0, stylus.0 - 2.0, stylus.1 - 2.0, 5.0, Rgba([250, 252, 255, 210]));
-    let hx = stylus.0 - ux * 36.0;
-    let hy = stylus.1 - uy * 36.0;
-    draw_aa_segment(fg, hx, hy, stylus.0 + ux * 18.0, stylus.1 + uy * 18.0, 34.0, Rgba([22, 25, 30, 255]));
-    draw_aa_disc(fg, stylus.0 - ux * 8.0 - uy * 5.0, stylus.1 - uy * 8.0 + ux * 5.0, 3.5, Rgba([220, 226, 235, 255]));
-    draw_aa_disc(fg, stylus.0 - ux * 8.0 + uy * 5.0, stylus.1 - uy * 8.0 - ux * 5.0, 3.5, Rgba([220, 226, 235, 255]));
+    draw_aa_segment(
+        fg,
+        pivot.0 - ux * 70.0,
+        pivot.1 - uy * 70.0,
+        pivot.0 - ux * 96.0,
+        pivot.1 - uy * 96.0,
+        46.0,
+        Rgba([242, 245, 250, 255]),
+    );
+
+    // 3. Bent aluminum arm tube with soft drop shadow
+    let elbow = (
+        pivot.0 + ux * (len * 0.75) - px * 38.0,
+        pivot.1 + uy * (len * 0.75) - py * 38.0,
+    );
+    let collar = (stylus.0 - ux * 58.0 + px * 4.0, stylus.1 - uy * 58.0 + py * 4.0);
+    draw_aa_segment(fg, pivot.0 + 7.0, pivot.1 + 12.0, elbow.0 + 7.0, elbow.1 + 12.0, 19.0, Rgba([0, 0, 0, 110]));
+    draw_aa_segment(fg, elbow.0 + 7.0, elbow.1 + 12.0, collar.0 + 7.0, collar.1 + 12.0, 18.0, Rgba([0, 0, 0, 110]));
+    draw_aa_segment(fg, pivot.0, pivot.1, elbow.0, elbow.1, 16.5, Rgba([228, 233, 240, 255]));
+    draw_aa_segment(fg, elbow.0, elbow.1, collar.0, collar.1, 15.5, Rgba([228, 233, 240, 255]));
+    draw_aa_segment(fg, pivot.0 - 2.0, pivot.1 - 2.0, elbow.0 - 2.0, elbow.1 - 2.0, 4.5, Rgba([252, 254, 255, 210]));
+
+    // 4. Angled black headshell + finger lift + 2 white screw rings + white stylus tip
+    let hdx = stylus.0 - collar.0;
+    let hdy = stylus.1 - collar.1;
+    let hlen = (hdx * hdx + hdy * hdy).sqrt().max(1.0);
+    let (hux, huy) = (hdx / hlen, hdy / hlen);
+    let (hpx, hpy) = (-huy, hux);
+
+    draw_aa_segment(fg, collar.0, collar.1, stylus.0, stylus.1, 46.0, Rgba([22, 24, 30, 255]));
+    draw_aa_segment(
+        fg,
+        collar.0 + hux * 18.0 - hpx * 22.0,
+        collar.1 + huy * 18.0 - hpy * 22.0,
+        collar.0 + hux * 26.0 - hpx * 56.0,
+        collar.1 + huy * 26.0 - hpy * 56.0,
+        7.5,
+        Rgba([226, 231, 238, 255]),
+    );
+    let s1 = (collar.0 + hux * 18.0, collar.1 + huy * 18.0);
+    let s2 = (collar.0 + hux * 40.0, collar.1 + huy * 40.0);
+    draw_aa_ring(fg, s1.0, s1.1, 7.5, 2.4, Rgba([238, 242, 248, 255]));
+    draw_aa_ring(fg, s2.0, s2.1, 7.5, 2.4, Rgba([238, 242, 248, 255]));
+
+    let tip = (stylus.0 + hux * 26.0, stylus.1 + huy * 26.0);
+    draw_aa_segment(fg, stylus.0, stylus.1, tip.0, tip.1, 5.5, Rgba([242, 246, 252, 255]));
+    draw_aa_disc(fg, tip.0, tip.1, 7.0, Rgba([255, 255, 255, 255]));
 }
 
+/// Simplified 3-roller + 1-head + green/red LED diagonal upper-left cassette feeder (zero spool overlap).
 fn draw_cassette_guides_on_bg(bg: &mut RgbaImage, supply_c: (f32, f32), takeup_c: (f32, f32), reel_r: f32) {
-    let r1 = (78.0f32, 472.0f32);
-    let r2 = (284.0f32, 376.0f32);
-    let r3 = (398.0f32, 52.0f32);
+    let r1 = (118.0f32, 560.0f32);
+    let r2 = (306.0f32, 488.0f32);
+    let r3 = (452.0f32, 165.0f32);
     let roller_r = 34.0f32;
 
     let pts = [
-        (supply_c.0 - reel_r * 0.90, supply_c.1 - reel_r * 0.24),
-        (r1.0 - roller_r * 0.85, r1.1 + roller_r * 0.15),
-        (r1.0 + roller_r * 0.15, r1.1 - roller_r * 0.88),
-        (r2.0 + roller_r * 0.30, r2.1 + roller_r * 0.85),
-        (r2.0 + roller_r * 0.85, r2.1 - roller_r * 0.30),
-        (r3.0 - roller_r * 0.82, r3.1 + roller_r * 0.30),
-        (r3.0 + roller_r * 0.20, r3.1 - roller_r * 0.85),
-        (takeup_c.0 - reel_r * 0.62, takeup_c.1 - reel_r * 0.72),
+        (supply_c.0 - reel_r * 0.42, supply_c.1 - reel_r * 0.88),
+        (r1.0 - roller_r * 0.72, r1.1 - roller_r * 0.55),
+        (r1.0 + roller_r * 0.15, r1.1 - roller_r * 0.94),
+        (r2.0 + roller_r * 0.35, r2.1 + roller_r * 0.88),
+        (r2.0 + roller_r * 0.88, r2.1 - roller_r * 0.28),
+        (r3.0 - roller_r * 0.75, r3.1 + roller_r * 0.52),
+        (r3.0 - roller_r * 0.10, r3.1 - roller_r * 0.95),
+        (takeup_c.0 - reel_r * 0.56, takeup_c.1 - reel_r * 0.81),
     ];
     for w in pts.windows(2) {
-        draw_aa_segment(bg, w[0].0 + 3.0, w[0].1 + 5.0, w[1].0 + 3.0, w[1].1 + 5.0, 8.0, Rgba([0, 0, 0, 120]));
-        draw_aa_segment(bg, w[0].0, w[0].1, w[1].0, w[1].1, 5.5, Rgba([26, 28, 34, 255]));
-        draw_aa_segment(bg, w[0].0, w[0].1, w[1].0, w[1].1, 2.0, Rgba([168, 178, 192, 130]));
+        draw_aa_segment(bg, w[0].0 + 3.0, w[0].1 + 5.0, w[1].0 + 3.0, w[1].1 + 5.0, 8.5, Rgba([0, 0, 0, 130]));
+        draw_aa_segment(bg, w[0].0, w[0].1, w[1].0, w[1].1, 5.5, Rgba([22, 24, 30, 255]));
+        draw_aa_segment(bg, w[0].0, w[0].1, w[1].0, w[1].1, 1.8, Rgba([168, 178, 192, 118]));
     }
-    let hx = (r2.0 + r3.0) * 0.5 - 24.0;
-    let hy = (r2.1 + r3.1) * 0.5 + 12.0;
-    draw_aa_segment(bg, hx - 12.0, hy + 32.0, hx + 14.0, hy - 36.0, 56.0, Rgba([154, 162, 174, 255]));
-    draw_aa_segment(bg, hx - 2.0, hy + 24.0, hx + 18.0, hy - 28.0, 26.0, Rgba([214, 166, 88, 255]));
-    draw_aa_disc(bg, hx + 26.0, hy - 96.0, 16.0, Rgba([24, 30, 34, 240]));
-    draw_aa_disc(bg, hx + 26.0, hy - 96.0, 9.0, Rgba([72, 238, 128, 255]));
 
-    for rc in [r1, r2, r3] {
+    // Tilted Magnetic Tape Head along r2 -> r3
+    let run_dx = r3.0 - r2.0;
+    let run_dy = r3.1 - r2.1;
+    let run_len = (run_dx * run_dx + run_dy * run_dy).sqrt().max(1.0);
+    let (ux, uy) = (run_dx / run_len, run_dy / run_len);
+    let (px, py) = (-uy, ux);
+
+    let hx = r2.0 + run_dx * 0.44;
+    let hy = r2.1 + run_dy * 0.44;
+    draw_aa_segment(bg, hx - ux * 34.0 - px * 22.0, hy - uy * 34.0 - py * 22.0, hx + ux * 34.0 - px * 22.0, hy + uy * 34.0 - py * 22.0, 42.0, Rgba([146, 154, 166, 255]));
+    draw_aa_disc(bg, hx - ux * 20.0 - px * 26.0, hy - uy * 20.0 - py * 26.0, 4.5, Rgba([28, 32, 38, 255]));
+    draw_aa_disc(bg, hx + ux * 20.0 - px * 26.0, hy + uy * 20.0 - py * 26.0, 4.5, Rgba([28, 32, 38, 255]));
+    draw_aa_segment(bg, hx - ux * 30.0 + px * 16.0, hy - uy * 30.0 + py * 16.0, hx + ux * 30.0 + px * 16.0, hy + uy * 30.0 + py * 16.0, 28.0, Rgba([34, 38, 46, 255]));
+    draw_aa_segment(bg, hx - ux * 22.0 + px * 14.0, hy - uy * 22.0 + py * 14.0, hx + ux * 22.0 + px * 14.0, hy + uy * 22.0 + py * 14.0, 20.0, Rgba([218, 164, 82, 255]));
+    draw_aa_segment(bg, hx - px * 16.0, hy - py * 16.0, hx + px * 6.0, hy + py * 6.0, 16.0, Rgba([232, 236, 244, 255]));
+
+    // Dual Green/Red LED sensor block above head
+    let lx = r2.0 + run_dx * 0.78;
+    let ly = r2.1 + run_dy * 0.78;
+    draw_aa_segment(bg, lx - px * 20.0, ly - py * 20.0, lx + px * 18.0, ly + py * 18.0, 32.0, Rgba([22, 26, 32, 245]));
+    draw_aa_disc(bg, lx - px * 11.0, ly - py * 11.0, 14.0, Rgba([64, 238, 120, 75]));
+    draw_aa_disc(bg, lx - px * 11.0, ly - py * 11.0, 7.0, Rgba([82, 248, 134, 255]));
+    draw_aa_disc(bg, lx + px * 9.0, ly + py * 9.0, 5.0, Rgba([138, 32, 36, 255]));
+
+    // Three Pinholed Silver Guide Rollers
+    for (idx, rc) in [r1, r2, r3].iter().enumerate() {
         draw_aa_disc(bg, rc.0 + 3.0, rc.1 + 5.0, roller_r + 2.0, Rgba([0, 0, 0, 120]));
-        draw_aa_disc(bg, rc.0, rc.1, roller_r, Rgba([196, 204, 214, 255]));
-        draw_aa_ring(bg, rc.0, rc.1, roller_r, 3.0, Rgba([82, 88, 98, 240]));
-        draw_aa_disc(bg, rc.0, rc.1, 10.0, Rgba([28, 32, 38, 255]));
+        draw_aa_disc(bg, rc.0, rc.1, roller_r, Rgba([44, 48, 56, 255]));
+        draw_aa_disc(bg, rc.0, rc.1, roller_r * 0.86, Rgba([198, 205, 215, 255]));
+        for hole in 0..3 {
+            let ha = idx as f32 * 0.65 + hole as f32 * (std::f32::consts::TAU / 3.0);
+            draw_aa_disc(
+                bg,
+                rc.0 + ha.cos() * (roller_r * 0.48),
+                rc.1 + ha.sin() * (roller_r * 0.48),
+                5.0,
+                Rgba([34, 38, 46, 255]),
+            );
+        }
+        draw_aa_disc(bg, rc.0, rc.1, 7.5, Rgba([22, 25, 31, 255]));
     }
 }
 
+/// Photorealistic Brushed-Metal Upper Feeder (`flanges_mechanism.png` upper feeder isolated cleanly
+/// from both spools and rotated into the upper-left diagonal zone with zero spool overlap).
+fn draw_photorealistic_cassette_feeder_on_bg(
+    bg: &mut RgbaImage,
+    supply_c: (f32, f32),
+    takeup_c: (f32, f32),
+    reel_r: f32,
+) {
+    let src_cx = 1031.5f32;
+    let src_cy = 223.5f32;
+    let dst_cx = 235.0f32;
+    let dst_cy = 265.0f32;
+    let scale = 0.72f32;
+    let rot = -0.62f32;
+    let (sr, cr) = rot.sin_cos();
+    let map_pt = |sx: f32, sy: f32| -> (f32, f32) {
+        let dx = (sx - src_cx) * scale;
+        let dy = (sy - src_cy) * scale;
+        (dst_cx + dx * cr - dy * sr, dst_cy + dx * sr + dy * cr)
+    };
+
+    // Connect authentic dark-brown magnetic tape ribbons cleanly from the feeder's outer guide rollers into both spools
+    let left_roller = map_pt(756.9, 215.2);
+    let right_roller = map_pt(1294.7, 144.4);
+    let sup_attach = (supply_c.0 - reel_r * 0.46, supply_c.1 - reel_r * 0.87);
+    let tak_attach = (takeup_c.0 - reel_r * 0.50, takeup_c.1 - reel_r * 0.85);
+
+    draw_aa_segment(bg, sup_attach.0 + 2.0, sup_attach.1 + 4.0, left_roller.0 - 16.0, left_roller.1 + 4.0, 7.0, Rgba([0, 0, 0, 115]));
+    draw_aa_segment(bg, sup_attach.0, sup_attach.1, left_roller.0 - 16.0, left_roller.1, 4.8, Rgba([44, 30, 22, 248]));
+    draw_aa_segment(bg, right_roller.0 + 8.0, right_roller.1 - 10.0, tak_attach.0 + 2.0, tak_attach.1 + 4.0, 7.0, Rgba([0, 0, 0, 115]));
+    draw_aa_segment(bg, right_roller.0 + 8.0, right_roller.1 - 14.0, tak_attach.0, tak_attach.1, 4.8, Rgba([44, 30, 22, 248]));
+
+    if let Ok(dyn_img) = image::load_from_memory(FLANGES_MECHANISM_PNG) {
+        let src = dyn_img.to_rgba8();
+        let (iw, ih) = (src.width() as f32, src.height() as f32);
+        let s_ratio = iw / 2720.0;
+        let lc = (745.0 * s_ratio, 747.0 * s_ratio);
+        let rc = (1934.0 * s_ratio, 745.0 * s_ratio);
+        let excl_r2 = (476.0 * s_ratio + 10.0).powi(2);
+        let inv_s = 1.0 / scale;
+
+        for y in 20..600i32 {
+            for x in 0..560i32 {
+                let dx = (x as f32 - dst_cx) * inv_s;
+                let dy = (y as f32 - dst_cy) * inv_s;
+                let sx = src_cx + dx * cr + dy * sr;
+                let sy = src_cy - dx * sr + dy * cr;
+                if sx >= 715.0 && sx <= 1355.0 && sy >= 98.0 && sy <= 355.0 && sx < iw - 2.0 && sy < ih - 2.0 {
+                    let dl2 = (sx - lc.0).powi(2) + (sy - lc.1).powi(2);
+                    let dr2 = (sx - rc.0).powi(2) + (sy - rc.1).powi(2);
+                    if dl2 > excl_r2 && dr2 > excl_r2 {
+                        let p = sample_bilinear(&src, sx, sy);
+                        if p[3] > 6 {
+                            blend_px(bg, x, y, p);
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Approved Shared Chrome across all 8 Share Captures:
+/// - Exact 8 circular right-side UI buttons with coral-red icons
+/// - Clean bottom-left track title, artist, source, and synced lyric preview
+/// - Clean horizontal playback seek bar (ZERO FLAC/bitrate strip, ZERO volume bar, ZERO Android dock)
+/// - Side-by-side ReChord rounded-square logo + white "ReChord" wordmark centered at the bottom
 fn draw_player_chrome_and_text(fg: &mut RgbaImage, req: &SnippetExportRequest) {
     let cjk_bytes = load_system_cjk_fallback_bytes();
     let cjk_font = cjk_bytes
@@ -590,61 +910,66 @@ fn draw_player_chrome_and_text(fg: &mut RgbaImage, req: &SnippetExportRequest) {
     let stack_semi = FontStack { primary: semi_ref, devanagari: dev_font.clone(), cjk: cjk_font.clone() };
     let stack_reg = FontStack { primary: reg_ref, devanagari: dev_font, cjk: cjk_font };
 
-    let acc = Rgba([req.accent_rgb[0], req.accent_rgb[1], req.accent_rgb[2], 255]);
-    let title_col = Rgba([
-        ((req.accent_rgb[0] as u16 + 255) / 2) as u8,
-        ((req.accent_rgb[1] as u16 + 255) / 2) as u8,
-        ((req.accent_rgb[2] as u16 + 255) / 2) as u8,
-        255,
-    ]);
-    let sub_col = Rgba([186, 198, 212, 235]);
-    let src_col = Rgba([
-        ((req.accent_rgb[0] as u16 + 220) / 2) as u8,
-        ((req.accent_rgb[1] as u16 + 230) / 2) as u8,
-        ((req.accent_rgb[2] as u16 + 240) / 2) as u8,
-        235,
-    ]);
-
+    // 1. Right-side vertical rail: all 8 actual UI buttons
     let rail_x = 986.0f32;
-    let rail_ys = [918.0f32, 1026.0, 1134.0, 1242.0, 1350.0, 1458.0];
+    let rail_ys = [972.0f32, 1066.0, 1160.0, 1254.0, 1348.0, 1442.0, 1536.0, 1630.0];
+    let coral = Rgba([226, 98, 92, 255]);
     for (idx, &ry) in rail_ys.iter().enumerate() {
-        draw_aa_disc(fg, rail_x, ry, 43.0, Rgba([38, 46, 56, 178]));
-        draw_aa_ring(fg, rail_x, ry, 43.0, 1.6, Rgba([255, 255, 255, 38]));
-        let ic = title_col;
+        draw_aa_disc(fg, rail_x, ry + 3.0, 40.0, Rgba([0, 0, 0, 72]));
+        draw_aa_disc(fg, rail_x, ry, 39.0, Rgba([28, 34, 46, 205]));
+        draw_aa_ring(fg, rail_x, ry, 39.0, 1.8, Rgba([130, 144, 168, 72]));
         match idx {
             0 => {
-                draw_aa_segment(fg, rail_x, ry - 16.0, rail_x + 16.0, ry, 2.8, ic);
-                draw_aa_segment(fg, rail_x + 16.0, ry, rail_x, ry + 16.0, 2.8, ic);
-                draw_aa_segment(fg, rail_x, ry + 16.0, rail_x - 16.0, ry, 2.8, ic);
-                draw_aa_segment(fg, rail_x - 16.0, ry, rail_x, ry - 16.0, 2.8, ic);
+                // Layout switch diamond + subtle side brackets
+                draw_aa_segment(fg, rail_x, ry - 11.5, rail_x + 11.5, ry, 2.5, coral);
+                draw_aa_segment(fg, rail_x + 11.5, ry, rail_x, ry + 11.5, 2.5, coral);
+                draw_aa_segment(fg, rail_x, ry + 11.5, rail_x - 11.5, ry, 2.5, coral);
+                draw_aa_segment(fg, rail_x - 11.5, ry, rail_x, ry - 11.5, 2.5, coral);
+                draw_aa_segment(fg, rail_x - 16.5, ry - 6.0, rail_x - 19.0, ry, 2.0, coral);
+                draw_aa_segment(fg, rail_x - 19.0, ry, rail_x - 16.5, ry + 6.0, 2.0, coral);
+                draw_aa_segment(fg, rail_x + 16.5, ry - 6.0, rail_x + 19.0, ry, 2.0, coral);
+                draw_aa_segment(fg, rail_x + 19.0, ry, rail_x + 16.5, ry + 6.0, 2.0, coral);
             }
             1 => {
-                for dx in [-11.0f32, 0.0, 11.0] {
-                    draw_aa_disc(fg, rail_x + dx, ry, 3.3, ic);
+                for dx in [-10.0f32, 0.0, 10.0] {
+                    draw_aa_disc(fg, rail_x + dx, ry, 2.9, coral);
                 }
             }
             2 => {
-                let hc = if req.is_liked { acc } else { ic };
-                draw_aa_ring(fg, rail_x - 6.5, ry - 4.0, 7.0, 2.8, hc);
-                draw_aa_ring(fg, rail_x + 6.5, ry - 4.0, 7.0, 2.8, hc);
-                draw_aa_segment(fg, rail_x - 13.0, ry, rail_x, ry + 14.0, 2.8, hc);
-                draw_aa_segment(fg, rail_x + 13.0, ry, rail_x, ry + 14.0, 2.8, hc);
+                draw_aa_ring(fg, rail_x - 5.5, ry - 3.5, 5.8, 2.6, coral);
+                draw_aa_ring(fg, rail_x + 5.5, ry - 3.5, 5.8, 2.6, coral);
+                draw_aa_segment(fg, rail_x - 11.0, ry - 0.5, rail_x, ry + 12.5, 2.6, coral);
+                draw_aa_segment(fg, rail_x + 11.0, ry - 0.5, rail_x, ry + 12.5, 2.6, coral);
             }
             3 => {
-                draw_aa_segment(fg, rail_x - 11.0, ry - 10.0, rail_x - 11.0, ry + 10.0, 3.2, ic);
-                draw_aa_segment(fg, rail_x - 9.0, ry, rail_x + 9.0, ry - 10.0, 3.2, ic);
-                draw_aa_segment(fg, rail_x - 9.0, ry, rail_x + 9.0, ry + 10.0, 3.2, ic);
-                draw_aa_segment(fg, rail_x + 9.0, ry - 10.0, rail_x + 9.0, ry + 10.0, 3.2, ic);
+                draw_aa_segment(fg, rail_x - 9.5, ry - 9.0, rail_x - 9.5, ry + 9.0, 2.8, coral);
+                draw_aa_triangle(fg, (rail_x - 6.5, ry), (rail_x + 9.5, ry - 9.5), (rail_x + 9.5, ry + 9.5), coral);
             }
             4 => {
-                draw_aa_segment(fg, rail_x - 6.5, ry - 11.0, rail_x - 6.5, ry + 11.0, 5.2, ic);
-                draw_aa_segment(fg, rail_x + 6.5, ry - 11.0, rail_x + 6.5, ry + 11.0, 5.2, ic);
+                if req.is_playing {
+                    draw_aa_segment(fg, rail_x - 5.5, ry - 10.0, rail_x - 5.5, ry + 10.0, 4.4, coral);
+                    draw_aa_segment(fg, rail_x + 5.5, ry - 10.0, rail_x + 5.5, ry + 10.0, 4.4, coral);
+                } else {
+                    draw_aa_triangle(fg, (rail_x - 7.5, ry - 11.0), (rail_x + 11.5, ry), (rail_x - 7.5, ry + 11.0), coral);
+                }
+            }
+            5 => {
+                draw_aa_segment(fg, rail_x + 9.5, ry - 9.0, rail_x + 9.5, ry + 9.0, 2.8, coral);
+                draw_aa_triangle(fg, (rail_x + 6.5, ry), (rail_x - 9.5, ry - 9.5), (rail_x - 9.5, ry + 9.5), coral);
+            }
+            6 => {
+                for (dx, ky) in [(-9.5f32, -3.5f32), (0.0, 4.5), (9.5, -2.0)] {
+                    draw_aa_segment(fg, rail_x + dx, ry - 11.5, rail_x + dx, ry + 11.5, 2.4, coral);
+                    draw_aa_disc(fg, rail_x + dx, ry + ky, 3.6, coral);
+                }
             }
             _ => {
-                draw_aa_segment(fg, rail_x + 11.0, ry - 10.0, rail_x + 11.0, ry + 10.0, 3.2, ic);
-                draw_aa_segment(fg, rail_x + 9.0, ry, rail_x - 9.0, ry - 10.0, 3.2, ic);
-                draw_aa_segment(fg, rail_x + 9.0, ry, rail_x - 9.0, ry + 10.0, 3.2, ic);
-                draw_aa_segment(fg, rail_x - 9.0, ry - 10.0, rail_x - 9.0, ry + 10.0, 3.2, ic);
+                let (a, b, c) = ((rail_x - 8.5, ry), (rail_x + 7.5, ry - 8.5), (rail_x + 7.5, ry + 8.5));
+                draw_aa_segment(fg, a.0, a.1, b.0, b.1, 2.4, coral);
+                draw_aa_segment(fg, a.0, a.1, c.0, c.1, 2.4, coral);
+                for pt in [a, b, c] {
+                    draw_aa_disc(fg, pt.0, pt.1, 3.8, coral);
+                }
             }
         }
     }
@@ -661,16 +986,21 @@ fn draw_player_chrome_and_text(fg: &mut RgbaImage, req: &SnippetExportRequest) {
         let mid = ((words.len() + 1) / 2).max(1).min(words.len());
         let l1 = words[..mid].join(" ");
         let l2 = if mid < words.len() { words[mid..].join(" ") } else { String::new() };
-        draw_text_line(fg, &stack_bold, &l1, 60.0, 1070.0, 74.0, 840.0, Rgba([250, 248, 245, 255]), false);
+        draw_text_line(fg, &stack_bold, &l1, 56.0, 1120.0, 72.0, 840.0, Rgba([250, 248, 245, 255]), false);
         if !l2.is_empty() {
-            draw_text_line(fg, &stack_bold, &l2, 60.0, 1164.0, 68.0, 840.0, Rgba([220, 218, 214, 155]), false);
+            draw_text_line(fg, &stack_bold, &l2, 56.0, 1212.0, 66.0, 840.0, Rgba([220, 218, 214, 155]), false);
         }
     }
 
-    let left_x = 58.0f32;
-    let max_meta_w = 850.0f32;
-    draw_text_line(fg, &stack_semi, &req.track.title, left_x, 1340.0, 56.0, max_meta_w, title_col, false);
-    draw_text_line(fg, &stack_reg, &req.track.artist, left_x, 1412.0, 35.0, max_meta_w, sub_col, false);
+    // 2. Bottom-left Track Metadata + Synced Lyric Preview
+    let left_x = 56.0f32;
+    let max_meta_w = 840.0f32;
+    let white_hi = Rgba([246, 247, 250, 255]);
+    let sub_col = Rgba([202, 208, 218, 238]);
+    let src_col = Rgba([162, 170, 184, 224]);
+
+    draw_text_line(fg, &stack_bold, &req.track.title, left_x, 1432.0, 58.0, max_meta_w, white_hi, false);
+    draw_text_line(fg, &stack_reg, &req.track.artist, left_x, 1506.0, 36.0, max_meta_w, sub_col, false);
 
     let raw_src = req.source_label.trim();
     let playing_from = if raw_src.is_empty() {
@@ -680,76 +1010,72 @@ fn draw_player_chrome_and_text(fg: &mut RgbaImage, req: &SnippetExportRequest) {
     } else {
         format!("Playing from {raw_src}")
     };
-    draw_text_line(fg, &stack_semi, &playing_from, left_x, 1464.0, 27.0, max_meta_w, src_col, false);
+    draw_text_line(fg, &stack_reg, &playing_from, left_x, 1556.0, 27.0, max_meta_w, src_col, false);
 
     if !req.lyric_line.trim().is_empty() && req.frame_style != SnippetFrameStyle::Poster {
-        let preview = format!("{}  \u{203a}", req.lyric_line.trim());
-        draw_text_line(fg, &stack_reg, &preview, left_x, 1524.0, 29.0, max_meta_w, title_col, false);
-    } else {
-        draw_aa_disc(fg, left_x + 8.0, 1542.0, 7.5, title_col);
-        draw_aa_disc(fg, left_x + 36.0, 1542.0, 7.5, Rgba([180, 194, 210, 180]));
-        draw_aa_disc(fg, left_x + 64.0, 1542.0, 7.5, Rgba([150, 164, 180, 140]));
-        draw_aa_segment(fg, left_x + 106.0, 1534.0, left_x + 115.0, 1542.0, 2.5, sub_col);
-        draw_aa_segment(fg, left_x + 115.0, 1542.0, left_x + 106.0, 1550.0, 2.5, sub_col);
+        let preview = format!("{} \u{203a}", req.lyric_line.trim());
+        draw_text_line(fg, &stack_reg, &preview, left_x, 1618.0, 31.0, max_meta_w, white_hi, false);
     }
 
-    let tech = if req.tech_line.trim().is_empty() {
-        "FLAC \u{00b7} 24-bit \u{00b7} 48.0 kHz \u{00b7} Lossless \u{00b7} Stereo"
-    } else {
-        req.tech_line.trim()
-    };
-    draw_text_line(fg, &stack_reg, tech, 60.0, 1608.0, 25.0, 960.0, Rgba([196, 206, 218, 225]), true);
+    // 3. Clean Horizontal Playback Seek Bar (no FLAC/bitrate, no volume bar, no Android nav icons)
+    let seek_y = 1738.0f32;
+    let seek_l = 56.0f32;
+    let seek_r = 1024.0f32;
+    draw_aa_segment(fg, seek_l, seek_y, seek_r, seek_y, 6.0, Rgba([120, 130, 146, 105]));
+    let knob_x = seek_l + (seek_r - seek_l) * req.progress_01.clamp(0.08, 0.92);
+    draw_aa_segment(fg, seek_l, seek_y, knob_x, seek_y, 6.0, Rgba([244, 246, 250, 242]));
+    draw_aa_disc(fg, knob_x, seek_y, 12.0, Rgba([252, 253, 255, 255]));
 
-    let vol_y = 1682.0f32;
-    let vol_l = 142.0f32;
-    let vol_r = 938.0f32;
-    draw_aa_segment(fg, vol_l, vol_y, vol_r, vol_y, 13.0, Rgba([72, 80, 92, 165]));
-    let vol_fill_x = vol_l + (vol_r - vol_l) * req.volume_01.clamp(0.08, 1.0);
-    draw_aa_segment(fg, vol_l, vol_y, vol_fill_x, vol_y, 13.0, title_col);
-    draw_aa_disc(fg, 84.0, vol_y, 8.0, src_col);
-    draw_aa_disc(fg, 996.0, vol_y, 8.0, src_col);
-    draw_aa_ring(fg, 998.0, vol_y, 16.0, 2.4, src_col);
+    // 4. Side-by-Side ReChord Rounded-Square Badge + "ReChord" Wordmark Centered at Bottom
+    let brand_y = 1836.0f32;
+    let label_px = 40.0f32;
+    let badge_sz = 50.0f32;
+    let icon_sz = 38u32;
+    let gap = 18.0f32;
+    let word_w = measure_text_width(&stack_reg, "ReChord", label_px);
+    let total_w = badge_sz + gap + word_w;
+    let start_x = ((STORY_WIDTH as f32 - total_w) * 0.5).round();
+    let badge_cx = start_x + badge_sz * 0.5;
 
-    let qual = if req.quality_label.trim().is_empty() {
-        "Lossless"
-    } else {
-        req.quality_label.trim()
-    };
-    draw_text_line(fg, &stack_semi, qual, 60.0, 1720.0, 25.0, 960.0, Rgba([176, 188, 202, 215]), true);
-
-    let dock_y = 1805.0f32;
-    let dock_col = Rgba([186, 198, 212, 210]);
-    draw_aa_ring(fg, 224.0, dock_y, 18.0, 2.6, dock_col);
-    draw_aa_disc(fg, 219.0, dock_y, 2.6, dock_col);
-    draw_aa_disc(fg, 229.0, dock_y, 2.6, dock_col);
-    draw_aa_segment(fg, 520.0, dock_y - 14.0, 560.0, dock_y - 14.0, 2.6, dock_col);
-    draw_aa_segment(fg, 560.0, dock_y - 14.0, 560.0, dock_y + 14.0, 2.6, dock_col);
-    draw_aa_segment(fg, 560.0, dock_y + 14.0, 520.0, dock_y + 14.0, 2.6, dock_col);
-    draw_aa_segment(fg, 520.0, dock_y + 14.0, 520.0, dock_y - 14.0, 2.6, dock_col);
-    draw_aa_ring(fg, 524.0, dock_y + 10.0, 9.0, 2.4, dock_col);
-    for dy in [-10.0f32, 0.0, 10.0] {
-        draw_aa_disc(fg, 836.0, dock_y + dy, 2.6, dock_col);
-        draw_aa_segment(fg, 846.0, dock_y + dy, 876.0, dock_y + dy, 2.8, dock_col);
+    draw_rounded_box(fg, badge_cx, brand_y, badge_sz * 0.5, badge_sz * 0.5, 13.0, Rgba([18, 21, 28, 245]));
+    if let Ok(icon_dyn) = image::load_from_memory(RECHORD_ICON_PNG) {
+        let icon_img = imageops::resize(&icon_dyn.to_rgba8(), icon_sz, icon_sz, imageops::FilterType::Lanczos3);
+        imageops::overlay(
+            fg,
+            &icon_img,
+            (badge_cx - icon_sz as f32 * 0.5).round() as i64,
+            (brand_y - icon_sz as f32 * 0.5).round() as i64,
+        );
     }
-    draw_text_line(fg, &stack_semi, "ReChord", 60.0, 1858.0, 22.0, 960.0, src_col, true);
+    draw_text_line(
+        fg,
+        &stack_reg,
+        "ReChord",
+        start_x + badge_sz + gap,
+        brand_y - label_px * 0.56,
+        label_px,
+        word_w + 20.0,
+        Rgba([244, 246, 250, 248]),
+        false,
+    );
 }
 
 fn paint_adaptive_backdrop(art_img: Option<&RgbaImage>, bg_top: [u8; 3]) -> RgbaImage {
     let mut bg = RgbaImage::from_pixel(STORY_WIDTH, STORY_HEIGHT, Rgba([12, 15, 20, 255]));
     let blurred = art_img.map(|src| {
-        let tiny = imageops::resize(src, 72, 72, imageops::FilterType::Triangle);
+        let tiny = imageops::resize(src, 64, 64, imageops::FilterType::Triangle);
         imageops::resize(&tiny, STORY_WIDTH, STORY_HEIGHT, imageops::FilterType::Triangle)
     });
     for y in 0..STORY_HEIGHT {
         let fy = y as f32 / STORY_HEIGHT as f32;
-        let top_w = (1.0 - fy * 1.15).clamp(0.0, 1.0);
+        let top_w = (1.0 - fy * 1.12).clamp(0.0, 1.0);
         for x in 0..STORY_WIDTH {
-            let mut r = bg_top[0] as f32 * top_w * 0.65 + 11.0;
-            let mut g = bg_top[1] as f32 * top_w * 0.65 + 14.0;
-            let mut b = bg_top[2] as f32 * top_w * 0.65 + 19.0;
+            let mut r = bg_top[0] as f32 * top_w * 0.62 + 12.0;
+            let mut g = bg_top[1] as f32 * top_w * 0.62 + 15.0;
+            let mut b = bg_top[2] as f32 * top_w * 0.62 + 21.0;
             if let Some(ref bl) = blurred {
                 let p = bl.get_pixel(x, y);
-                let art_w = 0.24 * (1.0 - fy * 0.55);
+                let art_w = 0.28 * (1.0 - fy * 0.45);
                 r = r * (1.0 - art_w) + p[0] as f32 * art_w;
                 g = g * (1.0 - art_w) + p[1] as f32 * art_w;
                 b = b * (1.0 - art_w) + p[2] as f32 * art_w;
@@ -769,6 +1095,16 @@ fn paint_adaptive_backdrop(art_img: Option<&RgbaImage>, bg_top: [u8; 3]) -> Rgba
     bg
 }
 
+const VINYL_STORY_CX: i32 = 205;
+const VINYL_STORY_CY: i32 = 535;
+const VINYL_STORY_R: f32 = 635.0;
+
+const CASSETTE_TAKEUP_CX: i32 = 855;
+const CASSETTE_TAKEUP_CY: i32 = 455;
+const CASSETTE_SUPPLY_CX: i32 = 215;
+const CASSETTE_SUPPLY_CY: i32 = 1025;
+const CASSETTE_STORY_R: f32 = 460.0;
+
 fn build_story_layers(
     req: &SnippetExportRequest,
     art_img: Option<&RgbaImage>,
@@ -778,9 +1114,15 @@ fn build_story_layers(
 
     match req.frame_style {
         SnippetFrameStyle::Vinyl => {
-            let (cx, cy, r) = (205.0f32, 565.0f32, 620.0f32);
-            draw_aa_disc(&mut bg, cx + 10.0, cy + 18.0, r + 8.0, Rgba([0, 0, 0, 125]));
-            let wheel = build_vinyl_wheel_sprite(art_img, r, req.accent_rgb);
+            let (cx, cy, r) = (VINYL_STORY_CX as f32, VINYL_STORY_CY as f32, VINYL_STORY_R);
+            draw_aa_disc(&mut bg, cx + 10.0, cy + 18.0, r + 10.0, Rgba([0, 0, 0, 130]));
+            let wheel = build_vinyl_wheel_sprite(
+                art_img,
+                r,
+                req.vinyl_full_art,
+                req.photorealistic_tonearm,
+                req.accent_rgb,
+            );
             draw_tonearm_on_fg(&mut fg, cx, cy, r, req.photorealistic_tonearm);
             draw_player_chrome_and_text(&mut fg, req);
 
@@ -791,13 +1133,23 @@ fn build_story_layers(
             (bg, Some(wheel), fg, full)
         }
         SnippetFrameStyle::Cassette => {
-            let reel_r = 415.0f32;
-            let takeup_c = (880.0f32, 346.0f32);
-            let supply_c = (200.0f32, 944.0f32);
-            draw_aa_disc(&mut bg, takeup_c.0 + 8.0, takeup_c.1 + 14.0, reel_r + 6.0, Rgba([0, 0, 0, 118]));
-            draw_aa_disc(&mut bg, supply_c.0 + 8.0, supply_c.1 + 14.0, reel_r + 6.0, Rgba([0, 0, 0, 118]));
-            draw_cassette_guides_on_bg(&mut bg, supply_c, takeup_c, reel_r);
-            let wheel = build_cassette_reel_sprite(art_img, reel_r, req.cassette_full_art, req.accent_rgb);
+            let reel_r = CASSETTE_STORY_R;
+            let takeup_c = (CASSETTE_TAKEUP_CX as f32, CASSETTE_TAKEUP_CY as f32);
+            let supply_c = (CASSETTE_SUPPLY_CX as f32, CASSETTE_SUPPLY_CY as f32);
+            draw_aa_disc(&mut bg, takeup_c.0 + 8.0, takeup_c.1 + 14.0, reel_r + 6.0, Rgba([0, 0, 0, 125]));
+            draw_aa_disc(&mut bg, supply_c.0 + 8.0, supply_c.1 + 14.0, reel_r + 6.0, Rgba([0, 0, 0, 125]));
+            if req.photorealistic_tonearm {
+                draw_photorealistic_cassette_feeder_on_bg(&mut bg, supply_c, takeup_c, reel_r);
+            } else {
+                draw_cassette_guides_on_bg(&mut bg, supply_c, takeup_c, reel_r);
+            }
+            let wheel = build_cassette_reel_sprite(
+                art_img,
+                reel_r,
+                req.cassette_full_art,
+                req.photorealistic_tonearm,
+                req.accent_rgb,
+            );
             draw_player_chrome_and_text(&mut fg, req);
 
             let mut full = bg.clone();
@@ -839,31 +1191,6 @@ fn build_story_layers(
                 prev_pt = (x, ny);
                 x += 12.0;
             }
-            let mut tx = 132.0f32;
-            while tx <= STORY_WIDTH as f32 - 72.0 {
-                let ty = arc_y(tx);
-                let dy = arc_y(tx + 4.0) - arc_y(tx - 4.0);
-                let len = (64.0 + dy * dy).sqrt();
-                let nx = -dy / len;
-                let ny = 8.0 / len;
-                draw_aa_segment(
-                    &mut fg,
-                    tx + nx * 8.0,
-                    ty + ny * 8.0,
-                    tx + nx * 32.0,
-                    ty + ny * 32.0,
-                    2.6,
-                    Rgba([230, 222, 214, 145]),
-                );
-                tx += 38.0;
-            }
-            let reg_ref = FontRef::try_from_slice(FONT_REGULAR).expect("Inter-Regular");
-            let stack_reg = FontStack { primary: reg_ref, devanagari: None, cjk: None };
-            let el = if req.elapsed_str.is_empty() { "0:15" } else { &req.elapsed_str };
-            let du = if req.duration_str.is_empty() { "3:30" } else { &req.duration_str };
-            draw_text_line(&mut fg, &stack_reg, el, 24.0, arc_y(36.0) - 10.0, 22.0, 90.0, Rgba([225, 218, 210, 215]), false);
-            draw_text_line(&mut fg, &stack_reg, du, 1008.0, arc_y(1030.0) - 12.0, 22.0, 72.0, Rgba([225, 218, 210, 215]), false);
-
             draw_player_chrome_and_text(&mut fg, req);
             let mut full = bg.clone();
             imageops::overlay(&mut full, &fg, 0, 0);
@@ -927,17 +1254,19 @@ pub fn compose_story_card_rgba(
         cover_rgba: None,
         frame_style: style,
         source_label: source_label.to_string(),
-        tech_line: "FLAC \u{00b7} 24-bit \u{00b7} 96.0 kHz \u{00b7} 3069 kbps \u{00b7} Stereo".into(),
-        quality_label: "Hi-Res Lossless".into(),
+        tech_line: String::new(),
+        quality_label: String::new(),
         lyric_line: String::new(),
         elapsed_str: "0:15".into(),
         duration_str: "3:45".into(),
-        progress_01: 0.25,
+        progress_01: 0.34,
         volume_01: 0.72,
+        vinyl_full_art: true,
         cassette_full_art: false,
         photorealistic_tonearm: false,
+        is_playing: true,
         is_liked: false,
-        accent_rgb: [130, 198, 238],
+        accent_rgb: [226, 98, 92],
         bg_top_rgb: [36, 48, 66],
     };
     build_story_layers(&req, art_img.as_ref()).3
@@ -1065,8 +1394,8 @@ pub fn export_story_snippet_mp4(req: SnippetExportRequest) -> Result<SnippetExpo
             let half = wheel.width() as i32 / 2;
             let filter_graph = match req.frame_style {
                 SnippetFrameStyle::Vinyl => {
-                    let ox = 205 - half;
-                    let oy = 565 - half;
+                    let ox = VINYL_STORY_CX - half;
+                    let oy = VINYL_STORY_CY - half;
                     format!(
                         "[1:v]format=rgba,rotate=PI*t/5:fillcolor=0x00000000[w];\
                          [0:v][w]overlay={ox}:{oy}:format=auto[t1];\
@@ -1074,10 +1403,10 @@ pub fn export_story_snippet_mp4(req: SnippetExportRequest) -> Result<SnippetExpo
                     )
                 }
                 SnippetFrameStyle::Cassette => {
-                    let ox1 = 880 - half;
-                    let oy1 = 346 - half;
-                    let ox2 = 200 - half;
-                    let oy2 = 944 - half;
+                    let ox1 = CASSETTE_TAKEUP_CX - half;
+                    let oy1 = CASSETTE_TAKEUP_CY - half;
+                    let ox2 = CASSETTE_SUPPLY_CX - half;
+                    let oy2 = CASSETTE_SUPPLY_CY - half;
                     format!(
                         "[1:v]format=rgba,rotate=PI*t/3.2:fillcolor=0x00000000,split=2[w1][w2];\
                          [0:v][w1]overlay={ox1}:{oy1}:format=auto[t1];\
