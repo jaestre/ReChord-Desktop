@@ -149,6 +149,12 @@ impl VinylEngine {
     pub const TONEARM_INNER_DEG: f32 = 116.31;
     pub const TONEARM_Y_NUDGE: f32 = 0.0;
 
+    pub fn destroy(&self, gl: &glow::Context) {
+        if let Ok(mut sh) = self.gl_shader.lock() {
+            sh.destroy(gl);
+        }
+    }
+
     pub fn new(gl: &Arc<glow::Context>) -> Self {
         Self {
             color_mode: VinylColorMode::Black,
@@ -480,27 +486,44 @@ pub fn upload_rgba_to_gl_texture(
     height: u32,
     rgba: &[u8],
 ) -> glow::Texture {
+    let w = width.clamp(1, 2048) as i32;
+    let h = height.clamp(1, 2048) as i32;
+    let expected_len = (w as usize) * (h as usize) * 4;
     unsafe {
+        gl.active_texture(glow::TEXTURE0);
+        gl.bind_texture(glow::TEXTURE_2D, None);
         if let Some(old) = existing {
             gl.delete_texture(old);
         }
         let tex = gl.create_texture().expect("create album GL texture");
         gl.bind_texture(glow::TEXTURE_2D, Some(tex));
-        gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_MIN_FILTER, glow::LINEAR as i32);
+        gl.pixel_store_i32(glow::UNPACK_ALIGNMENT, 1);
+        gl.tex_parameter_i32(
+            glow::TEXTURE_2D,
+            glow::TEXTURE_MIN_FILTER,
+            glow::LINEAR_MIPMAP_LINEAR as i32,
+        );
         gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_MAG_FILTER, glow::LINEAR as i32);
         gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_WRAP_S, glow::CLAMP_TO_EDGE as i32);
         gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_WRAP_T, glow::CLAMP_TO_EDGE as i32);
+
+        let slice_opt = if rgba.len() >= expected_len {
+            Some(&rgba[..expected_len])
+        } else {
+            None
+        };
         gl.tex_image_2d(
             glow::TEXTURE_2D,
             0,
             glow::RGBA8 as i32,
-            width as i32,
-            height as i32,
+            w,
+            h,
             0,
             glow::RGBA,
             glow::UNSIGNED_BYTE,
-            glow::PixelUnpackData::Slice(Some(rgba)),
+            glow::PixelUnpackData::Slice(slice_opt),
         );
+        gl.generate_mipmap(glow::TEXTURE_2D);
         gl.bind_texture(glow::TEXTURE_2D, None);
         tex
     }
@@ -518,6 +541,7 @@ struct VinylGlShader {
     u_col2: Option<glow::UniformLocation>,
     u_album_tex: Option<glow::UniformLocation>,
     u_has_tex: Option<glow::UniformLocation>,
+    destroyed: bool,
 }
 
 const VERT_SRC: &str = r#"#version 330 core
@@ -858,6 +882,7 @@ impl VinylGlShader {
                 u_col2: gl.get_uniform_location(program, "u_col2"),
                 u_album_tex: gl.get_uniform_location(program, "u_album_tex"),
                 u_has_tex: gl.get_uniform_location(program, "u_has_tex"),
+                destroyed: false,
             }
         }
     }
@@ -874,6 +899,9 @@ impl VinylGlShader {
         colors: [[f32; 3]; 3],
         album_tex: Option<glow::Texture>,
     ) {
+        if self.destroyed {
+            return;
+        }
         unsafe {
             gl.use_program(Some(self.program));
             gl.enable(glow::BLEND);
@@ -898,6 +926,7 @@ impl VinylGlShader {
 
             gl.bind_vertex_array(Some(self.vao));
             gl.draw_arrays(glow::TRIANGLE_STRIP, 0, 4);
+            gl.bind_texture(glow::TEXTURE_2D, None);
             gl.bind_vertex_array(None);
             gl.use_program(None);
             gl.blend_func_separate(
@@ -906,6 +935,19 @@ impl VinylGlShader {
                 glow::ONE_MINUS_DST_ALPHA,
                 glow::ONE,
             );
+        }
+    }
+}
+
+impl VinylGlShader {
+    fn destroy(&mut self, gl: &glow::Context) {
+        if self.destroyed {
+            return;
+        }
+        self.destroyed = true;
+        unsafe {
+            gl.delete_program(self.program);
+            gl.delete_vertex_array(self.vao);
         }
     }
 }

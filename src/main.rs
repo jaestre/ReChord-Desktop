@@ -96,6 +96,21 @@ const BUILD_TITLE: &str = "ReChord PC v1.13";
 #[cfg(not(feature = "tts"))]
 const BUILD_TITLE: &str = "ReChord PC v1.13";
 
+fn install_gl_debug_guard(gl: &glow::Context) {
+    use eframe::glow::HasContext;
+    if std::env::var_os("RECHORD_GL_DEBUG").is_none() && !cfg!(debug_assertions) {
+        return;
+    }
+    unsafe {
+        if gl.supported_extensions().contains("GL_KHR_debug") {
+            gl.enable(glow::DEBUG_OUTPUT);
+            // glow 0.16's debug_message_callback needs `&mut Context`, which the
+            // eframe creation context does not hand out; GL debug output stays
+            // enabled for external tools (RenderDoc, apitrace) instead.
+        }
+    }
+}
+
 fn main() -> eframe::Result<()> {
  let options = eframe::NativeOptions {
  viewport: egui::ViewportBuilder::default()
@@ -104,8 +119,11 @@ fn main() -> eframe::Result<()> {
  .with_inner_size([1440.0 + 10.0 * 3.78, 900.0])
  .with_min_inner_size([1024.0, 720.0]),
  renderer: eframe::Renderer::Glow,
+        hardware_acceleration: eframe::HardwareAcceleration::Preferred,
  vsync: true,
  multisampling: 0,
+        depth_buffer: 0,
+        stencil_buffer: 0,
  ..Default::default()
  };
 
@@ -3885,7 +3903,7 @@ BgTaskResult::HostTrackResolved {
  // Frame-budgeted GPU texture uploads: a handful per frame so burst
  // downloads never stall the 60 FPS UI thread, but fast enough to drain the
  // whole library in a couple of seconds.
- for _ in 0..8 {
+ for _ in 0..4 {
  let Some((key, w, h, rgba)) = self.pending_cover_uploads.pop_front() else {
  break;
  };
@@ -4366,6 +4384,14 @@ impl eframe::App for ReChordApp {
  &self.palette,
  self.active_tab == AppTab::NowPlaying && !self.config.disable_blend_effects,
  );
+ }
+ // GL fence for frame pacing (kept on the foreground layer).
+ if !is_minimized && self.config.glass_ui_enabled {
+ let fg_painter = ctx.layer_painter(egui::LayerId::new(
+ egui::Order::Foreground,
+ egui::Id::new("rechord_gl_fence_layer"),
+ ));
+ self.glass.enqueue_frame_fence(&fg_painter, ctx.screen_rect());
  }
 
  // =====================================================================
