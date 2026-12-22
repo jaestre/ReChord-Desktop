@@ -216,3 +216,23 @@ fn replay_26_listening_experience_and_top_picks_rank_by_taste_not_alphabet() {
     assert_ne!(picks[0].title, "AAA Cold");
     assert!(picks.iter().any(|p| p.title == "Infinity on High" && p.badge.contains("DISCOVERY")));
 }
+
+
+#[test]
+fn replay_year_gate_blocks_2027_before_jan_1_and_defeats_clock_roll_forward() {
+    use rechord_pc::ui::replay_experience::{
+        parse_http_date_to_epoch, resolve_tamper_resistant_year,
+    };
+
+    let dec22_2026 = parse_http_date_to_epoch("Tue, 22 Dec 2026 19:23:00 GMT")
+        .expect("parse Dec 22 2026 HTTP Date");
+    let jan01_2027 = parse_http_date_to_epoch("Fri, 01 Jan 2027 00:05:00 GMT")
+        .expect("parse Jan 1 2027 HTTP Date");
+    let spoofed_2027 = parse_http_date_to_epoch("Tue, 15 Jun 2027 12:00:00 GMT")
+        .expect("parse spoofed Jun 15 2027 HTTP Date");
+
+    assert_eq!(resolve_tamper_resistant_year(dec22_2026, Some(dec22_2026)), 2026);
+    assert_eq!(resolve_tamper_resistant_year(spoofed_2027, Some(dec22_2026)), 2026);
+    assert_eq!(resolve_tamper_resistant_year(spoofed_2027, None), 2026);
+    assert_eq!(resolve_tamper_resistant_year(jan01_2027, Some(jan01_2027)), 2027);
+}

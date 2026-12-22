@@ -21,6 +21,9 @@ pub struct SecureSecrets {
     pub discord_client_id: String,
     /// Map of `addon_id -> AddonSecretPayload` (encrypted endpoint URL, API key, raw manifest).
     pub addon_secrets: HashMap<String, AddonSecretPayload>,
+    /// Last trusted HTTPS network UTC epoch timestamp (OS-vault encrypted, anti-clock-tamper anchor).
+    #[serde(default)]
+    pub last_verified_net_utc: u64,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
