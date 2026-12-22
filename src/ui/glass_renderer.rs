@@ -1,15 +1,5 @@
 //! OpenGL 3.3 Core Real-Time Backdrop Blur & Liquid-Glass Material Renderer
-//! (v1.12 Low-VRAM / Zero-Stall Optimized Edition).
-//!
-//! Performance & GPU-power safeguards:
-//! - All GLSL uniform locations are cached ONCE at shader link time (0 `glGetUniformLocation`/frame).
-//! - Per-panel composites (`paint_composite`, `blit_backdrop`) execute ZERO `glGetIntegerv`
-//!   pipeline stalls and never touch FBO/viewport state.
-//! - Tier-0 ambient backdrop renders directly into a capped `<= 384x216` FBO (~331 KB VRAM)
-//!   and is dirty-cached (re-evaluated only on track/palette/blur change or <= 6 Hz drift),
-//!   cutting 4K ambient fill-rate by ~60-100x.
-//! - Tier-1 live modal capture is lazily allocated ONLY when a modal opens at `<= 480x270`
-//!   (~650 KB VRAM) and never runs during normal Now Playing playback.
+//! (v1.14 Crash-Hardened / Zero-Realloc / Fence-Paced Edition).
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -25,24 +15,17 @@ pub const GLASS_TIER0_MAX_H: i32 = 216;
 pub const GLASS_TIER1_MAX_W: i32 = 480;
 pub const GLASS_TIER1_MAX_H: i32 = 270;
 /// Minimum interval (seconds) between ambient aurora drift re-renders when track/palette is static.
-/// Fixed 60 Hz glass backdrop clock (16.6667 ms) so glass shader animation never exceeds 60 FPS.
+/// Locked to ~6.25 Hz (>= 0.15s spec) so offscreen FBO passes never thrash P-states at 60 Hz.
 pub const AMBIENT_DRIFT_INTERVAL_SECS: f32 = 0.16;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GlassTier {
-    /// Subtle clear smoked-glass enclosure for the Classic Central Stage.
     StageContainer,
-    /// Left Classic Nav Rail & Right Lyrics/Queue Drawers.
     ShellPanel,
-    /// Persistent Bottom Bar, Mobile Header/Tabs, Search Pill, Circular Rail/Nav Buttons.
     FloatingChrome,
-    /// Home, Library, Explore, Equalizer, Search, Add-on, and Settings cards.
     Card,
-    /// Active nav pill, Listening Room card, WASAPI chip, and active accents.
     AccentPill,
-    /// Foreground modals, sheets, and dropdown popups (triggers live Tier-1 blur).
     Modal,
-    /// Inner cards inside foreground modals.
     ModalCard,
 }
 
@@ -59,13 +42,66 @@ pub struct GlassMaterial {
 impl GlassTier {
     pub fn material(self, hovered: bool, custom_tint: Option<[f32; 3]>) -> GlassMaterial {
         let base = match self {
-            Self::StageContainer => GlassMaterial { tint_rgba: [0.055, 0.058, 0.068, 0.20], rim_strength: 0.24, refraction_px: 1.4, shadow_px: 10.0, frost_lift: 0.014, tier_index: 0 },
-            Self::ShellPanel => GlassMaterial { tint_rgba: [0.058, 0.062, 0.072, 0.34], rim_strength: 0.34, refraction_px: 2.8, shadow_px: 14.0, frost_lift: 0.028, tier_index: 0 },
-            Self::FloatingChrome => GlassMaterial { tint_rgba: [0.072, 0.076, 0.088, if hovered { 0.28 } else { 0.36 }], rim_strength: if hovered { 0.56 } else { 0.42 }, refraction_px: 3.2, shadow_px: 12.0, frost_lift: if hovered { 0.056 } else { 0.036 }, tier_index: 0 },
-            Self::Card => GlassMaterial { tint_rgba: if hovered { [0.105, 0.110, 0.128, 0.26] } else { [0.074, 0.078, 0.092, 0.32] }, rim_strength: if hovered { 0.52 } else { 0.34 }, refraction_px: 2.6, shadow_px: 7.0, frost_lift: if hovered { 0.054 } else { 0.032 }, tier_index: 0 },
-            Self::AccentPill => GlassMaterial { tint_rgba: [0.128, 0.134, 0.156, if hovered { 0.28 } else { 0.34 }], rim_strength: if hovered { 0.60 } else { 0.46 }, refraction_px: 2.4, shadow_px: 6.0, frost_lift: 0.048, tier_index: 0 },
-            Self::Modal => GlassMaterial { tint_rgba: [0.056, 0.060, 0.072, 0.52], rim_strength: 0.46, refraction_px: 3.8, shadow_px: 24.0, frost_lift: 0.034, tier_index: 1 },
-            Self::ModalCard => GlassMaterial { tint_rgba: [0.088, 0.094, 0.110, if hovered { 0.24 } else { 0.30 }], rim_strength: if hovered { 0.44 } else { 0.30 }, refraction_px: 2.0, shadow_px: 4.0, frost_lift: 0.040, tier_index: 1 },
+            Self::StageContainer => GlassMaterial {
+                tint_rgba: [0.055, 0.058, 0.068, 0.20],
+                rim_strength: 0.24,
+                refraction_px: 1.4,
+                shadow_px: 10.0,
+                frost_lift: 0.014,
+                tier_index: 0,
+            },
+            Self::ShellPanel => GlassMaterial {
+                tint_rgba: [0.058, 0.062, 0.072, 0.34],
+                rim_strength: 0.34,
+                refraction_px: 2.8,
+                shadow_px: 14.0,
+                frost_lift: 0.028,
+                tier_index: 0,
+            },
+            Self::FloatingChrome => GlassMaterial {
+                tint_rgba: [0.072, 0.076, 0.088, if hovered { 0.28 } else { 0.36 }],
+                rim_strength: if hovered { 0.56 } else { 0.42 },
+                refraction_px: 3.2,
+                shadow_px: 12.0,
+                frost_lift: if hovered { 0.056 } else { 0.036 },
+                tier_index: 0,
+            },
+            Self::Card => GlassMaterial {
+                tint_rgba: if hovered {
+                    [0.105, 0.110, 0.128, 0.26]
+                } else {
+                    [0.074, 0.078, 0.092, 0.32]
+                },
+                rim_strength: if hovered { 0.52 } else { 0.34 },
+                refraction_px: 2.6,
+                shadow_px: 7.0,
+                frost_lift: if hovered { 0.054 } else { 0.032 },
+                tier_index: 0,
+            },
+            Self::AccentPill => GlassMaterial {
+                tint_rgba: [0.128, 0.134, 0.156, if hovered { 0.28 } else { 0.34 }],
+                rim_strength: if hovered { 0.60 } else { 0.46 },
+                refraction_px: 2.4,
+                shadow_px: 6.0,
+                frost_lift: 0.048,
+                tier_index: 0,
+            },
+            Self::Modal => GlassMaterial {
+                tint_rgba: [0.056, 0.060, 0.072, 0.52],
+                rim_strength: 0.46,
+                refraction_px: 3.8,
+                shadow_px: 24.0,
+                frost_lift: 0.034,
+                tier_index: 1,
+            },
+            Self::ModalCard => GlassMaterial {
+                tint_rgba: [0.088, 0.094, 0.110, if hovered { 0.24 } else { 0.30 }],
+                rim_strength: if hovered { 0.44 } else { 0.30 },
+                refraction_px: 2.0,
+                shadow_px: 4.0,
+                frost_lift: 0.040,
+                tier_index: 1,
+            },
         };
 
         if let Some(rgb) = custom_tint {
@@ -80,11 +116,12 @@ impl GlassTier {
     }
 }
 
-/// Computes aspect-preserving capped FBO dimensions `(w, h)` that never exceed `(max_w, max_h)`.
 pub fn capped_fbo_dims(sw: i32, sh: i32, max_w: i32, max_h: i32) -> (i32, i32) {
     let sw = sw.max(8);
     let sh = sh.max(8);
-    let scale = (max_w as f32 / sw as f32).min(max_h as f32 / sh as f32).min(0.5);
+    let scale = (max_w as f32 / sw as f32)
+        .min(max_h as f32 / sh as f32)
+        .min(0.5);
     let w = ((sw as f32 * scale).round() as i32).clamp(8, max_w);
     let h = ((sh as f32 * scale).round() as i32).clamp(8, max_h);
     (w, h)
@@ -100,8 +137,50 @@ pub struct GlassRenderer {
 struct FboTarget {
     fbo: glow::Framebuffer,
     tex: glow::Texture,
-    w: i32,
-    h: i32,
+    cap_w: i32,
+    cap_h: i32,
+    complete: bool,
+}
+
+/// GL fence handle for frame pacing. `glow::Fence` is a raw `GLsync` pointer
+/// and therefore not `Send`; the renderer only ever touches it on the GL
+/// thread, so the wrapper is marked `Send` to let it live inside the
+/// Mutex-protected renderer state.
+#[derive(Clone, Copy)]
+struct SendFence(glow::Fence);
+unsafe impl Send for SendFence {}
+
+struct FrameFenceRing {
+    fences: [Option<SendFence>; 2],
+    cursor: usize,
+}
+
+impl FrameFenceRing {
+    fn new() -> Self {
+        Self {
+            fences: [None, None],
+            cursor: 0,
+        }
+    }
+
+    unsafe fn pace_and_advance(&mut self, gl: &glow::Context) {
+        if let Some(old_fence) = self.fences[self.cursor].take() {
+            let _ = gl.client_wait_sync(old_fence.0, glow::SYNC_FLUSH_COMMANDS_BIT, 25_000_000);
+            gl.delete_sync(old_fence.0);
+        }
+        if let Ok(new_fence) = gl.fence_sync(glow::SYNC_GPU_COMMANDS_COMPLETE, 0) {
+            self.fences[self.cursor] = Some(SendFence(new_fence));
+        }
+        self.cursor = (self.cursor + 1) % self.fences.len();
+    }
+
+    unsafe fn destroy(&mut self, gl: &glow::Context) {
+        for slot in &mut self.fences {
+            if let Some(f) = slot.take() {
+                gl.delete_sync(f.0);
+            }
+        }
+    }
 }
 
 struct BackdropLocs {
@@ -117,16 +196,19 @@ struct BackdropLocs {
 
 struct BlitLocs {
     u_src: Option<glow::UniformLocation>,
+    u_uv_scale: Option<glow::UniformLocation>,
 }
 
 struct KawaseLocs {
     u_src: Option<glow::UniformLocation>,
     u_halfpixel: Option<glow::UniformLocation>,
     u_offset: Option<glow::UniformLocation>,
+    u_uv_max: Option<glow::UniformLocation>,
 }
 
 struct CompositeLocs {
     u_blur_tex: Option<glow::UniformLocation>,
+    u_uv_scale: Option<glow::UniformLocation>,
     u_screen_px: Option<glow::UniformLocation>,
     u_rect_px: Option<glow::UniformLocation>,
     u_radius_px: Option<glow::UniformLocation>,
@@ -159,19 +241,23 @@ struct GlassGlState {
     composite_prog: glow::Program,
     composite_locs: CompositeLocs,
 
-    // Tier-0: raw ambient (<=384x216), half (<=192x108), blurred (<=384x216) -> <=750 KB VRAM
     tier0_raw: Option<FboTarget>,
     tier0_half: Option<FboTarget>,
     tier0_blur: Option<FboTarget>,
+    tier0_active_dims: (i32, i32),
+    tier0_uv_scale: [f32; 2],
     tier0_key: Option<BackdropCacheKey>,
     tier0_last_time: f32,
     tier0_last_offset: f32,
     tier0_blur_dirty: bool,
 
-    // Tier-1: lazily allocated ONLY when foreground modals open (<=480x270 + <=240x135 -> <=650 KB VRAM)
     tier1: Vec<FboTarget>,
-    tier1_dims: (i32, i32),
+    tier1_active_dims: (i32, i32),
+    tier1_uv_scale: [f32; 2],
+    tier1_captured_this_frame: bool,
 
+    fence_ring: FrameFenceRing,
+    fence_armed_this_frame: bool,
     destroyed: bool,
 }
 
@@ -188,8 +274,10 @@ const BLIT_TEX_FRAG: &str = r#"#version 330 core
 in vec2 v_uv;
 out vec4 frag_color;
 uniform sampler2D u_src;
+uniform vec2 u_uv_scale;
 void main() {
-    vec3 c = texture(u_src, v_uv).rgb;
+    vec2 uv = clamp(v_uv * u_uv_scale, vec2(0.001), max(u_uv_scale - vec2(0.001), vec2(0.001)));
+    vec3 c = texture(u_src, uv).rgb;
     float n = fract(sin(dot(gl_FragCoord.xy, vec2(12.9898, 78.233))) * 43758.5453);
     frag_color = vec4(clamp(c + (n - 0.5) * (1.0 / 255.0), 0.0, 1.0), 1.0);
 }
@@ -213,7 +301,7 @@ void main() {
     vec3 base = mix(vec3(0.026, 0.042, 0.088), vec3(0.045, 0.072, 0.145), uv.y * 0.85 + (1.0 - uv.x) * 0.15);
 
     vec2 p = (uv - 0.5) * u_aspect;
-    float t = u_time * 0.16;
+    float t = mod(u_time, 3600.0) * 0.16;
 
     float wave1 = sin(p.x * 2.6 + p.y * 1.9 + t * 1.7) + 0.55 * cos(p.y * 3.8 - t * 1.3);
     float ribbon1 = smoothstep(0.42, 0.02, abs(wave1 - 0.35));
@@ -267,13 +355,17 @@ out vec4 frag_color;
 uniform sampler2D u_src;
 uniform vec2 u_halfpixel;
 uniform float u_offset;
+uniform vec2 u_uv_max;
 void main() {
-    vec2 o = u_halfpixel * u_offset;
-    vec4 sum = texture(u_src, v_uv) * 4.0;
-    sum += texture(u_src, v_uv - o);
-    sum += texture(u_src, v_uv + o);
-    sum += texture(u_src, v_uv + vec2(o.x, -o.y));
-    sum += texture(u_src, v_uv - vec2(o.x, -o.y));
+    vec2 uv = v_uv * u_uv_max;
+    vec2 lim = max(u_uv_max - u_halfpixel * 0.5, vec2(0.001));
+    vec2 lo = min(u_halfpixel * 0.5, lim);
+    vec2 o = u_halfpixel * clamp(u_offset, 0.2, 4.0);
+    vec4 sum = texture(u_src, clamp(uv, lo, lim)) * 4.0;
+    sum += texture(u_src, clamp(uv - o, lo, lim));
+    sum += texture(u_src, clamp(uv + o, lo, lim));
+    sum += texture(u_src, clamp(uv + vec2(o.x, -o.y), lo, lim));
+    sum += texture(u_src, clamp(uv - vec2(o.x, -o.y), lo, lim));
     frag_color = sum / 8.0;
 }
 "#;
@@ -284,16 +376,20 @@ out vec4 frag_color;
 uniform sampler2D u_src;
 uniform vec2 u_halfpixel;
 uniform float u_offset;
+uniform vec2 u_uv_max;
 void main() {
-    vec2 o = u_halfpixel * u_offset;
-    vec4 sum = texture(u_src, v_uv + vec2(-o.x * 2.0, 0.0));
-    sum += texture(u_src, v_uv + vec2(-o.x,  o.y)) * 2.0;
-    sum += texture(u_src, v_uv + vec2( 0.0,  o.y * 2.0));
-    sum += texture(u_src, v_uv + vec2( o.x,  o.y)) * 2.0;
-    sum += texture(u_src, v_uv + vec2( o.x * 2.0, 0.0));
-    sum += texture(u_src, v_uv + vec2( o.x, -o.y)) * 2.0;
-    sum += texture(u_src, v_uv + vec2( 0.0, -o.y * 2.0));
-    sum += texture(u_src, v_uv + vec2(-o.x, -o.y)) * 2.0;
+    vec2 uv = v_uv * u_uv_max;
+    vec2 lim = max(u_uv_max - u_halfpixel * 0.5, vec2(0.001));
+    vec2 lo = min(u_halfpixel * 0.5, lim);
+    vec2 o = u_halfpixel * clamp(u_offset, 0.2, 4.0);
+    vec4 sum = texture(u_src, clamp(uv + vec2(-o.x * 2.0, 0.0), lo, lim));
+    sum += texture(u_src, clamp(uv + vec2(-o.x,  o.y), lo, lim)) * 2.0;
+    sum += texture(u_src, clamp(uv + vec2( 0.0,  o.y * 2.0), lo, lim));
+    sum += texture(u_src, clamp(uv + vec2( o.x,  o.y), lo, lim)) * 2.0;
+    sum += texture(u_src, clamp(uv + vec2( o.x * 2.0, 0.0), lo, lim));
+    sum += texture(u_src, clamp(uv + vec2( o.x, -o.y), lo, lim)) * 2.0;
+    sum += texture(u_src, clamp(uv + vec2( 0.0, -o.y * 2.0), lo, lim));
+    sum += texture(u_src, clamp(uv + vec2(-o.x, -o.y), lo, lim)) * 2.0;
     frag_color = sum / 12.0;
 }
 "#;
@@ -303,6 +399,7 @@ in vec2 v_uv;
 out vec4 frag_color;
 
 uniform sampler2D u_blur_tex;
+uniform vec2  u_uv_scale;
 uniform vec2  u_screen_px;
 uniform vec4  u_rect_px;
 uniform float u_radius_px;
@@ -337,7 +434,6 @@ void main() {
 
     float mask = 1.0 - smoothstep(-0.75, 0.75, d);
 
-    // Analytical rounded-box gradient (no extra 4x SDF evaluations!)
     vec2 q = abs(p) - b + vec2(r);
     vec2 sgn = vec2(p.x >= 0.0 ? 1.0 : -1.0, p.y >= 0.0 ? 1.0 : -1.0);
     vec2 grad_raw = (q.x > 0.0 || q.y > 0.0)
@@ -347,14 +443,14 @@ void main() {
 
     float rim_band = smoothstep(-14.0, 0.0, d);
     vec2 inv_scr = 1.0 / max(u_screen_px, vec2(1.0));
-    vec2 shift = grad * rim_band * u_refraction_px;
-    vec2 uv_g = clamp((gl_FragCoord.xy - shift) * inv_scr, vec2(0.002), vec2(0.998));
+    vec2 shift = grad * rim_band * clamp(u_refraction_px, 0.0, 12.0);
+    vec2 uv_lim = max(u_uv_scale - vec2(0.002), vec2(0.002));
+    vec2 uv_g = clamp(((gl_FragCoord.xy - shift) * inv_scr) * u_uv_scale, vec2(0.002), uv_lim);
 
-    // Only pay for 3-tap R/B chromatic dispersion inside the thin outer bevel rim!
     vec3 bg;
     if (rim_band > 0.02 && u_refraction_px > 0.5) {
-        vec2 uv_r = clamp((gl_FragCoord.xy - shift * 1.16) * inv_scr, vec2(0.002), vec2(0.998));
-        vec2 uv_b = clamp((gl_FragCoord.xy - shift * 0.84) * inv_scr, vec2(0.002), vec2(0.998));
+        vec2 uv_r = clamp(((gl_FragCoord.xy - shift * 1.16) * inv_scr) * u_uv_scale, vec2(0.002), uv_lim);
+        vec2 uv_b = clamp(((gl_FragCoord.xy - shift * 0.84) * inv_scr) * u_uv_scale, vec2(0.002), uv_lim);
         bg = vec3(
             texture(u_blur_tex, uv_r).r,
             texture(u_blur_tex, uv_g).g,
@@ -385,7 +481,6 @@ void main() {
 }
 "#;
 
-/// Lightweight FBO + Viewport + Texture0 guard used ONLY during offscreen FBO passes (never per-card!).
 struct FboPassGuard<'a> {
     gl: &'a glow::Context,
     draw_fbo: Option<glow::Framebuffer>,
@@ -425,8 +520,8 @@ impl Drop for FboPassGuard<'_> {
             self.gl.viewport(
                 self.viewport[0],
                 self.viewport[1],
-                self.viewport[2],
-                self.viewport[3],
+                self.viewport[2].max(1),
+                self.viewport[3].max(1),
             );
             self.gl.active_texture(glow::TEXTURE0);
             self.gl.bind_texture(glow::TEXTURE_2D, self.tex0_2d);
@@ -441,11 +536,12 @@ impl Drop for FboPassGuard<'_> {
     }
 }
 
-/// Restores `egui_glow`'s standard premultiplied blend & unbound VAO/program without any `glGet*` stall.
 #[inline]
 unsafe fn restore_egui_gl_state(gl: &glow::Context) {
     gl.bind_vertex_array(None);
     gl.use_program(None);
+    gl.active_texture(glow::TEXTURE0);
+    gl.bind_texture(glow::TEXTURE_2D, None);
     gl.enable(glow::BLEND);
     gl.blend_func_separate(
         glow::ONE,
@@ -455,7 +551,7 @@ unsafe fn restore_egui_gl_state(gl: &glow::Context) {
     );
 }
 
-unsafe fn create_fbo_target(gl: &glow::Context, w: i32, h: i32) -> FboTarget {
+unsafe fn create_fbo_target(gl: &glow::Context, cap_w: i32, cap_h: i32) -> FboTarget {
     let nz_fbo = |v: i32| std::num::NonZeroU32::new(v as u32).map(glow::NativeFramebuffer);
     let nz_tex = |v: i32| std::num::NonZeroU32::new(v as u32).map(glow::NativeTexture);
     let prev_draw = nz_fbo(gl.get_parameter_i32(glow::DRAW_FRAMEBUFFER_BINDING));
@@ -468,16 +564,17 @@ unsafe fn create_fbo_target(gl: &glow::Context, w: i32, h: i32) -> FboTarget {
     gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_MAG_FILTER, glow::LINEAR as i32);
     gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_WRAP_S, glow::CLAMP_TO_EDGE as i32);
     gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_WRAP_T, glow::CLAMP_TO_EDGE as i32);
+    let zero_buf = vec![0u8; (cap_w.max(1) as usize) * (cap_h.max(1) as usize) * 4];
     gl.tex_image_2d(
         glow::TEXTURE_2D,
         0,
         glow::RGBA8 as i32,
-        w,
-        h,
+        cap_w,
+        cap_h,
         0,
         glow::RGBA,
         glow::UNSIGNED_BYTE,
-        glow::PixelUnpackData::Slice(None),
+        glow::PixelUnpackData::Slice(Some(&zero_buf)),
     );
     let fbo = gl.create_framebuffer().expect("Glass FBO");
     gl.bind_framebuffer(glow::FRAMEBUFFER, Some(fbo));
@@ -488,11 +585,18 @@ unsafe fn create_fbo_target(gl: &glow::Context, w: i32, h: i32) -> FboTarget {
         Some(tex),
         0,
     );
+    let complete = gl.check_framebuffer_status(glow::FRAMEBUFFER) == glow::FRAMEBUFFER_COMPLETE;
 
     gl.bind_framebuffer(glow::DRAW_FRAMEBUFFER, prev_draw);
     gl.bind_framebuffer(glow::READ_FRAMEBUFFER, prev_read);
     gl.bind_texture(glow::TEXTURE_2D, prev_tex);
-    FboTarget { fbo, tex, w, h }
+    FboTarget {
+        fbo,
+        tex,
+        cap_w,
+        cap_h,
+        complete,
+    }
 }
 
 unsafe fn destroy_fbo_target(gl: &glow::Context, target: FboTarget) {
@@ -536,6 +640,7 @@ impl GlassRenderer {
             let blit_prog = link(BLIT_TEX_FRAG);
             let blit_locs = BlitLocs {
                 u_src: gl.get_uniform_location(blit_prog, "u_src"),
+                u_uv_scale: gl.get_uniform_location(blit_prog, "u_uv_scale"),
             };
 
             let kawase_down_prog = link(KAWASE_DOWN_FRAG);
@@ -543,6 +648,7 @@ impl GlassRenderer {
                 u_src: gl.get_uniform_location(kawase_down_prog, "u_src"),
                 u_halfpixel: gl.get_uniform_location(kawase_down_prog, "u_halfpixel"),
                 u_offset: gl.get_uniform_location(kawase_down_prog, "u_offset"),
+                u_uv_max: gl.get_uniform_location(kawase_down_prog, "u_uv_max"),
             };
 
             let kawase_up_prog = link(KAWASE_UP_FRAG);
@@ -550,11 +656,13 @@ impl GlassRenderer {
                 u_src: gl.get_uniform_location(kawase_up_prog, "u_src"),
                 u_halfpixel: gl.get_uniform_location(kawase_up_prog, "u_halfpixel"),
                 u_offset: gl.get_uniform_location(kawase_up_prog, "u_offset"),
+                u_uv_max: gl.get_uniform_location(kawase_up_prog, "u_uv_max"),
             };
 
             let composite_prog = link(GLASS_COMPOSITE_FRAG);
             let composite_locs = CompositeLocs {
                 u_blur_tex: gl.get_uniform_location(composite_prog, "u_blur_tex"),
+                u_uv_scale: gl.get_uniform_location(composite_prog, "u_uv_scale"),
                 u_screen_px: gl.get_uniform_location(composite_prog, "u_screen_px"),
                 u_rect_px: gl.get_uniform_location(composite_prog, "u_rect_px"),
                 u_radius_px: gl.get_uniform_location(composite_prog, "u_radius_px"),
@@ -581,12 +689,18 @@ impl GlassRenderer {
                     tier0_raw: None,
                     tier0_half: None,
                     tier0_blur: None,
+                    tier0_active_dims: (0, 0),
+                    tier0_uv_scale: [1.0, 1.0],
                     tier0_key: None,
                     tier0_last_time: -100.0,
                     tier0_last_offset: -1.0,
                     tier0_blur_dirty: true,
                     tier1: Vec::new(),
-                    tier1_dims: (0, 0),
+                    tier1_active_dims: (0, 0),
+                    tier1_uv_scale: [1.0, 1.0],
+                    tier1_captured_this_frame: false,
+                    fence_ring: FrameFenceRing::new(),
+                    fence_armed_this_frame: false,
                     destroyed: false,
                 })),
                 tier0_ready: Arc::new(AtomicBool::new(false)),
@@ -598,6 +712,38 @@ impl GlassRenderer {
     pub fn begin_frame(&self) {
         self.tier0_ready.store(false, Ordering::Relaxed);
         self.tier1_ready.store(false, Ordering::Relaxed);
+        if let Ok(mut st) = self.inner.lock() {
+            st.tier1_captured_this_frame = false;
+            st.fence_armed_this_frame = false;
+        }
+    }
+
+    pub fn invalidate_album_texture(&self) {
+        if let Ok(mut st) = self.inner.lock() {
+            st.tier0_key = None;
+            st.tier0_blur_dirty = true;
+        }
+    }
+
+    pub fn enqueue_frame_fence(&self, painter: &Painter, screen_rect: Rect) {
+        if screen_rect.width() < 8.0 || screen_rect.height() < 8.0 {
+            return;
+        }
+        let state = Arc::clone(&self.inner);
+        let cb = egui::PaintCallback {
+            rect: screen_rect,
+            callback: Arc::new(egui_glow::CallbackFn::new(move |_info, gl_painter| {
+                if let Ok(mut st) = state.lock() {
+                    if !st.destroyed && !st.fence_armed_this_frame {
+                        st.fence_armed_this_frame = true;
+                        unsafe {
+                            st.fence_ring.pace_and_advance(gl_painter.gl());
+                        }
+                    }
+                }
+            })),
+        };
+        painter.add(cb);
     }
 
     pub fn is_tier_ready(&self, tier: usize) -> bool {
@@ -617,26 +763,34 @@ impl GlassRenderer {
         cols: [[f32; 3]; 3],
         monochrome: bool,
     ) {
+        if screen_rect.width() < 8.0 || screen_rect.height() < 8.0 {
+            return;
+        }
         let state = Arc::clone(&self.inner);
         let cb = egui::PaintCallback {
             rect: screen_rect,
             callback: Arc::new(egui_glow::CallbackFn::new(move |info, gl_painter| {
                 let [sw, sh] = info.screen_size_px;
-                state.lock().unwrap().draw_backdrop_cached(
-                    gl_painter.gl(),
-                    sw as i32,
-                    sh as i32,
-                    time_secs,
-                    album_tex,
-                    cols,
-                    monochrome,
-                );
+                if let Ok(mut st) = state.lock() {
+                    st.draw_backdrop_cached(
+                        gl_painter.gl(),
+                        sw as i32,
+                        sh as i32,
+                        time_secs,
+                        album_tex,
+                        cols,
+                        monochrome,
+                    );
+                }
             })),
         };
         painter.add(cb);
     }
 
     pub fn capture_and_blur(&self, painter: &Painter, screen_rect: Rect, tier: usize, blur_offset: f32) {
+        if screen_rect.width() < 8.0 || screen_rect.height() < 8.0 {
+            return;
+        }
         let t_idx = tier.min(1);
         if t_idx == 0 {
             self.tier0_ready.store(true, Ordering::Relaxed);
@@ -648,11 +802,12 @@ impl GlassRenderer {
             rect: screen_rect,
             callback: Arc::new(egui_glow::CallbackFn::new(move |info, gl_painter| {
                 let [sw, sh] = info.screen_size_px;
-                let mut st = state.lock().unwrap();
-                if t_idx == 0 {
-                    st.run_tier0_blur_if_dirty(gl_painter.gl(), sw as i32, sh as i32, blur_offset);
-                } else {
-                    st.run_tier1_capture_and_blur(gl_painter.gl(), sw as i32, sh as i32, blur_offset);
+                if let Ok(mut st) = state.lock() {
+                    if t_idx == 0 {
+                        st.run_tier0_blur_if_dirty(gl_painter.gl(), sw as i32, sh as i32, blur_offset);
+                    } else {
+                        st.run_tier1_capture_and_blur(gl_painter.gl(), sw as i32, sh as i32, blur_offset);
+                    }
                 }
             })),
         };
@@ -671,6 +826,9 @@ impl GlassRenderer {
             callback: Arc::new(egui_glow::CallbackFn::new(move |info, gl_painter| {
                 let ppp = info.pixels_per_point;
                 let [sw, sh] = info.screen_size_px;
+                if sw < 8 || sh < 8 {
+                    return;
+                }
                 let cx = rect.center().x * ppp;
                 let cy = (sh as f32) - rect.center().y * ppp;
                 let hw = rect.width() * 0.5 * ppp;
@@ -680,14 +838,16 @@ impl GlassRenderer {
                 } else {
                     0
                 };
-                state.lock().unwrap().paint_composite(
-                    gl_painter.gl(),
-                    eff_tier,
-                    [sw as f32, sh as f32],
-                    [cx, cy, hw, hh],
-                    radius_pt * ppp,
-                    mat,
-                );
+                if let Ok(st) = state.lock() {
+                    st.paint_composite(
+                        gl_painter.gl(),
+                        eff_tier,
+                        [sw as f32, sh as f32],
+                        [cx, cy, hw, hh],
+                        radius_pt * ppp,
+                        mat,
+                    );
+                }
             })),
         })
     }
@@ -712,63 +872,87 @@ impl GlassRenderer {
                 let gl = gl_painter.gl();
                 let ppp = info.pixels_per_point;
                 let [sw, sh] = info.screen_size_px;
-                let mut guard_state = state.lock().unwrap();
-                guard_state.run_tier1_capture_and_blur(gl, sw as i32, sh as i32, blur_offset);
-                let cx = rect.center().x * ppp;
-                let cy = (sh as f32) - rect.center().y * ppp;
-                let hw = rect.width() * 0.5 * ppp;
-                let hh = rect.height() * 0.5 * ppp;
-                guard_state.paint_composite(
-                    gl,
-                    1,
-                    [sw as f32, sh as f32],
-                    [cx, cy, hw, hh],
-                    radius_pt * ppp,
-                    mat,
-                );
+                if sw < 8 || sh < 8 {
+                    return;
+                }
+                if let Ok(mut guard_state) = state.lock() {
+                    guard_state.run_tier1_capture_and_blur(gl, sw as i32, sh as i32, blur_offset);
+                    let cx = rect.center().x * ppp;
+                    let cy = (sh as f32) - rect.center().y * ppp;
+                    let hw = rect.width() * 0.5 * ppp;
+                    let hh = rect.height() * 0.5 * ppp;
+                    guard_state.paint_composite(
+                        gl,
+                        1,
+                        [sw as f32, sh as f32],
+                        [cx, cy, hw, hh],
+                        radius_pt * ppp,
+                        mat,
+                    );
+                }
             })),
         })
     }
 
     pub fn destroy(&self, gl: &glow::Context) {
-        self.inner.lock().unwrap().destroy(gl);
+        if let Ok(mut st) = self.inner.lock() {
+            st.destroy(gl);
+        }
     }
 }
 
 impl GlassGlState {
     fn ensure_tier0_fbos(&mut self, gl: &glow::Context, sw: i32, sh: i32) -> (i32, i32) {
         let (rw, rh) = capped_fbo_dims(sw, sh, GLASS_TIER0_MAX_W, GLASS_TIER0_MAX_H);
-        if let Some(ref raw) = self.tier0_raw {
-            if raw.w == rw && raw.h == rh && self.tier0_half.is_some() && self.tier0_blur.is_some() {
-                return (rw, rh);
+        if self.tier0_raw.is_none() || self.tier0_half.is_none() || self.tier0_blur.is_none() {
+            unsafe {
+                if let Some(old) = self.tier0_raw.take() { destroy_fbo_target(gl, old); }
+                if let Some(old) = self.tier0_half.take() { destroy_fbo_target(gl, old); }
+                if let Some(old) = self.tier0_blur.take() { destroy_fbo_target(gl, old); }
+                self.tier0_raw = Some(create_fbo_target(gl, GLASS_TIER0_MAX_W, GLASS_TIER0_MAX_H));
+                self.tier0_half = Some(create_fbo_target(
+                    gl,
+                    (GLASS_TIER0_MAX_W / 2).max(4),
+                    (GLASS_TIER0_MAX_H / 2).max(4),
+                ));
+                self.tier0_blur = Some(create_fbo_target(gl, GLASS_TIER0_MAX_W, GLASS_TIER0_MAX_H));
             }
+            self.tier0_key = None;
+            self.tier0_blur_dirty = true;
         }
-        unsafe {
-            if let Some(old) = self.tier0_raw.take() { destroy_fbo_target(gl, old); }
-            if let Some(old) = self.tier0_half.take() { destroy_fbo_target(gl, old); }
-            if let Some(old) = self.tier0_blur.take() { destroy_fbo_target(gl, old); }
-            self.tier0_raw = Some(create_fbo_target(gl, rw, rh));
-            self.tier0_half = Some(create_fbo_target(gl, (rw / 2).max(4), (rh / 2).max(4)));
-            self.tier0_blur = Some(create_fbo_target(gl, rw, rh));
+        if self.tier0_active_dims != (rw, rh) {
+            self.tier0_active_dims = (rw, rh);
+            self.tier0_uv_scale = [
+                rw as f32 / GLASS_TIER0_MAX_W as f32,
+                rh as f32 / GLASS_TIER0_MAX_H as f32,
+            ];
+            self.tier0_key = None;
+            self.tier0_blur_dirty = true;
         }
-        self.tier0_key = None;
-        self.tier0_blur_dirty = true;
         (rw, rh)
     }
 
-    fn ensure_tier1_fbos(&mut self, gl: &glow::Context, sw: i32, sh: i32) {
+    fn ensure_tier1_fbos(&mut self, gl: &glow::Context, sw: i32, sh: i32) -> (i32, i32) {
         let (w0, h0) = capped_fbo_dims(sw, sh, GLASS_TIER1_MAX_W, GLASS_TIER1_MAX_H);
-        if self.tier1_dims == (w0, h0) && self.tier1.len() == 2 {
-            return;
-        }
-        unsafe {
-            for lvl in self.tier1.drain(..) {
-                destroy_fbo_target(gl, lvl);
+        if self.tier1.len() != 2 {
+            unsafe {
+                for lvl in self.tier1.drain(..) {
+                    destroy_fbo_target(gl, lvl);
+                }
+                self.tier1.push(create_fbo_target(gl, GLASS_TIER1_MAX_W, GLASS_TIER1_MAX_H));
+                self.tier1.push(create_fbo_target(
+                    gl,
+                    (GLASS_TIER1_MAX_W / 2).max(4),
+                    (GLASS_TIER1_MAX_H / 2).max(4),
+                ));
             }
-            self.tier1.push(create_fbo_target(gl, w0, h0));
-            self.tier1.push(create_fbo_target(gl, (w0 / 2).max(4), (h0 / 2).max(4)));
         }
-        self.tier1_dims = (w0, h0);
+        self.tier1_active_dims = (w0, h0);
+        self.tier1_uv_scale = [
+            w0 as f32 / GLASS_TIER1_MAX_W as f32,
+            h0 as f32 / GLASS_TIER1_MAX_H as f32,
+        ];
+        (w0, h0)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -785,12 +969,15 @@ impl GlassGlState {
         if self.destroyed || sw < 8 || sh < 8 {
             return;
         }
-        // Guard FIRST: FBO creation in ensure_tier0_fbos binds framebuffers,
-        // and the window backbuffer (FBO 0) must never be clobbered.
         let guard = unsafe { FboPassGuard::capture(gl) };
         let (rw, rh) = self.ensure_tier0_fbos(gl, sw, sh);
-        let quantized_tick = (time_secs.max(0.0) * 60.0).floor() as u64;
-        let last_tick = (self.tier0_last_time.max(0.0) * 60.0).floor() as u64;
+        let Some(ref raw) = self.tier0_raw else {
+            return;
+        };
+        if !raw.complete {
+            return;
+        }
+
         let key = BackdropCacheKey {
             album_tex,
             cols_bits: [
@@ -803,60 +990,55 @@ impl GlassGlState {
             raw_h: rh,
         };
         let needs_redraw = self.tier0_key.as_ref() != Some(&key)
-            || quantized_tick != last_tick
             || (time_secs - self.tier0_last_time).abs() >= AMBIENT_DRIFT_INTERVAL_SECS;
 
         if needs_redraw {
-            if let Some(ref raw) = self.tier0_raw {
-                let raw_fbo = raw.fbo;
-                let locked_time = quantized_tick as f32 / 60.0;
-                unsafe {
-                    gl.disable(glow::SCISSOR_TEST);
-                    gl.disable(glow::BLEND);
-                    gl.bind_framebuffer(glow::FRAMEBUFFER, Some(raw_fbo));
-                    gl.viewport(0, 0, rw, rh);
-                    gl.use_program(Some(self.backdrop_prog));
+            let raw_fbo = raw.fbo;
+            unsafe {
+                gl.disable(glow::SCISSOR_TEST);
+                gl.disable(glow::BLEND);
+                gl.bind_framebuffer(glow::FRAMEBUFFER, Some(raw_fbo));
+                gl.viewport(0, 0, rw, rh);
+                gl.use_program(Some(self.backdrop_prog));
 
-                    let aspect_x = (sw as f32 / sh.max(1) as f32).max(1.0);
-                    let aspect_y = (sh as f32 / sw.max(1) as f32).max(1.0);
-                    gl.uniform_1_f32(self.backdrop_locs.u_time.as_ref(), locked_time);
-                    gl.uniform_2_f32(self.backdrop_locs.u_aspect.as_ref(), aspect_x, aspect_y);
-                    gl.uniform_1_i32(self.backdrop_locs.u_monochrome.as_ref(), if monochrome { 1 } else { 0 });
-                    gl.uniform_3_f32_slice(self.backdrop_locs.u_col0.as_ref(), &cols[0]);
-                    gl.uniform_3_f32_slice(self.backdrop_locs.u_col1.as_ref(), &cols[1]);
-                    gl.uniform_3_f32_slice(self.backdrop_locs.u_col2.as_ref(), &cols[2]);
+                let aspect_x = (sw as f32 / sh.max(1) as f32).max(1.0);
+                let aspect_y = (sh as f32 / sw.max(1) as f32).max(1.0);
+                gl.uniform_1_f32(self.backdrop_locs.u_time.as_ref(), time_secs);
+                gl.uniform_2_f32(self.backdrop_locs.u_aspect.as_ref(), aspect_x, aspect_y);
+                gl.uniform_1_i32(self.backdrop_locs.u_monochrome.as_ref(), if monochrome { 1 } else { 0 });
+                gl.uniform_3_f32_slice(self.backdrop_locs.u_col0.as_ref(), &cols[0]);
+                gl.uniform_3_f32_slice(self.backdrop_locs.u_col1.as_ref(), &cols[1]);
+                gl.uniform_3_f32_slice(self.backdrop_locs.u_col2.as_ref(), &cols[2]);
 
-                    gl.active_texture(glow::TEXTURE0);
-                    if let Some(tex) = album_tex {
-                        gl.bind_texture(glow::TEXTURE_2D, Some(tex));
-                        gl.uniform_1_i32(self.backdrop_locs.u_album_tex.as_ref(), 0);
-                        gl.uniform_1_i32(self.backdrop_locs.u_has_tex.as_ref(), 1);
-                    } else {
-                        gl.bind_texture(glow::TEXTURE_2D, None);
-                        gl.uniform_1_i32(self.backdrop_locs.u_has_tex.as_ref(), 0);
-                    }
-
-                    gl.bind_vertex_array(Some(self.vao));
-                    gl.draw_arrays(glow::TRIANGLE_STRIP, 0, 4);
+                gl.active_texture(glow::TEXTURE0);
+                if let Some(tex) = album_tex {
+                    gl.bind_texture(glow::TEXTURE_2D, Some(tex));
+                    gl.uniform_1_i32(self.backdrop_locs.u_album_tex.as_ref(), 0);
+                    gl.uniform_1_i32(self.backdrop_locs.u_has_tex.as_ref(), 1);
+                } else {
+                    gl.bind_texture(glow::TEXTURE_2D, None);
+                    gl.uniform_1_i32(self.backdrop_locs.u_has_tex.as_ref(), 0);
                 }
+
+                gl.bind_vertex_array(Some(self.vao));
+                gl.draw_arrays(glow::TRIANGLE_STRIP, 0, 4);
             }
             self.tier0_key = Some(key);
             self.tier0_last_time = time_secs;
             self.tier0_blur_dirty = true;
         }
 
-        // The offscreen pass is over: restore the window framebuffer before
-        // blitting the cached ambient texture to the screen.
         drop(guard);
 
-        // Fast 1-draw blit of cached 384x216 ambient texture to screen (ZERO glGetIntegerv!)
         if let Some(ref raw) = self.tier0_raw {
+            let uv_s = self.tier0_uv_scale;
             unsafe {
                 gl.disable(glow::BLEND);
                 gl.use_program(Some(self.blit_prog));
                 gl.active_texture(glow::TEXTURE0);
                 gl.bind_texture(glow::TEXTURE_2D, Some(raw.tex));
                 gl.uniform_1_i32(self.blit_locs.u_src.as_ref(), 0);
+                gl.uniform_2_f32(self.blit_locs.u_uv_scale.as_ref(), uv_s[0], uv_s[1]);
                 gl.bind_vertex_array(Some(self.vao));
                 gl.draw_arrays(glow::TRIANGLE_STRIP, 0, 4);
                 restore_egui_gl_state(gl);
@@ -868,40 +1050,64 @@ impl GlassGlState {
         if self.destroyed || sw < 8 || sh < 8 {
             return;
         }
-        // Guard before FBO creation so the window backbuffer is never clobbered.
+        if !self.tier0_blur_dirty
+            && self.tier0_raw.is_some()
+            && self.tier0_active_dims == capped_fbo_dims(sw, sh, GLASS_TIER0_MAX_W, GLASS_TIER0_MAX_H)
+            && (offset - self.tier0_last_offset).abs() <= 0.01
+        {
+            return;
+        }
         let _guard = unsafe { FboPassGuard::capture(gl) };
-        self.ensure_tier0_fbos(gl, sw, sh);
+        let (rw, rh) = self.ensure_tier0_fbos(gl, sw, sh);
         if !self.tier0_blur_dirty && (offset - self.tier0_last_offset).abs() <= 0.01 {
             return;
         }
-        let (Some(ref raw), Some(ref half), Some(ref blur)) = (&self.tier0_raw, &self.tier0_half, &self.tier0_blur) else {
+        let (Some(ref raw), Some(ref half), Some(ref blur)) =
+            (&self.tier0_raw, &self.tier0_half, &self.tier0_blur)
+        else {
             return;
         };
+        if !raw.complete || !half.complete || !blur.complete {
+            return;
+        }
+        let hw = (rw / 2).max(4);
+        let hh = (rh / 2).max(4);
+        let raw_uv_max = [rw as f32 / raw.cap_w as f32, rh as f32 / raw.cap_h as f32];
+        let half_uv_max = [hw as f32 / half.cap_w as f32, hh as f32 / half.cap_h as f32];
         let eff_off = offset.clamp(0.4, 3.4);
+
         unsafe {
             gl.disable(glow::SCISSOR_TEST);
             gl.disable(glow::BLEND);
             gl.bind_vertex_array(Some(self.vao));
             gl.active_texture(glow::TEXTURE0);
 
-            // Pass 1: 384x216 -> 192x108 Kawase Downsample
             gl.use_program(Some(self.kawase_down_prog));
             gl.bind_framebuffer(glow::FRAMEBUFFER, Some(half.fbo));
-            gl.viewport(0, 0, half.w, half.h);
+            gl.viewport(0, 0, hw, hh);
             gl.bind_texture(glow::TEXTURE_2D, Some(raw.tex));
             gl.uniform_1_i32(self.kawase_down_locs.u_src.as_ref(), 0);
-            gl.uniform_2_f32(self.kawase_down_locs.u_halfpixel.as_ref(), 0.5 / half.w as f32, 0.5 / half.h as f32);
+            gl.uniform_2_f32(
+                self.kawase_down_locs.u_halfpixel.as_ref(),
+                0.5 / raw.cap_w as f32,
+                0.5 / raw.cap_h as f32,
+            );
             gl.uniform_1_f32(self.kawase_down_locs.u_offset.as_ref(), eff_off);
+            gl.uniform_2_f32(self.kawase_down_locs.u_uv_max.as_ref(), raw_uv_max[0], raw_uv_max[1]);
             gl.draw_arrays(glow::TRIANGLE_STRIP, 0, 4);
 
-            // Pass 2: 192x108 -> 384x216 Kawase Upsample
             gl.use_program(Some(self.kawase_up_prog));
             gl.bind_framebuffer(glow::FRAMEBUFFER, Some(blur.fbo));
-            gl.viewport(0, 0, blur.w, blur.h);
+            gl.viewport(0, 0, rw, rh);
             gl.bind_texture(glow::TEXTURE_2D, Some(half.tex));
             gl.uniform_1_i32(self.kawase_up_locs.u_src.as_ref(), 0);
-            gl.uniform_2_f32(self.kawase_up_locs.u_halfpixel.as_ref(), 0.5 / blur.w as f32, 0.5 / blur.h as f32);
+            gl.uniform_2_f32(
+                self.kawase_up_locs.u_halfpixel.as_ref(),
+                0.5 / half.cap_w as f32,
+                0.5 / half.cap_h as f32,
+            );
             gl.uniform_1_f32(self.kawase_up_locs.u_offset.as_ref(), eff_off);
+            gl.uniform_2_f32(self.kawase_up_locs.u_uv_max.as_ref(), half_uv_max[0], half_uv_max[1]);
             gl.draw_arrays(glow::TRIANGLE_STRIP, 0, 4);
         }
         self.tier0_last_offset = offset;
@@ -909,63 +1115,92 @@ impl GlassGlState {
     }
 
     fn run_tier1_capture_and_blur(&mut self, gl: &glow::Context, sw: i32, sh: i32, offset: f32) {
-        if self.destroyed || sw < 8 || sh < 8 {
+        if self.destroyed || sw < 8 || sh < 8 || self.tier1_captured_this_frame {
             return;
         }
+        self.tier1_captured_this_frame = true;
+
         unsafe {
             let guard = FboPassGuard::capture(gl);
-            self.ensure_tier1_fbos(gl, sw, sh);
-            if self.tier1.len() < 2 {
+            let (w0, h0) = self.ensure_tier1_fbos(gl, sw, sh);
+            if self.tier1.len() < 2 || !self.tier1[0].complete || !self.tier1[1].complete {
                 return;
             }
+            let w1 = (w0 / 2).max(4);
+            let h1 = (h0 / 2).max(4);
             let eff_off = offset.clamp(0.4, 3.6);
+
             gl.disable(glow::SCISSOR_TEST);
             gl.disable(glow::BLEND);
 
-            // Downsample blit screen -> tier1[0] (<=480x270)
             gl.bind_framebuffer(glow::READ_FRAMEBUFFER, guard.draw_fbo);
-            gl.bind_framebuffer(glow::DRAW_FRAMEBUFFER, Some(self.tier1[0].fbo));
-            gl.blit_framebuffer(
-                0, 0, sw, sh,
-                0, 0, self.tier1[0].w, self.tier1[0].h,
-                glow::COLOR_BUFFER_BIT,
-                glow::LINEAR,
-            );
+            let src_samples = gl.get_parameter_i32(glow::SAMPLE_BUFFERS);
+            let src_ok = gl.check_framebuffer_status(glow::READ_FRAMEBUFFER) == glow::FRAMEBUFFER_COMPLETE;
+
+            if src_ok && src_samples == 0 {
+                gl.bind_framebuffer(glow::DRAW_FRAMEBUFFER, Some(self.tier1[0].fbo));
+                gl.blit_framebuffer(
+                    0, 0, sw, sh,
+                    0, 0, w0, h0,
+                    glow::COLOR_BUFFER_BIT,
+                    glow::LINEAR,
+                );
+            } else if let Some(ref raw0) = self.tier0_raw {
+                gl.bind_framebuffer(glow::FRAMEBUFFER, Some(self.tier1[0].fbo));
+                gl.viewport(0, 0, w0, h0);
+                gl.use_program(Some(self.blit_prog));
+                gl.active_texture(glow::TEXTURE0);
+                gl.bind_texture(glow::TEXTURE_2D, Some(raw0.tex));
+                gl.uniform_1_i32(self.blit_locs.u_src.as_ref(), 0);
+                gl.uniform_2_f32(
+                    self.blit_locs.u_uv_scale.as_ref(),
+                    self.tier0_uv_scale[0],
+                    self.tier0_uv_scale[1],
+                );
+                gl.bind_vertex_array(Some(self.vao));
+                gl.draw_arrays(glow::TRIANGLE_STRIP, 0, 4);
+            } else {
+                return;
+            }
+
+            let t0_cap = (self.tier1[0].cap_w, self.tier1[0].cap_h);
+            let t1_cap = (self.tier1[1].cap_w, self.tier1[1].cap_h);
+            let uv0_max = [w0 as f32 / t0_cap.0 as f32, h0 as f32 / t0_cap.1 as f32];
+            let uv1_max = [w1 as f32 / t1_cap.0 as f32, h1 as f32 / t1_cap.1 as f32];
 
             gl.bind_vertex_array(Some(self.vao));
             gl.active_texture(glow::TEXTURE0);
 
-            // Pass 1: tier1[0] -> tier1[1] (<=240x135)
             gl.use_program(Some(self.kawase_down_prog));
             gl.bind_framebuffer(glow::FRAMEBUFFER, Some(self.tier1[1].fbo));
-            gl.viewport(0, 0, self.tier1[1].w, self.tier1[1].h);
+            gl.viewport(0, 0, w1, h1);
             gl.bind_texture(glow::TEXTURE_2D, Some(self.tier1[0].tex));
             gl.uniform_1_i32(self.kawase_down_locs.u_src.as_ref(), 0);
             gl.uniform_2_f32(
                 self.kawase_down_locs.u_halfpixel.as_ref(),
-                0.5 / self.tier1[1].w as f32,
-                0.5 / self.tier1[1].h as f32,
+                0.5 / t0_cap.0 as f32,
+                0.5 / t0_cap.1 as f32,
             );
             gl.uniform_1_f32(self.kawase_down_locs.u_offset.as_ref(), eff_off);
+            gl.uniform_2_f32(self.kawase_down_locs.u_uv_max.as_ref(), uv0_max[0], uv0_max[1]);
             gl.draw_arrays(glow::TRIANGLE_STRIP, 0, 4);
 
-            // Pass 2: tier1[1] -> tier1[0] (<=480x270)
             gl.use_program(Some(self.kawase_up_prog));
             gl.bind_framebuffer(glow::FRAMEBUFFER, Some(self.tier1[0].fbo));
-            gl.viewport(0, 0, self.tier1[0].w, self.tier1[0].h);
+            gl.viewport(0, 0, w0, h0);
             gl.bind_texture(glow::TEXTURE_2D, Some(self.tier1[1].tex));
             gl.uniform_1_i32(self.kawase_up_locs.u_src.as_ref(), 0);
             gl.uniform_2_f32(
                 self.kawase_up_locs.u_halfpixel.as_ref(),
-                0.5 / self.tier1[0].w as f32,
-                0.5 / self.tier1[0].h as f32,
+                0.5 / t1_cap.0 as f32,
+                0.5 / t1_cap.1 as f32,
             );
             gl.uniform_1_f32(self.kawase_up_locs.u_offset.as_ref(), eff_off);
+            gl.uniform_2_f32(self.kawase_up_locs.u_uv_max.as_ref(), uv1_max[0], uv1_max[1]);
             gl.draw_arrays(glow::TRIANGLE_STRIP, 0, 4);
         }
     }
 
-    /// Zero-stall glass composite: uses cached uniform locations and performs ZERO `glGetIntegerv` calls!
     fn paint_composite(
         &self,
         gl: &glow::Context,
@@ -978,10 +1213,20 @@ impl GlassGlState {
         if self.destroyed {
             return;
         }
-        let blur_tex = if tier == 1 {
-            self.tier1.first().map(|t| t.tex).or_else(|| self.tier0_blur.as_ref().map(|t| t.tex))
+        let (blur_tex, uv_s) = if tier == 1 {
+            if let Some(t1) = self.tier1.first().filter(|t| t.complete) {
+                (Some(t1.tex), self.tier1_uv_scale)
+            } else {
+                (
+                    self.tier0_blur.as_ref().filter(|t| t.complete).map(|t| t.tex),
+                    self.tier0_uv_scale,
+                )
+            }
         } else {
-            self.tier0_blur.as_ref().map(|t| t.tex)
+            (
+                self.tier0_blur.as_ref().filter(|t| t.complete).map(|t| t.tex),
+                self.tier0_uv_scale,
+            )
         };
         let Some(tex) = blur_tex else {
             return;
@@ -994,6 +1239,7 @@ impl GlassGlState {
             gl.active_texture(glow::TEXTURE0);
             gl.bind_texture(glow::TEXTURE_2D, Some(tex));
             gl.uniform_1_i32(self.composite_locs.u_blur_tex.as_ref(), 0);
+            gl.uniform_2_f32(self.composite_locs.u_uv_scale.as_ref(), uv_s[0], uv_s[1]);
             gl.uniform_2_f32(self.composite_locs.u_screen_px.as_ref(), screen_px[0], screen_px[1]);
             gl.uniform_4_f32_slice(self.composite_locs.u_rect_px.as_ref(), &rect_px);
             gl.uniform_1_f32(self.composite_locs.u_radius_px.as_ref(), radius_px);
@@ -1015,6 +1261,7 @@ impl GlassGlState {
         }
         self.destroyed = true;
         unsafe {
+            self.fence_ring.destroy(gl);
             if let Some(t) = self.tier0_raw.take() { destroy_fbo_target(gl, t); }
             if let Some(t) = self.tier0_half.take() { destroy_fbo_target(gl, t); }
             if let Some(t) = self.tier0_blur.take() { destroy_fbo_target(gl, t); }

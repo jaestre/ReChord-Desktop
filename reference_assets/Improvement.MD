@@ -549,6 +549,12 @@ This section records the complete process that took the UI from the old 1.08b gl
 - Repaired two broken drops: `poster_layout` referenced a non-existent `theme_t.surface_elevated` (now `surface_card`), and `snippet_exporter` called `TrackEntry::default()` which does not exist (now an explicit placeholder entry).
 - `cargo test --all-targets` PASS (44 tests).
 
+### 5.59 OpenGL fence frame pacing merge (2026-12-22, no cold reset)
+
+- Merged `ReChord-Desktop-main` (true descendant) with GL fence frame pacing, `PATCH_NOTES_v1_14_OPENGL.md` and further fixes.
+- Build repairs: `glow::Fence` (a raw `GLsync` pointer) wrapped in a `Send` newtype (`SendFence`) so the renderer state can live in egui context data; a fence block that had been dropped at top level (outside `update()`) was moved back into the frame; the debug-only GL message callback was dropped (glow 0.16 needs `&mut Context`) while `DEBUG_OUTPUT` stays enabled for RenderDoc-style tools.
+- `.gitignore` now excludes `ReChord-Desktop-*.zip` release archives.
+
 ### 5.43 60 FPS glass clock and the first-letter song index (2026-12-20, no cold reset)
 
 - **60 FPS glass clock:** from the merged `ReChord-Desktop-v1.12` tree - the glass shader animation is locked to a fixed 60 Hz clock (`16,666,667 ns`), with 30 FPS unfocused, 4 FPS on static tabs and 0 FPS idle, reducing glass-mode GPU spikes and crashes.
