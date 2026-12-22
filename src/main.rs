@@ -518,6 +518,7 @@ impl ReChordApp {
  speaker.custom_color = config.speaker_custom_color;
  speaker.whole_view = config.speaker_whole_view;
  speaker.move_with_music = config.speaker_move_with_music;
+    speaker.dual_output = config.speaker_dual_output;
  speaker.photorealistic = config.photorealistic_playback;
  let layout = if config.layout_is_speaker { PlayerLayout::Speaker } else if config.layout_is_cassette { PlayerLayout::Cassette } else if config.layout_is_poster { PlayerLayout::Poster } else { PlayerLayout::Vinyl };
 

@@ -6,8 +6,8 @@ use crate::ui::vinyl_renderer::{VinylColorMode, VinylEngine, VinylFinish};
 
 /// Desktop Vinyl & Cassette Appearance customization modal:
 /// - Side-by-side live GPU preview card showing BOTH the Turntable (simplified default vs
-///   photorealistic tonearm) and the OpenGL Cassette Reel (Visible Black-Tape Spools vs Full Art)
-/// - Cassette reel mode toggle (`Visible spools | Full mode art`) + `Photorealistic playback` switch
+///   
+/// - Cassette reel mode toggle (`Visible spools | Full mode art`) + `
 /// - 3-segment color mode pill (`Black | Match album art | Custom`) + RGB swatch picker
 /// - 3-column grid of ALL 16 finishes with live GPU preview thumbnails
 pub fn show_vinyl_appearance_modal(
@@ -121,7 +121,7 @@ pub fn show_vinyl_appearance_modal(
 
                 ui.add_space(10.0);
 
-                // 1b. Tape Reel Art Mode, Tape Color & Photorealistic Playback Toggle
+                // 1b. Tape Reel Art Mode, Tape Color & 
                 ui.horizontal(|ui| {
                     ui.label(egui::RichText::new("Tape reel:").size(12.5).color(theme_t.text_secondary));
                     if ui
@@ -149,9 +149,7 @@ pub fn show_vinyl_appearance_modal(
                     {
                         vinyl.cassette_tape_brown = true;
                     }
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        ui.checkbox(&mut vinyl.photorealistic, "Photorealistic playback");
-                    });
+
                 });
 
                 ui.add_space(10.0);
