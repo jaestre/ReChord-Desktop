@@ -97,23 +97,35 @@ pub fn reveal_in_file_manager(path: &std::path::Path) {
         let resolved = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
         let raw = resolved.to_string_lossy();
         let clean = raw
-            .strip_prefix(r"\?\")
+            .strip_prefix(r"\\?\")
             .unwrap_or(&raw)
             .replace('/', "\\");
-        // Reuse: an Explorer window already opened for this folder by this
-        // process is not duplicated (clipping several times used to spawn one
-        // window per clip).
+        // Short 3-second debounce for the same folder prevents duplicate Explorer
+        // windows on rapid double-clicks without permanently locking out the folder.
         let folder = if resolved.is_dir() {
             clean.clone()
         } else {
-            resolved.parent().map(|p| p.to_string_lossy().strip_prefix(r"\?\").unwrap_or(&p.to_string_lossy()).replace('/', "\\")).unwrap_or_else(|| clean.clone())
+            resolved
+                .parent()
+                .map(|p| {
+                    let p_raw = p.to_string_lossy();
+                    p_raw
+                        .strip_prefix(r"\\?\")
+                        .unwrap_or(&p_raw)
+                        .replace('/', "\\")
+                })
+                .unwrap_or_else(|| clean.clone())
         };
-        static LAST_FOLDER: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+        static LAST_FOLDER: std::sync::Mutex<Option<(String, std::time::Instant)>> =
+            std::sync::Mutex::new(None);
         if let Ok(mut last) = LAST_FOLDER.lock() {
-            if last.as_deref() == Some(folder.as_str()) {
-                return;
+            let now = std::time::Instant::now();
+            if let Some((ref prev_folder, prev_at)) = *last {
+                if prev_folder == &folder && now.duration_since(prev_at).as_secs() < 3 {
+                    return;
+                }
             }
-            *last = Some(folder);
+            *last = Some((folder, now));
         }
         if resolved.is_file() {
             let _ = Command::new("explorer.exe")
@@ -121,7 +133,10 @@ pub fn reveal_in_file_manager(path: &std::path::Path) {
                 .spawn();
         } else if let Some(parent) = resolved.parent() {
             let p_raw = parent.to_string_lossy();
-            let p_clean = p_raw.strip_prefix(r"\?\").unwrap_or(&p_raw).replace('/', "\\");
+            let p_clean = p_raw
+                .strip_prefix(r"\\?\")
+                .unwrap_or(&p_raw)
+                .replace('/', "\\");
             let _ = Command::new("explorer.exe").arg(p_clean).spawn();
         }
     }
