@@ -220,6 +220,8 @@ enum BgTaskResult {
  LoadingProgress { kind_label: String, done: usize, total: usize },
 
  GenreMapDone(rechord_pc::library::genre_tagger::GenreMapReport),
+ /// Incremental batch from the genre classifier (patches + progress).
+ GenreBatchProgress(rechord_pc::library::genre_tagger::GenreBatchUpdate),
 
  HostTrackResolved {
  track_id: String,
@@ -1889,44 +1891,45 @@ impl ReChordApp {
             self.library_ui.status_message = "Another background library job is already running.".into();
             return;
         }
-        let snapshot: Vec<rechord_pc::library::genre_tagger::GenreMapInputTrack> = self
-            .library
-            .tracks
-            .iter()
-            .map(|t| rechord_pc::library::genre_tagger::GenreMapInputTrack {
-                id: t.id.clone(),
-                file_path: t.file_path.clone(),
-                title: t.title.clone(),
-                artist: t.artist.clone(),
-                album: t.album.clone(),
-                genre: t.genre.clone(),
-            })
-            .collect();
-        if snapshot.is_empty() {
+        if self.library.tracks.is_empty() {
             self.library_ui.status_message = "No tracks in library to map.".into();
             return;
         }
+        // Classify workflow: scan watched folders, resolve genres (tags ->
+        // inference -> rate-limited online), write file tags safely and stream
+        // batched patch updates back to the UI.
+        let cfg = rechord_pc::library::genre_tagger::ClassifyJobConfig {
+            watched_folders: self.library.watched_folders.clone(),
+            existing_tracks: self.library.tracks.clone(),
+            active_playing_path: self.player.current_track().and_then(|t| t.file_path.clone()),
+            allow_network_lookup: true,
+            write_file_tags: true,
+            batch_size: 25,
+        };
+        let total = cfg.existing_tracks.len();
         let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let cancel_worker = std::sync::Arc::clone(&cancel);
         let tx = self.bg_tx.clone();
-        let label = "Auto-mapping & tagging song genres...".to_string();
+        let label = "Classifying untagged songs...".to_string();
         self.loading_job_label = Some(label.clone());
-        self.loading_job_progress = Some((0, snapshot.len()));
+        self.loading_job_progress = Some((0, total));
         self.loading_job_cancel = Some(cancel);
         self.library_ui.status_message = label.clone();
         std::thread::spawn(move || {
             let tx_p = tx.clone();
             let lbl = label;
-            let report = rechord_pc::library::genre_tagger::run_genre_map_worker(
-                snapshot,
-                true,
+            let report = rechord_pc::library::genre_tagger::run_genre_classify_pipeline(
+                cfg,
                 cancel_worker,
-                |done, total| {
+                |msg, done, total| {
                     let _ = tx_p.send(BgTaskResult::LoadingProgress {
-                        kind_label: lbl.clone(),
+                        kind_label: if msg.trim().is_empty() { lbl.clone() } else { msg },
                         done,
                         total,
                     });
+                },
+                |update| {
+                    let _ = tx.send(BgTaskResult::GenreBatchProgress(update));
                 },
             );
             let _ = tx.send(BgTaskResult::GenreMapDone(report));
@@ -3198,6 +3201,21 @@ BgTaskResult::HostTrackResolved {
  while let Ok(res) = self.bg_rx.try_recv() {
  match res {
  BgTaskResult::LoadingProgress { kind_label, done, total } => { self.loading_job_label = Some(kind_label); self.loading_job_progress = Some((done, total)); }
+ BgTaskResult::GenreBatchProgress(u) => {
+ // Incremental checkpoint from the classifier: patch the library, save,
+ // and keep the progress modal live.
+ self.loading_job_progress = Some((u.done, u.total));
+ if !u.current_track.trim().is_empty() {
+ self.loading_job_label = Some(format!("Classifying genres - {}", u.current_track));
+ }
+ let patch_map: std::collections::HashMap<String, String> = u.patches.into_iter().collect();
+ if !patch_map.is_empty() {
+ for t in &mut self.library.tracks {
+ if let Some(g) = patch_map.get(&t.id) { t.genre = g.clone(); }
+ }
+ let _ = self.library.save();
+ }
+ }
  BgTaskResult::GenreMapDone(report) => { self.loading_job_label = None; self.loading_job_progress = None; self.loading_job_cancel = None; let patch_map: std::collections::HashMap<String, String> = report.patches.into_iter().collect(); for t in &mut self.library.tracks { if let Some(g) = patch_map.get(&t.id) { t.genre = g.clone(); } } let _ = self.library.save(); self.library_ui.status_message = if report.cancelled { format!("Genre mapping cancelled ({} local, {} online saved).", report.mapped_local, report.mapped_net) } else { format!("Mapped {} local & {} online genres.", report.mapped_local, report.mapped_net) }; }
  BgTaskResult::LyricsLoaded { track_id, lyrics } => {
  if self.loaded_lyrics_track_id.as_deref() == Some(track_id.as_str()) {
@@ -6128,25 +6146,7 @@ impl eframe::App for ReChordApp {
  if self.library_scanning || self.loading_job_label.is_some() {
             self.scan_elapsed += ctx.input(|i| i.stable_dt);
             let heading = self.loading_job_label.as_deref().unwrap_or("Loading your Media Library...");
-            let sub = match self.loading_job_progress {
-                Some((done, total)) if total > 0 => format!("Processed {done} / {total} tracks. The app stays responsive."),
-                _ => "Large folders can take a while. The app stays responsive.".to_string(),
-            };
-            draw_library_scan_modal(ctx, self.scan_elapsed, heading);
-            if let Some(cancel) = &self.loading_job_cancel {
-                egui::Area::new(egui::Id::new("rechord_loading_job_cancel_area"))
-                    .order(egui::Order::Foreground)
-                    .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 152.0))
-                    .show(ctx, |ui| {
-                        ui.vertical_centered(|ui| {
-                            ui.label(egui::RichText::new(sub).size(11.5).color(egui::Color32::from_gray(190)));
-                            ui.add_space(6.0);
-                            if ui.button("Cancel").clicked() {
-                                cancel.store(true, std::sync::atomic::Ordering::Relaxed);
-                            }
-                        });
-                    });
-            }
+            draw_library_scan_modal(ctx, self.scan_elapsed, heading, self.loading_job_progress, self.loading_job_cancel.as_ref());
             ctx.request_repaint_after(std::time::Duration::from_millis(33));
         } else {
             self.scan_elapsed = 0.0;
@@ -6221,7 +6221,13 @@ fn paint_spinning_gif(ui: &mut egui::Ui, rect: egui::Rect, elapsed: f32) {
     );
 }
 
-fn draw_library_scan_modal(ctx: &egui::Context, elapsed: f32, heading: &str) {
+fn draw_library_scan_modal(
+ ctx: &egui::Context,
+ elapsed: f32,
+ heading: &str,
+ progress: Option<(usize, usize)>,
+ cancel: Option<&std::sync::Arc<std::sync::atomic::AtomicBool>>,
+) {
     let theme_t = rechord_pc::ui::theme::theme_tokens(ctx);
  egui::Modal::new(egui::Id::new("rechord_library_scan_progress"))
  .backdrop_color(egui::Color32::from_black_alpha(205))
@@ -6233,9 +6239,9 @@ fn draw_library_scan_modal(ctx: &egui::Context, elapsed: f32, heading: &str) {
  .inner_margin(egui::Margin::same(24)),
  )
  .show(ctx, |ui| {
- ui.set_width(300.0);
+ ui.set_width(340.0);
  // Reserve a square so the spinner is centred inside the modal.
- let side = ui.available_width().min(200.0);
+ let side = ui.available_width().min(190.0);
  let (rect, _) = ui.allocate_exact_size(egui::vec2(side, side), egui::Sense::hover());
  // Horizontal centre: the allocation starts at the left edge otherwise.
  let rect = egui::Rect::from_center_size(egui::Pos2::new(ui.max_rect().center().x, rect.center().y), rect.size());
@@ -6243,16 +6249,45 @@ fn draw_library_scan_modal(ctx: &egui::Context, elapsed: f32, heading: &str) {
  ui.vertical_centered(|ui| {
  ui.label(
  egui::RichText::new(heading)
- .size(16.0)
+ .size(15.0)
  .strong()
  .color(theme_t.text_primary),
  );
+ ui.add_space(6.0);
+ if let Some((done, total)) = progress {
+ if total > 0 {
+ let frac = (done as f32 / total as f32).clamp(0.0, 1.0);
+ ui.add(egui::ProgressBar::new(frac).desired_width(280.0).show_percentage());
  ui.add_space(4.0);
+ ui.label(
+ egui::RichText::new(format!("Processed {done} / {total} tracks - saving in batches"))
+ .size(11.5)
+ .color(theme_t.text_muted),
+ );
+ } else {
+ ui.label(
+ egui::RichText::new("Scanning Manage Media Library folders...")
+ .size(11.5)
+ .color(theme_t.text_muted),
+ );
+ }
+ } else {
  ui.label(
  egui::RichText::new("Large folders can take a while. The app stays responsive.")
  .size(11.5)
  .color(theme_t.text_muted),
  );
+ }
+ if let Some(cancel_flag) = cancel {
+ ui.add_space(10.0);
+ let already = cancel_flag.load(std::sync::atomic::Ordering::Relaxed);
+ if ui
+ .add_enabled(!already, egui::Button::new(if already { "Cancelling..." } else { "Cancel" }))
+ .clicked()
+ {
+ cancel_flag.store(true, std::sync::atomic::Ordering::Relaxed);
+ }
+ }
  });
  });
 }

@@ -160,6 +160,7 @@ pub struct LibraryActions {
     pub open_search: bool,
     pub open_replay_slide: Option<usize>,
     pub request_genre_automap: bool,
+    pub write_genre_file_tag: Option<(String, String)>,
 }
 
 fn paint_vertical_dots(painter: &egui::Painter, center: Pos2, color: Color32) {
@@ -353,6 +354,13 @@ pub fn show_library_view(ui: &mut Ui, library: &mut MediaLibrary, ui_state: &mut
                     ui_state.browse_folders = false;
                 }
                 ui.label(egui::RichText::new(title).size(20.0).strong().color(theme_t.text_primary));
+                if ui_state.browse_genres {
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui.add(egui::Button::new(egui::RichText::new("Classify").strong().color(theme_t.accent_ink)).fill(palette.accent).corner_radius(CornerRadius::same(10))).clicked() {
+                            actions.request_genre_automap = true;
+                        }
+                    });
+                }
             });
             ui.add_space(4.0);
             let mut counts: std::collections::BTreeMap<String, usize> = std::collections::BTreeMap::new();
@@ -460,7 +468,7 @@ pub fn show_library_view(ui: &mut Ui, library: &mut MediaLibrary, ui_state: &mut
                         2 => { ui_state.section = LibrarySection::Albums; ui_state.browse_landing = false; }
                         3 => { ui_state.section = LibrarySection::Artists; ui_state.browse_landing = false; }
                         4 => { ui_state.section = LibrarySection::AlbumArtists; ui_state.browse_landing = false; }
-                        5 => { ui_state.browse_genres = true; }
+                        5 => { ui_state.section = LibrarySection::Genres; ui_state.browse_landing = false; }
                         6 => { ui_state.browse_years = true; }
                         7 => { ui_state.browse_folders = true; }
                         8 => { ui_state.section = LibrarySection::Playlists; ui_state.browse_landing = false; }
@@ -619,14 +627,19 @@ pub fn show_library_view(ui: &mut Ui, library: &mut MediaLibrary, ui_state: &mut
                     ui.label(egui::RichText::new(format!("{} genres", counts.len())).size(14.0).strong().color(theme_t.text_primary));
                     if untagged > 0 { ui.label(egui::RichText::new(format!("· {untagged} untagged")).size(12.0).color(theme_t.text_muted)); }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui.button("Auto-Map & Tag Genres").clicked() {
+                        let btn_label = if untagged > 0 { format!("Classify ({untagged})") } else { "Classify".to_string() };
+                        if ui.add(
+                            egui::Button::new(egui::RichText::new(btn_label).strong().color(theme_t.accent_ink))
+                                .fill(palette.accent)
+                                .corner_radius(CornerRadius::same(10)),
+                        ).on_hover_text("Scan Manage Media Library folders for songs without a genre tag, look them up online, and update their file properties in batches.").clicked() {
                             actions.request_genre_automap = true;
                         }
                     });
                 });
                 ui.add_space(6.0);
                 if counts.is_empty() {
-                    ui.label(egui::RichText::new("No genres tagged yet — click \"Auto-Map & Tag Genres\" or edit track metadata.").size(13.0).color(theme_t.text_muted));
+                    ui.label(egui::RichText::new("No genres tagged yet — click \"Classify\" to look up and tag untagged songs in your Manage Media Library folders.").size(13.0).color(theme_t.text_muted));
                 } else {
                     egui::ScrollArea::vertical().id_salt("library_genres_list").show(ui, |ui| {
                         let mut sorted: Vec<(String, usize, usize)> = counts.into_iter().map(|(k, (n, arts))| (k, n, arts.len())).collect();
@@ -1393,7 +1406,13 @@ fn draw_edit_and_properties_windows(ctx: &egui::Context, library: &mut MediaLibr
                     t.artist = b.artist.trim().to_string();
                     t.album = b.album.trim().to_string();
                     t.track_number = b.track_number.trim().parse::<u32>().ok();
-                    t.genre = b.genre.trim().to_string();
+                    let new_genre = b.genre.trim().to_string();
+                    if !new_genre.is_empty() && new_genre != t.genre {
+                        if let Some(ref fp) = t.file_path {
+                            actions.write_genre_file_tag = Some((fp.clone(), new_genre.clone()));
+                        }
+                    }
+                    t.genre = new_genre;
                     t.year = { let y = b.year.trim(); if y.is_empty() { None } else { Some(y.to_string()) } };
                 }
                 let _ = library.save();
