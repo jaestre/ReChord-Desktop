@@ -1778,13 +1778,31 @@ fn build_story_layers(
             }
             draw_aa_ring(&mut bg, cx, cy, r_dc, 5.0, Rgba([16, 17, 22, 255]));
 
-            // Track-adaptive circular outer-ring status bar (r = 0.8857 * half_q, 130° -> 410° CW, zero unlit line ahead).
+            // Track-adaptive circular outer-ring status bar (r = 0.8857 * half_q, 130° -> 410° CW)
+            // with subtle rim-blended unplayed track groove showing the exact stop point at 410°.
             let r_arc = half_q * 0.8857;
             let p_clamped = req.progress_01.clamp(0.0, 1.0);
             let end_deg = 130.0 + p_clamped * 280.0;
             let ac_r = req.accent_rgb[0];
             let ac_g = req.accent_rgb[1];
             let ac_b = req.accent_rgb[2];
+            let unplayed_col = Rgba([
+                ((ac_r as u16 + 150) / 2).min(255) as u8,
+                ((ac_g as u16 + 150) / 2).min(255) as u8,
+                ((ac_b as u16 + 160) / 2).min(255) as u8,
+                56,
+            ]);
+            let mut prev_bg = (
+                cx + 130.0f32.to_radians().cos() * r_arc,
+                cy + 130.0f32.to_radians().sin() * r_arc,
+            );
+            for i in 1..=120 {
+                let a = (130.0 + 280.0 * (i as f32 / 120.0)).to_radians();
+                let next_bg = (cx + a.cos() * r_arc, cy + a.sin() * r_arc);
+                draw_aa_segment(&mut bg, prev_bg.0, prev_bg.1, next_bg.0, next_bg.1, 7.0, Rgba([8, 10, 14, 108]));
+                draw_aa_segment(&mut bg, prev_bg.0, prev_bg.1, next_bg.0, next_bg.1, 4.2, unplayed_col);
+                prev_bg = next_bg;
+            }
             if p_clamped > 0.004 {
                 let steps = ((p_clamped * 120.0).ceil() as usize).max(4);
                 let mut prev_pt = (
