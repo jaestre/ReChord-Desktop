@@ -231,17 +231,15 @@ pub fn show_vinyl_now_playing(
             } else {
                 crate::ui::PlayerLayout::Vinyl
             };
-            if let Some((lay, full_opt)) = crate::ui::layout_menu_with_cassette_mode(
+            if let Some(lay) = crate::ui::layout_menu(
                 ui,
                 popup_id,
                 &resp,
                 current,
-                meta.cassette_full_art,
                 palette.button_fill,
                 palette.accent,
             ) {
                 actions.set_layout = Some(lay);
-                actions.set_cassette_full_art = full_opt;
             }
         }
     }

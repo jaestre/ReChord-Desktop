@@ -30,9 +30,10 @@ impl LinkServiceKind {
 
 #[derive(Debug, Default)]
 pub struct SettingsActions {
-    pub open_audio_output: bool, pub open_audio_pipeline: bool, pub open_vinyl_appearance: bool,
+    pub open_vinyl_appearance: bool,
+    pub open_tape_appearance: bool,
     pub open_speaker_appearance: bool,
-    pub open_listen_together: bool, pub open_peq: bool, pub open_addons: bool,
+    pub open_listen_together: bool, pub open_addons: bool,
     pub config_changed: bool, pub vault_changed: bool, pub link_youtube_browser: bool,
     pub finish_youtube_link: bool, pub reconnect_discord: bool, pub link_discord_instant: bool,
     pub logout_discord: bool, pub add_music_folder: bool, pub rescan_folders: bool,
@@ -169,14 +170,11 @@ pub fn show_settings_view(
                     actions.open_vinyl_appearance = true;
                 }
                 if ui.add(gold_btn("Customize Tape reel")).clicked() {
-                    actions.open_vinyl_appearance = true;
+                    actions.open_tape_appearance = true;
                 }
                 if ui.add(gold_btn("Customize Speakers")).clicked() {
                     actions.open_speaker_appearance = true;
                 }
-                if ui.button("Audio Output & Fidelity").clicked() { actions.open_audio_output = true; }
-                if ui.button("Inspect Audio Pipeline").clicked() { actions.open_audio_pipeline = true; }
-                if ui.button("Open Parametric EQ").clicked() { actions.open_peq = true; }
             });
         });
 

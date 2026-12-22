@@ -17,6 +17,7 @@ impl SpeakerConeFinish {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(i32)]
 pub enum SpeakerColorMode { Graphite = 0, MatchAlbumArt = 1, Custom = 2 }
 impl SpeakerColorMode {
     pub const ALL: [Self; 3] = [Self::Graphite, Self::MatchAlbumArt, Self::Custom];
@@ -75,6 +76,7 @@ impl SpeakerEngine {
             self.boom_wave_strength = 0.0;
             return;
         }
+        // 136 BPM kick cadence (0.44s/beat) with punchy outward piston excursion & white boom circle.
         let beat_period = 0.44_f32;
         let beat_t = (self.phase_secs % beat_period) / beat_period;
         let target = if beat_t < 0.22 {
@@ -104,16 +106,16 @@ impl SpeakerEngine {
 
     pub fn resolved_cone_tint(&self, album_palette: [[f32; 3]; 3]) -> [f32; 3] {
         match self.color_mode {
-            SpeakerColorMode::Graphite => [0.25, 0.25, 0.28],
+            SpeakerColorMode::Graphite => [0.27, 0.28, 0.30],
             SpeakerColorMode::MatchAlbumArt => {
                 let c = album_palette[0];
                 if (c[0] + c[1] + c[2]) / 3.0 < 0.08 {
                     [0.36, 0.36, 0.40]
                 } else {
                     [
-                        (c[0] * 0.74 + 0.14).clamp(0.14, 0.92),
-                        (c[1] * 0.74 + 0.14).clamp(0.14, 0.92),
-                        (c[2] * 0.74 + 0.16).clamp(0.14, 0.94),
+                        (c[0] * 0.74 + 0.14).clamp(0.14, 0.90),
+                        (c[1] * 0.74 + 0.14).clamp(0.14, 0.90),
+                        (c[2] * 0.74 + 0.16).clamp(0.14, 0.92),
                     ]
                 }
             }
@@ -135,6 +137,7 @@ impl SpeakerEngine {
         show_dust_cap_art: bool,
     ) {
         let finish = finish_override.unwrap_or(self.cone_finish) as i32;
+        let color_mode = self.color_mode as i32;
         let tint = tint_override.unwrap_or_else(|| self.resolved_cone_tint(album_palette));
         let excursion = excursion_override.unwrap_or(self.bass_env);
         let (boom_p, boom_s) = boom_override.unwrap_or((self.boom_wave_prog, self.boom_wave_strength));
@@ -147,6 +150,7 @@ impl SpeakerEngine {
                 shader.lock().unwrap().paint(
                     painter.gl(),
                     finish,
+                    color_mode,
                     photo_flag,
                     has_art_flag,
                     excursion,
@@ -159,6 +163,8 @@ impl SpeakerEngine {
         });
     }
 
+    /// Outer-rim-blended circular status bar at `r = 0.8857` (`0.915 * R_rim`).
+    /// Never draws a conspicuous unlit line ahead of the leading white dot.
     pub fn paint_surround_progress_arc(
         painter: &egui::Painter,
         center: Pos2,
@@ -214,6 +220,7 @@ struct SpeakerGlShader {
     vao: glow::VertexArray,
     photo_texs: [glow::Texture; 3],
     u_finish: Option<glow::UniformLocation>,
+    u_color_mode: Option<glow::UniformLocation>,
     u_photo: Option<glow::UniformLocation>,
     u_has_art: Option<glow::UniformLocation>,
     u_excursion: Option<glow::UniformLocation>,
@@ -240,6 +247,7 @@ in vec2 v_uv;
 out vec4 frag_color;
 
 uniform int u_finish;
+uniform int u_color_mode;
 uniform int u_photo;
 uniform int u_has_art;
 uniform float u_excursion;
@@ -277,13 +285,18 @@ void main() {
         vec4 p_sample = texture(u_photo_tex, p_uv);
         col = p_sample.rgb;
         alpha = min(alpha, p_sample.a);
-        float c_mask = smoothstep(r_cone_in - 0.012, r_cone_in + 0.014, r)
-                     * (1.0 - smoothstep(r_cone_out - 0.014, r_cone_out + 0.014, r));
-        float lum = dot(col, vec3(0.299, 0.587, 0.114));
-        vec3 tinted = (u_finish == 2)
-            ? (lum / 0.53) * mix(u_tint * 0.48 + vec3(0.46), vec3(0.76), 0.35)
-            : (lum / 0.25) * u_tint * 0.80;
-        col = mix(col, clamp(tinted, 0.0, 1.0), c_mask * 0.88);
+        // Graphite (u_color_mode == 0) keeps the pure neutral studio photograph untouched.
+        if (u_color_mode != 0) {
+            float c_mask = smoothstep(r_cone_in - 0.008, r_cone_in + 0.014, r)
+                         * (1.0 - smoothstep(r_cone_out - 0.014, r_cone_out + 0.008, r));
+            float lum = dot(col, vec3(0.299, 0.587, 0.114));
+            vec3 raw_tint = (u_finish == 2)
+                ? (lum / 0.54) * (u_tint * 0.44 + vec3(0.45))
+                : (lum / 0.28) * u_tint * 0.74;
+            // Soft highlight roll-off so pressed-paper ribs & woven threads never blow out.
+            vec3 soft_tint = raw_tint / (vec3(1.0) + max(raw_tint - vec3(0.82), vec3(0.0)) * 1.4);
+            col = mix(col, clamp(soft_tint, 0.0, 1.0), c_mask * 0.86);
+        }
     } else {
         float key = 0.74 + 0.26 * cos(ang + 2.18);
         float cone_t = clamp((r - r_dc) / max(r_cone_out - r_dc, 0.001), 0.0, 1.0);
@@ -321,6 +334,8 @@ void main() {
         vec2 t_uv = clamp(uv_s / (r_dc * 2.0) + 0.5, 0.0, 1.0);
         t_uv.y = 1.0 - t_uv.y;
         vec3 art = (u_has_tex != 0) ? texture(u_album_tex, t_uv).rgb : vec3(0.12, 0.12, 0.15);
+        float nz = sqrt(max(1.0 - pow(r / max(r_dc, 0.001), 2.0), 0.0));
+        art *= 0.68 + 0.32 * nz;
         float seam = smoothstep(r_dc - 0.010, r_dc + 0.006, r);
         col = mix(art, col, seam);
     }
@@ -345,7 +360,7 @@ void main() {
 unsafe fn upload_embedded_png(gl: &glow::Context, png_bytes: &[u8]) -> glow::Texture {
     let tex = gl.create_texture().expect("Speaker photo GL tex");
     gl.bind_texture(glow::TEXTURE_2D, Some(tex));
-    gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_MIN_FILTER, glow::LINEAR as i32);
+    gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_MIN_FILTER, glow::LINEAR_MIPMAP_LINEAR as i32);
     gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_MAG_FILTER, glow::LINEAR as i32);
     gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_WRAP_S, glow::CLAMP_TO_EDGE as i32);
     gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_WRAP_T, glow::CLAMP_TO_EDGE as i32);
@@ -363,6 +378,7 @@ unsafe fn upload_embedded_png(gl: &glow::Context, png_bytes: &[u8]) -> glow::Tex
             glow::UNSIGNED_BYTE,
             glow::PixelUnpackData::Slice(Some(rgba.as_raw())),
         );
+        gl.generate_mipmap(glow::TEXTURE_2D);
     }
     gl.bind_texture(glow::TEXTURE_2D, None);
     tex
@@ -391,6 +407,7 @@ impl SpeakerGlShader {
                 vao,
                 photo_texs,
                 u_finish: gl.get_uniform_location(program, "u_finish"),
+                u_color_mode: gl.get_uniform_location(program, "u_color_mode"),
                 u_photo: gl.get_uniform_location(program, "u_photo"),
                 u_has_art: gl.get_uniform_location(program, "u_has_art"),
                 u_excursion: gl.get_uniform_location(program, "u_excursion"),
@@ -410,6 +427,7 @@ impl SpeakerGlShader {
         &self,
         gl: &glow::Context,
         finish: i32,
+        color_mode: i32,
         photo: i32,
         has_art: i32,
         excursion: f32,
@@ -424,6 +442,7 @@ impl SpeakerGlShader {
             gl.enable(glow::BLEND);
             gl.blend_func(glow::SRC_ALPHA, glow::ONE_MINUS_SRC_ALPHA);
             gl.uniform_1_i32(self.u_finish.as_ref(), finish);
+            gl.uniform_1_i32(self.u_color_mode.as_ref(), color_mode);
             gl.uniform_1_i32(self.u_photo.as_ref(), photo);
             gl.uniform_1_i32(self.u_has_art.as_ref(), has_art);
             gl.uniform_1_f32(self.u_excursion.as_ref(), excursion);

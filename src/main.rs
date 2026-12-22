@@ -52,7 +52,7 @@ use rechord_pc::ui::settings_view::{show_settings_view, SettingsUiState};
 use rechord_pc::ui::setup_view::{show_setup_page, SetupUiState};
 use rechord_pc::ui::theme::{apply_rechord_theme, install_multiscript_fonts, mix_color, paint_tidal_matte_backdrop, paint_vertical_backdrop, AdaptivePalette, OBSIDIAN_BORDER, OBSIDIAN_CANVAS, OBSIDIAN_CARD, OBSIDIAN_CARD_ALT, OBSIDIAN_MEDIABAR, OBSIDIAN_RAIL, RECHORD_ORANGE};
 use rechord_pc::ui::video_player_view::show_video_player_stage;
-use rechord_pc::ui::vinyl_appearance_view::show_vinyl_appearance_modal;
+use rechord_pc::ui::vinyl_appearance_view::{show_tape_appearance_modal, show_vinyl_appearance_modal};
 use rechord_pc::ui::vinyl_now_playing::{show_vinyl_now_playing, TrackDisplayMeta};
 use rechord_pc::ui::speaker_appearance_view::show_speaker_appearance_modal;
 use rechord_pc::ui::speaker_now_playing::show_speaker_now_playing;
@@ -294,6 +294,7 @@ struct ReChordApp {
  vault: SecureSecrets,
  badges: HiResBadges,
  speaker: SpeakerEngine,
+ show_tape_appearance: bool,
  show_speaker_appearance: bool,
 
  active_tab: AppTab,
@@ -552,6 +553,7 @@ impl ReChordApp {
  vault,
  badges,
  speaker,
+ show_tape_appearance: false,
  show_speaker_appearance: false,
  active_tab: initial_tab,
  nav_back: Vec::new(),
@@ -1873,6 +1875,10 @@ impl ReChordApp {
             cassette_full_art: self.vinyl.cassette_full_art,
             cassette_tape_brown: self.vinyl.cassette_tape_brown,
             photorealistic_tonearm: self.vinyl.photorealistic,
+            speaker_cone_finish: self.speaker.cone_finish as usize,
+            speaker_color_mode: self.speaker.color_mode as usize,
+            speaker_custom_color: self.speaker.custom_color,
+            speaker_whole_view: self.speaker.whole_view,
             is_playing: self.player.is_playing,
             is_liked: track.favorite,
             accent_rgb: [
@@ -2146,6 +2152,7 @@ impl ReChordApp {
  self.config.speaker_custom_color = self.speaker.custom_color;
  self.config.speaker_whole_view = self.speaker.whole_view;
  self.config.speaker_move_with_music = self.speaker.move_with_music;
+ self.config.speaker_dual_output = self.speaker.dual_output;
  self.config.library_sort_mode = self.library_ui.sort_mode;
  let _ = save_config(&self.config);
  }
@@ -4156,6 +4163,7 @@ impl eframe::App for ReChordApp {
  fn on_exit(&mut self, gl: Option<&glow::Context>) {
  if let Some(gl) = gl {
  self.glass.destroy(gl);
+ self.speaker.destroy(gl);
  if let Some(tex) = self.ambient_fallback_gl_tex.take() {
  unsafe {
  use eframe::glow::HasContext;
@@ -4340,6 +4348,7 @@ impl eframe::App for ReChordApp {
  if !self.video_engine.is_active() {
  self.vinyl
  .update_physics(dt, self.player.is_playing, progress_01);
+ self.speaker.update_physics(dt, self.player.is_playing);
  }
 
  // Adaptive GPU-safe frame pacing:
@@ -4353,9 +4362,13 @@ impl eframe::App for ReChordApp {
  if !is_minimized {
  let needs_smooth_anim = self.video_engine.is_playing
  || self.show_vinyl_appearance
+ || self.show_tape_appearance
+ || self.show_speaker_appearance
  || self.replay_modal.open
  || (self.active_tab == AppTab::NowPlaying
- && (self.player.is_playing || self.vinyl.angular_velocity > 0.01));
+ && (self.player.is_playing
+ || self.vinyl.angular_velocity > 0.01
+ || (self.layout == PlayerLayout::Speaker && self.speaker.bass_env.abs() > 0.005)));
  // Fixed 60 FPS (16,666,667 ns) lock for Glass UI / Now Playing / Video,
  // 30 FPS (33,333,333 ns) unfocused, 4 FPS on static tabs, 0 FPS paused/idle.
  if needs_smooth_anim || self.config.animated_glass_backdrop {
@@ -5372,7 +5385,11 @@ impl eframe::App for ReChordApp {
  self.show_pipeline = true;
  }
  if actions.open_vinyl_appearance {
- self.show_vinyl_appearance = true;
+ match self.layout {
+ PlayerLayout::Speaker => self.show_speaker_appearance = true,
+ PlayerLayout::Cassette => self.show_tape_appearance = true,
+ _ => self.show_vinyl_appearance = true,
+ }
  }
  if actions.open_listen_together {
  self.show_listen_together = true;
@@ -5903,20 +5920,17 @@ impl eframe::App for ReChordApp {
  if s_act.rescan_folders {
  self.start_library_scan("Library rescan".into());
  }
- if s_act.open_audio_output {
- self.show_audio_output = !self.show_audio_output;
- }
- if s_act.open_audio_pipeline {
- self.show_pipeline = true;
- }
  if s_act.open_vinyl_appearance {
  self.show_vinyl_appearance = true;
  }
+ if s_act.open_tape_appearance {
+ self.show_tape_appearance = true;
+ }
+ if s_act.open_speaker_appearance {
+ self.show_speaker_appearance = true;
+ }
  if s_act.open_listen_together {
  self.show_listen_together = true;
- }
- if s_act.open_peq {
- self.navigate_to(AppTab::ParametricEq);
  }
  if s_act.open_addons {
  self.navigate_to(AppTab::Addons);
@@ -5941,7 +5955,11 @@ impl eframe::App for ReChordApp {
  self.open_video_file_dialog();
  }
  if menu_act.open_vinyl_appearance {
- self.show_vinyl_appearance = true;
+ match self.layout {
+ PlayerLayout::Speaker => self.show_speaker_appearance = true,
+ PlayerLayout::Cassette => self.show_tape_appearance = true,
+ _ => self.show_vinyl_appearance = true,
+ }
  }
  if menu_act.open_peq {
  self.navigate_to(AppTab::ParametricEq);
@@ -6113,9 +6131,25 @@ impl eframe::App for ReChordApp {
  self.vinyl.cassette_tape_brown,
  );
  show_vinyl_appearance_modal(ctx, &mut self.show_vinyl_appearance, &mut self.vinyl, &self.palette, self.album_gl_tex);
- let spk_before = (self.speaker.cone_finish as usize, self.speaker.color_mode as usize, self.speaker.custom_color, self.speaker.whole_view, self.speaker.move_with_music);
+ show_tape_appearance_modal(ctx, &mut self.show_tape_appearance, &mut self.vinyl, &self.palette, self.album_gl_tex);
+ let spk_before = (
+ self.speaker.cone_finish as usize,
+ self.speaker.color_mode as usize,
+ self.speaker.custom_color,
+ self.speaker.whole_view,
+ self.speaker.move_with_music,
+ self.speaker.dual_output,
+ );
  show_speaker_appearance_modal(ctx, &mut self.show_speaker_appearance, &mut self.speaker, &self.palette, self.album_gl_tex);
- if (self.speaker.cone_finish as usize, self.speaker.color_mode as usize, self.speaker.custom_color, self.speaker.whole_view, self.speaker.move_with_music) != spk_before { self.persist_config(); }
+ let spk_after = (
+ self.speaker.cone_finish as usize,
+ self.speaker.color_mode as usize,
+ self.speaker.custom_color,
+ self.speaker.whole_view,
+ self.speaker.move_with_music,
+ self.speaker.dual_output,
+ );
+ if spk_after != spk_before { self.persist_config(); }
 
  // v0.096 first-run setup gate: no linked YouTube Music / Spotify account.
  if self.setup_gate_active {

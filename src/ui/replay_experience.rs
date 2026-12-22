@@ -856,117 +856,204 @@ fn paint_replay_wallet_card(
     p: &Painter,
     rect: Rect,
     hovered: bool,
-    tint_a: Color32,
-    tint_b: Color32,
+    card_accent: Color32,
+    theme_t: crate::ui::theme::UiThemeTokens,
+    kicker: &str,
+    motif_kind: u8,
     headline_value: &str,
     metric_label: &str,
     holder_name: &str,
     detail_line: &str,
     member_since: &str,
 ) {
-    let cr = CornerRadius::same(16);
-    p.rect_filled(rect, cr, tint_b);
+    let cr_f = 18.0_f32;
+    let cr = CornerRadius::same(18);
+    let blend = |a: Color32, b: Color32, t: f32, alpha_out: u8| -> Color32 {
+        let mix = |x: u8, y: u8| -> u8 {
+            (x as f32 * (1.0 - t) + y as f32 * t).round().clamp(0.0, 255.0) as u8
+        };
+        Color32::from_rgba_unmultiplied(mix(a.r(), b.r()), mix(a.g(), b.g()), mix(a.b(), b.b()), alpha_out)
+    };
 
-    let glow_origin = Pos2::new(rect.left() + rect.width() * 0.68, rect.top() + rect.height() * 0.36);
-    let (rx, ry) = (rect.width() * 0.78, rect.height() * 0.85);
-    let mut mesh = egui::Mesh::default();
-    mesh.colored_vertex(glow_origin, tint_a);
-    let steps = 24usize;
-    for i in 0..=steps {
-        let a = i as f32 / steps as f32 * std::f32::consts::TAU;
-        let pt = Pos2::new(
-            (glow_origin.x + a.cos() * rx).clamp(rect.left() + 2.0, rect.right() - 2.0),
-            (glow_origin.y + a.sin() * ry).clamp(rect.top() + 2.0, rect.bottom() - 2.0),
-        );
-        mesh.colored_vertex(pt, Color32::TRANSPARENT);
-    }
-    for i in 0..steps {
-        mesh.add_triangle(0, 1 + i as u32, 2 + i as u32);
-    }
-    p.add(egui::Shape::mesh(mesh));
+    // Theme-native rounded card surface (Glass translucent smoke, Light crisp paper, Dark AMOLED, System navy).
+    let base_alpha = if theme_t.is_glass { 166 } else { 255 };
+    let top_tint = if theme_t.is_light { 0.10 } else if theme_t.is_glass { 0.20 } else { 0.14 };
+    let bot_tint = if theme_t.is_light { 0.03 } else { 0.04 };
+    let top_col = blend(theme_t.surface_card, card_accent, top_tint, base_alpha);
+    let bot_col = blend(theme_t.surface_card, card_accent, bot_tint, base_alpha);
+    paint_rounded_vertical_gradient(p, rect, cr_f, top_col, bot_col);
 
-    let foot = Rect::from_min_max(
-        Pos2::new(rect.left(), rect.top() + rect.height() * 0.54),
-        rect.max,
+    // Subtle upper-right radial sheen clipped inside the card (zero fading-X Mach band).
+    let glow_c = Pos2::new(rect.right() - rect.width() * 0.16, rect.top() + rect.height() * 0.22);
+    let wash_alpha = if theme_t.is_light { 24 } else if theme_t.is_glass { 44 } else { 32 };
+    p.circle_filled(
+        glow_c,
+        rect.height() * 0.42,
+        Color32::from_rgba_unmultiplied(card_accent.r(), card_accent.g(), card_accent.b(), wash_alpha / 2),
     );
+    p.circle_filled(
+        glow_c,
+        rect.height() * 0.24,
+        Color32::from_rgba_unmultiplied(card_accent.r(), card_accent.g(), card_accent.b(), wash_alpha),
+    );
+
+    // Unique per-card audiophile watermark motif clipped strictly inside card bounds.
+    let motif_p = p.with_clip_rect(rect.shrink(2.0));
+    let motif_col = Color32::from_rgba_unmultiplied(
+        card_accent.r(),
+        card_accent.g(),
+        card_accent.b(),
+        if theme_t.is_light { 58 } else { 64 },
+    );
+    let motif_soft = Color32::from_rgba_unmultiplied(
+        card_accent.r(),
+        card_accent.g(),
+        card_accent.b(),
+        if theme_t.is_light { 28 } else { 26 },
+    );
+    match motif_kind {
+        0 => {
+            // 01 · LISTENING TIME: rising acoustic EQ spectrum bars.
+            let bars = [0.22_f32, 0.38, 0.62, 0.45, 0.78, 0.92, 0.58, 0.72, 0.42, 0.65];
+            let base_y = rect.bottom() - 54.0;
+            let bar_w = 4.5_f32;
+            let step = 9.0_f32;
+            let start_x = rect.right() - 16.0 - bars.len() as f32 * step;
+            for (i, hf) in bars.iter().enumerate() {
+                let bx = start_x + i as f32 * step;
+                let bh = (rect.height() * 0.42) * hf;
+                let fade = 0.30 + 0.70 * (i as f32 / (bars.len() - 1) as f32);
+                let col = Color32::from_rgba_unmultiplied(
+                    motif_col.r(),
+                    motif_col.g(),
+                    motif_col.b(),
+                    (motif_col.a() as f32 * fade) as u8,
+                );
+                motif_p.rect_filled(
+                    Rect::from_min_max(Pos2::new(bx, base_y - bh), Pos2::new(bx + bar_w, base_y)),
+                    CornerRadius::same(2),
+                    col,
+                );
+            }
+        }
+        1 => {
+            // 02 · TOP SONG: cropped vinyl grooves + minimal tonearm line.
+            let vc = Pos2::new(rect.right() - 10.0, rect.center().y - 6.0);
+            for (rr, hi) in [(18.0_f32, true), (36.0, true), (50.0, false), (64.0, false), (78.0, true)] {
+                motif_p.circle_stroke(vc, rr, Stroke::new(if hi { 1.4 } else { 1.0 }, if hi { motif_col } else { motif_soft }));
+            }
+            motif_p.line_segment(
+                [Pos2::new(rect.right() - 22.0, rect.top() + 24.0), Pos2::new(rect.right() - 44.0, rect.top() + 86.0)],
+                Stroke::new(1.5, motif_col),
+            );
+        }
+        2 => {
+            // 03 · TOP ARTIST: twin interlocking tape-reel spools.
+            for (ox, oy, rr) in [(-20.0_f32, -24.0, 44.0), (-68.0, 16.0, 38.0)] {
+                let rc = Pos2::new(rect.right() + ox, rect.center().y + oy);
+                motif_p.circle_stroke(rc, rr, Stroke::new(1.5, motif_col));
+                motif_p.circle_stroke(rc, rr * 0.68, Stroke::new(1.0, motif_soft));
+                motif_p.circle_stroke(rc, rr * 0.22, Stroke::new(1.3, motif_col));
+            }
+        }
+        _ => {
+            // 04 · TOP ALBUM: minimalist album sleeve with peeking vinyl disc.
+            let sz = (rect.height() * 0.38).clamp(50.0, 70.0);
+            let sr = Rect::from_min_size(Pos2::new(rect.right() - sz - 30.0, rect.top() + 42.0), Vec2::splat(sz));
+            let dc = Pos2::new(sr.right() - sz * 0.08, sr.center().y);
+            motif_p.circle_stroke(dc, sz * 0.44, Stroke::new(1.5, motif_col));
+            motif_p.circle_stroke(dc, sz * 0.26, Stroke::new(1.0, motif_soft));
+            motif_p.rect_filled(sr, CornerRadius::same(7), Color32::from_rgba_unmultiplied(motif_soft.r(), motif_soft.g(), motif_soft.b(), 14));
+            motif_p.rect_stroke(sr, CornerRadius::same(7), Stroke::new(1.5, motif_col), egui::StrokeKind::Inside);
+        }
+    }
+
+    // Clean recessed footer band (bottom 48 px) + subtle hairline divider.
+    let foot_h = 48.0_f32.min(rect.height() * 0.30);
+    let foot = Rect::from_min_max(Pos2::new(rect.left(), rect.bottom() - foot_h), rect.max);
+    let foot_fill = if theme_t.is_light {
+        Color32::from_rgba_unmultiplied(234, 240, 248, 170)
+    } else if theme_t.is_glass {
+        Color32::from_rgba_unmultiplied(255, 255, 255, 12)
+    } else {
+        Color32::from_black_alpha(66)
+    };
+    p.rect_filled(foot, CornerRadius { nw: 0, ne: 0, sw: 18, se: 18 }, foot_fill);
+    p.line_segment([foot.left_top(), foot.right_top()], Stroke::new(1.0, theme_t.border));
+
+    // Tactile top-left theme-accent spine + circular top-right ReChord emblem badge.
     p.rect_filled(
-        foot,
-        CornerRadius { nw: 0, ne: 0, sw: 16, se: 16 },
-        Color32::from_black_alpha(76),
+        Rect::from_min_size(Pos2::new(rect.left() + 10.0, rect.top() + 16.0), Vec2::new(3.5, 22.0)),
+        CornerRadius::same(2),
+        card_accent,
     );
+    let badge_c = Pos2::new(rect.right() - 24.0, rect.top() + 26.0);
+    p.circle_filled(badge_c, 13.0, theme_t.control_fill);
+    p.circle_stroke(badge_c, 13.0, Stroke::new(1.0, theme_t.border));
+    draw_icon(p, IconKind::ReChordLogoMark, badge_c, 8.0, theme_t.text_primary);
+
+    // Outer border + subtle top rim highlight.
     p.rect_stroke(
         rect,
         cr,
-        Stroke::new(1.0, Color32::from_white_alpha(if hovered { 68 } else { 26 })),
+        Stroke::new(if hovered { 1.6 } else { 1.0 }, if hovered { card_accent } else { theme_t.border }),
         egui::StrokeKind::Inside,
     );
-
-    let (pad_x, pad_y) = (16.0, 14.0);
-    p.text(
-        Pos2::new(rect.left() + pad_x, rect.top() + pad_y),
-        Align2::LEFT_TOP,
-        "YOUR LISTENING EXPERIENCE",
-        FontId::proportional(9.5),
-        Color32::from_white_alpha(186),
-    );
-    draw_icon(
-        p,
-        IconKind::ReChordLogoMark,
-        Pos2::new(rect.right() - pad_x - 8.0, rect.top() + pad_y + 6.0),
-        8.5,
-        Color32::from_white_alpha(235),
+    p.line_segment(
+        [Pos2::new(rect.left() + cr_f, rect.top() + 1.0), Pos2::new(rect.right() - cr_f, rect.top() + 1.0)],
+        Stroke::new(1.0, Color32::from_rgba_unmultiplied(card_accent.r(), card_accent.g(), card_accent.b(), 110)),
     );
 
+    let pad_x = 18.0_f32;
     let max_val_w = (rect.width() - pad_x * 2.0).max(40.0);
+    p.text(
+        Pos2::new(rect.left() + 22.0, rect.top() + 21.0),
+        Align2::LEFT_TOP,
+        kicker,
+        FontId::proportional(9.5),
+        theme_t.text_muted,
+    );
+
     let val_font = FontId::proportional((rect.height() * 0.185).clamp(20.0, 28.0));
     let val_str = truncate_to_width(p, headline_value, val_font.clone(), max_val_w);
-    let val_y = rect.top() + rect.height() * 0.41;
-    p.text(
-        Pos2::new(rect.left() + pad_x, val_y + 1.5),
-        Align2::LEFT_TOP,
-        &val_str,
-        val_font.clone(),
-        Color32::from_black_alpha(130),
-    );
-    p.text(Pos2::new(rect.left() + pad_x, val_y), Align2::LEFT_TOP, val_str, val_font, Color32::WHITE);
+    let val_y = rect.top() + rect.height() * 0.38;
+    p.text(Pos2::new(rect.left() + pad_x, val_y), Align2::LEFT_TOP, val_str, val_font, theme_t.text_primary);
     p.text(
         Pos2::new(rect.left() + pad_x, val_y + (rect.height() * 0.20).clamp(22.0, 30.0)),
         Align2::LEFT_TOP,
         metric_label,
         FontId::proportional(10.0),
-        Color32::from_white_alpha(168),
+        theme_t.text_muted,
     );
 
-    let foot_bot = rect.bottom() - pad_y;
-    let holder_str = truncate_to_width(p, holder_name, FontId::monospace(11.5), max_val_w * 0.62);
+    let foot_bot = rect.bottom() - 11.0;
     p.text(
         Pos2::new(rect.left() + pad_x, foot_bot - 15.0),
         Align2::LEFT_BOTTOM,
-        holder_str,
+        truncate_to_width(p, holder_name, FontId::monospace(11.5), max_val_w * 0.62),
         FontId::monospace(11.5),
-        Color32::from_white_alpha(238),
+        theme_t.text_primary,
     );
-    let det_str = truncate_to_width(p, detail_line, FontId::proportional(10.5), max_val_w * 0.66);
     p.text(
         Pos2::new(rect.left() + pad_x, foot_bot),
         Align2::LEFT_BOTTOM,
-        det_str,
+        truncate_to_width(p, detail_line, FontId::proportional(10.5), max_val_w * 0.66),
         FontId::proportional(10.5),
-        Color32::from_white_alpha(158),
+        theme_t.text_secondary,
     );
     p.text(
         Pos2::new(rect.right() - pad_x, foot_bot - 15.0),
         Align2::RIGHT_BOTTOM,
         "MEMBER SINCE",
         FontId::proportional(7.5),
-        Color32::from_white_alpha(145),
+        theme_t.text_muted,
     );
     p.text(
         Pos2::new(rect.right() - pad_x, foot_bot),
         Align2::RIGHT_BOTTOM,
         member_since,
         FontId::monospace(11.5),
-        Color32::from_white_alpha(235),
+        theme_t.text_primary,
     );
 }
 
@@ -1021,51 +1108,57 @@ pub fn show_listening_experience_shelf(
         .map(|a| a.subtitle.clone())
         .unwrap_or_else(|| "All time".into());
 
-    let ac = palette.accent;
+    let theme_t = crate::ui::theme::theme_tokens(ui.ctx());
+    let base_ac = theme_t.accent;
+    let is_amoled = matches!(theme_t.mode, crate::storage::persistence::ThemeMode::Dark);
+    let shift_accent = |deg_shift: f32| -> Color32 {
+        let (r, g, b) = (base_ac.r() as f32 / 255.0, base_ac.g() as f32 / 255.0, base_ac.b() as f32 / 255.0);
+        let max_c = r.max(g).max(b);
+        let min_c = r.min(g).min(b);
+        let d = max_c - min_c;
+        let mut h = if d < 1e-4 {
+            0.0
+        } else if (max_c - r).abs() < 1e-4 {
+            ((g - b) / d).rem_euclid(6.0) / 6.0
+        } else if (max_c - g).abs() < 1e-4 {
+            ((b - r) / d + 2.0) / 6.0
+        } else {
+            ((r - g) / d + 4.0) / 6.0
+        };
+        let mut s = if max_c > 1e-4 { d / max_c } else { 0.0 };
+        let v = if theme_t.is_light { (max_c * 0.88).clamp(0.32, 0.86) } else { max_c.clamp(0.45, 0.96) };
+        h = (h + deg_shift / 360.0).rem_euclid(1.0);
+        if is_amoled {
+            s *= 0.28;
+        }
+        let h6 = h * 6.0;
+        let i = h6.floor() as i32;
+        let f = h6 - i as f32;
+        let p_c = v * (1.0 - s);
+        let q_c = v * (1.0 - f * s);
+        let t_c = v * (1.0 - (1.0 - f) * s);
+        let (nr, ng, nb) = match i.rem_euclid(6) {
+            0 => (v, t_c, p_c),
+            1 => (q_c, v, p_c),
+            2 => (p_c, v, t_c),
+            3 => (p_c, q_c, v),
+            4 => (t_c, p_c, v),
+            _ => (v, p_c, q_c),
+        };
+        Color32::from_rgb((nr * 255.0).round() as u8, (ng * 255.0).round() as u8, (nb * 255.0).round() as u8)
+    };
+
     let cards = [
-        (
-            0usize,
-            summary.total_minutes.to_string(),
-            "MINUTES LISTENED",
-            format!("{} plays · All time", summary.total_plays),
-            Color32::from_rgba_unmultiplied(104, 128, 52, 205),
-            Color32::from_rgb(24, 30, 18),
-        ),
-        (
-            1usize,
-            top_song_val.to_string(),
-            "TOP SONG",
-            top_song_det,
-            Color32::from_rgba_unmultiplied(52, 112, 74, 205),
-            Color32::from_rgb(17, 29, 22),
-        ),
-        (
-            2usize,
-            top_art_val.to_string(),
-            "TOP ARTIST",
-            top_art_det,
-            Color32::from_rgba_unmultiplied(
-                (u16::from(ac.r()) / 2 + 34).min(255) as u8,
-                (u16::from(ac.g()) / 2 + 36).min(255) as u8,
-                (u16::from(ac.b()) / 2 + 42).min(255) as u8,
-                195,
-            ),
-            Color32::from_rgb(22, 24, 29),
-        ),
-        (
-            3usize,
-            top_alb_val.to_string(),
-            "TOP ALBUM",
-            top_alb_det,
-            Color32::from_rgba_unmultiplied(84, 118, 58, 205),
-            Color32::from_rgb(19, 28, 19),
-        ),
+        (0usize, "01 · LISTENING TIME", 0u8, summary.total_minutes.to_string(), "MINUTES LISTENED", format!("{} plays · All time", summary.total_plays), shift_accent(-18.0)),
+        (1usize, "02 · TOP SONG",       1u8, top_song_val.to_string(),          "TOP SONG",         top_song_det,                                       shift_accent(0.0)),
+        (2usize, "03 · TOP ARTIST",     2u8, top_art_val.to_string(),           "TOP ARTIST",       top_art_det,                                        shift_accent(18.0)),
+        (3usize, "04 · TOP ALBUM",      3u8, top_alb_val.to_string(),           "TOP ALBUM",        top_alb_det,                                        shift_accent(34.0)),
     ];
 
     for row_chunk in cards.chunks(cols) {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 0.0;
-            for (ci, (slide_idx, val, lbl, det, ca, cb)) in row_chunk.iter().enumerate() {
+            for (ci, (slide_idx, kicker, motif, val, lbl, det, ca)) in row_chunk.iter().enumerate() {
                 if ci > 0 {
                     ui.add_space(gap);
                 }
@@ -1076,7 +1169,9 @@ pub fn show_listening_experience_shelf(
                         rect,
                         resp.hovered(),
                         *ca,
-                        *cb,
+                        theme_t,
+                        kicker,
+                        *motif,
                         val,
                         lbl,
                         &summary.holder_name,
