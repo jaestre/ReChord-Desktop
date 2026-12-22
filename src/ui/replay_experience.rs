@@ -851,6 +851,44 @@ pub fn show_replay_26_pill(ui: &mut Ui, palette: &AdaptivePalette) -> bool {
         .clicked()
 }
 
+fn cached_wallet_aura_tex(ctx: &egui::Context) -> egui::TextureId {
+    let key = egui::Id::new("rechord_wallet_aura_tex_v2");
+    if let Some(tex) = ctx.data(|d| d.get_temp::<TextureHandle>(key)) {
+        return tex.id();
+    }
+    // 160x100 smooth upper-right Gaussian radial aura strictly masked to rounded corners (zero bleed, zero flat discs!).
+    let (w, h) = (160usize, 100usize);
+    let cr_px = 10.0_f32;
+    let mut pixels = vec![Color32::TRANSPARENT; w * h];
+    for y in 0..h {
+        let ny = (y as f32 + 0.5) / h as f32;
+        for x in 0..w {
+            let nx = (x as f32 + 0.5) / w as f32;
+            // Signed distance to rounded rectangle so aura NEVER bleeds outside rounded corners.
+            let qx = (x as f32 + 0.5 - w as f32 * 0.5).abs() - (w as f32 * 0.5 - cr_px);
+            let qy = (y as f32 + 0.5 - h as f32 * 0.5).abs() - (h as f32 * 0.5 - cr_px);
+            let sdf = qx.max(0.0).hypot(qy.max(0.0)) + qx.max(qy).min(0.0) - cr_px;
+            let corner_aa = (0.5 - sdf).clamp(0.0, 1.0);
+            if corner_aa <= 0.001 {
+                continue;
+            }
+            // Exact smooth off-center atmospheric wash matching `preview_ListeningExperience_v2_HiFiPass.png`.
+            let dx = (nx - 0.84) / 0.70;
+            let dy = (ny - 0.22) / 0.85;
+            let glow = (-(dx * dx + dy * dy) * 1.9).exp();
+            let sweep = (nx * 0.55 + (1.0 - ny) * 0.45).clamp(0.0, 1.0);
+            let intensity = (glow * 0.82 + sweep * 0.18).clamp(0.0, 1.0) * corner_aa;
+            let a = (intensity * 255.0).round().clamp(0.0, 255.0) as u8;
+            pixels[y * w + x] = Color32::from_rgba_unmultiplied(255, 255, 255, a);
+        }
+    }
+    let img = egui::ColorImage { size: [w, h], pixels };
+    let handle = ctx.load_texture("rechord_wallet_aura_v2", img, egui::TextureOptions::LINEAR);
+    let id = handle.id();
+    ctx.data_mut(|d| d.insert_temp(key, handle));
+    id
+}
+
 #[allow(clippy::too_many_arguments)]
 fn paint_replay_wallet_card(
     p: &Painter,
@@ -868,61 +906,70 @@ fn paint_replay_wallet_card(
 ) {
     let cr_f = 18.0_f32;
     let cr = CornerRadius::same(18);
-    let blend = |a: Color32, b: Color32, t: f32, alpha_out: u8| -> Color32 {
-        let mix = |x: u8, y: u8| -> u8 {
-            (x as f32 * (1.0 - t) + y as f32 * t).round().clamp(0.0, 255.0) as u8
-        };
-        Color32::from_rgba_unmultiplied(mix(a.r(), b.r()), mix(a.g(), b.g()), mix(a.b(), b.b()), alpha_out)
+    let is_amoled = matches!(theme_t.mode, crate::storage::persistence::ThemeMode::Dark);
+
+    // 1. Theme-native base card surface (matches `preview_ListeningExperience_v2_HiFiPass.png` for all 4 themes).
+    let base_fill = if theme_t.is_glass {
+        Color32::from_rgba_unmultiplied(18, 21, 29, 174)
+    } else if theme_t.is_light {
+        Color32::from_rgb(255, 255, 255)
+    } else if is_amoled {
+        Color32::from_rgb(17, 17, 20)
+    } else {
+        Color32::from_rgb(15, 23, 41)
     };
+    p.rect_filled(rect, cr, base_fill);
 
-    // Theme-native rounded card surface (Glass translucent smoke, Light crisp paper, Dark AMOLED, System navy).
-    let base_alpha = if theme_t.is_glass { 166 } else { 255 };
-    let top_tint = if theme_t.is_light { 0.10 } else if theme_t.is_glass { 0.20 } else { 0.14 };
-    let bot_tint = if theme_t.is_light { 0.03 } else { 0.04 };
-    let top_col = blend(theme_t.surface_card, card_accent, top_tint, base_alpha);
-    let bot_col = blend(theme_t.surface_card, card_accent, bot_tint, base_alpha);
-    paint_rounded_vertical_gradient(p, rect, cr_f, top_col, bot_col);
-
-    // Subtle upper-right radial sheen clipped inside the card (zero fading-X Mach band).
-    let glow_c = Pos2::new(rect.right() - rect.width() * 0.16, rect.top() + rect.height() * 0.22);
-    let wash_alpha = if theme_t.is_light { 24 } else if theme_t.is_glass { 44 } else { 32 };
-    p.circle_filled(
-        glow_c,
-        rect.height() * 0.42,
-        Color32::from_rgba_unmultiplied(card_accent.r(), card_accent.g(), card_accent.b(), wash_alpha / 2),
-    );
-    p.circle_filled(
-        glow_c,
-        rect.height() * 0.24,
-        Color32::from_rgba_unmultiplied(card_accent.r(), card_accent.g(), card_accent.b(), wash_alpha),
+    // 2. Silky GPU-filtered upper-right Gaussian radial aura (strictly inside rounded rect, ZERO flat circles, ZERO bleed!).
+    let aura_tex = cached_wallet_aura_tex(p.ctx());
+    let aura_alpha: u8 = if theme_t.is_light {
+        40
+    } else if is_amoled {
+        48
+    } else if theme_t.is_glass {
+        86
+    } else {
+        70
+    };
+    p.image(
+        aura_tex,
+        rect,
+        Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+        Color32::from_rgba_unmultiplied(card_accent.r(), card_accent.g(), card_accent.b(), aura_alpha),
     );
 
-    // Unique per-card audiophile watermark motif clipped strictly inside card bounds.
-    let motif_p = p.with_clip_rect(rect.shrink(2.0));
+    // 3. Recessed footer geometry & upper-body-only clip rect (so motifs NEVER overlap the footer or leak past rounded edges!).
+    let foot_h = 48.0_f32.min(rect.height() * 0.30);
+    let foot = Rect::from_min_max(Pos2::new(rect.left(), rect.bottom() - foot_h), rect.max);
+    let upper_clip = Rect::from_min_max(
+        Pos2::new(rect.left() + 4.0, rect.top() + 4.0),
+        Pos2::new(rect.right() - 4.0, foot.top() - 1.0),
+    );
+    let motif_p = p.with_clip_rect(upper_clip);
     let motif_col = Color32::from_rgba_unmultiplied(
         card_accent.r(),
         card_accent.g(),
         card_accent.b(),
-        if theme_t.is_light { 58 } else { 64 },
+        if theme_t.is_light { 58 } else if is_amoled { 48 } else { 64 },
     );
     let motif_soft = Color32::from_rgba_unmultiplied(
         card_accent.r(),
         card_accent.g(),
         card_accent.b(),
-        if theme_t.is_light { 28 } else { 26 },
+        if theme_t.is_light { 26 } else { 24 },
     );
     match motif_kind {
         0 => {
             // 01 · LISTENING TIME: rising acoustic EQ spectrum bars.
-            let bars = [0.22_f32, 0.38, 0.62, 0.45, 0.78, 0.92, 0.58, 0.72, 0.42, 0.65];
-            let base_y = rect.bottom() - 54.0;
-            let bar_w = 4.5_f32;
-            let step = 9.0_f32;
+            let bars = [0.22_f32, 0.38, 0.62, 0.45, 0.78, 0.92, 0.58, 0.72, 0.42, 0.65, 0.32, 0.48];
+            let base_y = foot.top() - 7.0;
+            let bar_w = 4.2_f32;
+            let step = 8.4_f32;
             let start_x = rect.right() - 16.0 - bars.len() as f32 * step;
             for (i, hf) in bars.iter().enumerate() {
                 let bx = start_x + i as f32 * step;
-                let bh = (rect.height() * 0.42) * hf;
-                let fade = 0.30 + 0.70 * (i as f32 / (bars.len() - 1) as f32);
+                let bh = (rect.height() * 0.40) * hf;
+                let fade = 0.25 + 0.75 * (i as f32 / (bars.len() - 1) as f32);
                 let col = Color32::from_rgba_unmultiplied(
                     motif_col.r(),
                     motif_col.g(),
@@ -938,61 +985,78 @@ fn paint_replay_wallet_card(
         }
         1 => {
             // 02 · TOP SONG: cropped vinyl grooves + minimal tonearm line.
-            let vc = Pos2::new(rect.right() - 10.0, rect.center().y - 6.0);
-            for (rr, hi) in [(18.0_f32, true), (36.0, true), (50.0, false), (64.0, false), (78.0, true)] {
+            let vc = Pos2::new(rect.right() - 10.0, rect.top() + (foot.top() - rect.top()) * 0.56);
+            for (rr, hi) in [(16.0_f32, true), (34.0, true), (48.0, false), (62.0, false), (76.0, true)] {
                 motif_p.circle_stroke(vc, rr, Stroke::new(if hi { 1.4 } else { 1.0 }, if hi { motif_col } else { motif_soft }));
             }
-            motif_p.line_segment(
-                [Pos2::new(rect.right() - 22.0, rect.top() + 24.0), Pos2::new(rect.right() - 44.0, rect.top() + 86.0)],
-                Stroke::new(1.5, motif_col),
-            );
+            let tip = Pos2::new(rect.right() - 42.0, rect.top() + 86.0);
+            motif_p.line_segment([Pos2::new(rect.right() - 20.0, rect.top() + 26.0), tip], Stroke::new(1.5, motif_col));
+            motif_p.circle_filled(tip, 2.2, motif_col);
         }
         2 => {
             // 03 · TOP ARTIST: twin interlocking tape-reel spools.
-            for (ox, oy, rr) in [(-20.0_f32, -24.0, 44.0), (-68.0, 16.0, 38.0)] {
-                let rc = Pos2::new(rect.right() + ox, rect.center().y + oy);
-                motif_p.circle_stroke(rc, rr, Stroke::new(1.5, motif_col));
+            for (ox, oy, rr) in [(-20.0_f32, -16.0, 42.0), (-68.0, 22.0, 36.0)] {
+                let rc = Pos2::new(rect.right() + ox, rect.top() + (foot.top() - rect.top()) * 0.52 + oy);
+                motif_p.circle_stroke(rc, rr, Stroke::new(1.4, motif_col));
                 motif_p.circle_stroke(rc, rr * 0.68, Stroke::new(1.0, motif_soft));
                 motif_p.circle_stroke(rc, rr * 0.22, Stroke::new(1.3, motif_col));
             }
         }
         _ => {
             // 04 · TOP ALBUM: minimalist album sleeve with peeking vinyl disc.
-            let sz = (rect.height() * 0.38).clamp(50.0, 70.0);
-            let sr = Rect::from_min_size(Pos2::new(rect.right() - sz - 30.0, rect.top() + 42.0), Vec2::splat(sz));
-            let dc = Pos2::new(sr.right() - sz * 0.08, sr.center().y);
-            motif_p.circle_stroke(dc, sz * 0.44, Stroke::new(1.5, motif_col));
+            let sz = (rect.height() * 0.36).clamp(48.0, 66.0);
+            let sr = Rect::from_min_size(Pos2::new(rect.right() - sz - 28.0, rect.top() + 44.0), Vec2::splat(sz));
+            let dc = Pos2::new(sr.right() - sz * 0.06, sr.center().y);
+            motif_p.circle_stroke(dc, sz * 0.44, Stroke::new(1.4, motif_col));
             motif_p.circle_stroke(dc, sz * 0.26, Stroke::new(1.0, motif_soft));
             motif_p.rect_filled(sr, CornerRadius::same(7), Color32::from_rgba_unmultiplied(motif_soft.r(), motif_soft.g(), motif_soft.b(), 14));
-            motif_p.rect_stroke(sr, CornerRadius::same(7), Stroke::new(1.5, motif_col), egui::StrokeKind::Inside);
+            motif_p.rect_stroke(sr, CornerRadius::same(7), Stroke::new(1.4, motif_col), egui::StrokeKind::Inside);
         }
     }
 
-    // Clean recessed footer band (bottom 48 px) + subtle hairline divider.
-    let foot_h = 48.0_f32.min(rect.height() * 0.30);
-    let foot = Rect::from_min_max(Pos2::new(rect.left(), rect.bottom() - foot_h), rect.max);
+    // 4. Clean subtle recessed footer band + crisp divider hairline.
     let foot_fill = if theme_t.is_light {
-        Color32::from_rgba_unmultiplied(234, 240, 248, 170)
+        Color32::from_rgba_unmultiplied(238, 242, 248, 210)
     } else if theme_t.is_glass {
-        Color32::from_rgba_unmultiplied(255, 255, 255, 12)
+        Color32::from_rgba_unmultiplied(8, 10, 16, 86)
+    } else if is_amoled {
+        Color32::from_rgba_unmultiplied(255, 255, 255, 9)
     } else {
-        Color32::from_black_alpha(66)
+        Color32::from_rgba_unmultiplied(8, 14, 26, 95)
+    };
+    let div_col = if theme_t.is_light {
+        Color32::from_rgba_unmultiplied(210, 217, 228, 200)
+    } else if theme_t.is_glass {
+        Color32::from_rgba_unmultiplied(255, 255, 255, 24)
+    } else if is_amoled {
+        Color32::from_rgba_unmultiplied(255, 255, 255, 18)
+    } else {
+        Color32::from_rgba_unmultiplied(120, 150, 210, 38)
     };
     p.rect_filled(foot, CornerRadius { nw: 0, ne: 0, sw: 18, se: 18 }, foot_fill);
-    p.line_segment([foot.left_top(), foot.right_top()], Stroke::new(1.0, theme_t.border));
+    p.line_segment([foot.left_top(), foot.right_top()], Stroke::new(1.0, div_col));
 
-    // Tactile top-left theme-accent spine + circular top-right ReChord emblem badge.
+    // 5. Tactile top-left theme-accent spine + top-right circular ReChord emblem badge.
     p.rect_filled(
-        Rect::from_min_size(Pos2::new(rect.left() + 10.0, rect.top() + 16.0), Vec2::new(3.5, 22.0)),
+        Rect::from_min_size(Pos2::new(rect.left() + 10.0, rect.top() + 17.0), Vec2::new(3.5, 22.0)),
         CornerRadius::same(2),
         card_accent,
     );
     let badge_c = Pos2::new(rect.right() - 24.0, rect.top() + 26.0);
-    p.circle_filled(badge_c, 13.0, theme_t.control_fill);
+    let badge_bg = if theme_t.is_light {
+        Color32::from_rgb(234, 239, 247)
+    } else if theme_t.is_glass {
+        Color32::from_rgba_unmultiplied(255, 255, 255, 22)
+    } else if is_amoled {
+        Color32::from_rgb(32, 32, 38)
+    } else {
+        Color32::from_rgba_unmultiplied(28, 42, 72, 235)
+    };
+    p.circle_filled(badge_c, 13.0, badge_bg);
     p.circle_stroke(badge_c, 13.0, Stroke::new(1.0, theme_t.border));
     draw_icon(p, IconKind::ReChordLogoMark, badge_c, 8.0, theme_t.text_primary);
 
-    // Outer border + subtle top rim highlight.
+    // 6. Outer border + subtle theme-tinted top rim highlight.
     p.rect_stroke(
         rect,
         cr,
@@ -1001,7 +1065,7 @@ fn paint_replay_wallet_card(
     );
     p.line_segment(
         [Pos2::new(rect.left() + cr_f, rect.top() + 1.0), Pos2::new(rect.right() - cr_f, rect.top() + 1.0)],
-        Stroke::new(1.0, Color32::from_rgba_unmultiplied(card_accent.r(), card_accent.g(), card_accent.b(), 110)),
+        Stroke::new(1.0, Color32::from_rgba_unmultiplied(card_accent.r(), card_accent.g(), card_accent.b(), if is_amoled { 64 } else { 115 })),
     );
 
     let pad_x = 18.0_f32;

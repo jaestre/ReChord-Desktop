@@ -3,6 +3,8 @@ use eframe::egui_glow;
 use eframe::glow::{self, HasContext};
 use egui::{Color32, Pos2, Rect, Stroke, Ui};
 
+use crate::audio::beat_tracker::BeatTrackProfile;
+
 const SPEAKER_PHOTO_PAPER_PNG: &[u8] = include_bytes!("../../assets/quality/speaker_photo_paper.png");
 const SPEAKER_PHOTO_WOVEN_PNG: &[u8] = include_bytes!("../../assets/quality/speaker_photo_woven.png");
 const SPEAKER_PHOTO_ALU_PNG: &[u8] = include_bytes!("../../assets/quality/speaker_photo_aluminum.png");
@@ -67,50 +69,94 @@ impl SpeakerEngine {
         if let Ok(mut sh) = self.gl_shader.lock() { sh.destroy(gl); }
     }
 
-    pub fn update_physics(&mut self, dt_secs: f32, is_playing: bool) {
+    /// Updates woofer excursion and expanding white boom circle synchronized to the
+    /// live song's real low-passed bass envelope and detected BPM beat onsets.
+    /// Completely settles to 0.0 (zero motion) whenever playback is paused or stopped.
+    pub fn update_physics_with_audio(
+        &mut self,
+        dt_secs: f32,
+        is_playing: bool,
+        pos_secs: f32,
+        beat_track: Option<&BeatTrackProfile>,
+    ) {
         let dt = dt_secs.clamp(0.0, 0.05);
-        self.phase_secs = (self.phase_secs + dt) % 1000.0;
-        if !self.move_with_music {
-            self.bass_env = (self.bass_env - dt * 4.0).max(0.0);
-            self.boom_wave_prog = -1.0;
-            self.boom_wave_strength = 0.0;
+        if !is_playing || !self.move_with_music {
+            // Smoothly return cone & boom wave to dead rest when no music is playing.
+            let decay = (dt * 14.0).min(1.0);
+            self.bass_env += (0.0 - self.bass_env) * decay;
+            if self.bass_env.abs() < 0.002 {
+                self.bass_env = 0.0;
+            }
+            self.boom_wave_strength = (self.boom_wave_strength - dt * 5.0).max(0.0);
+            if self.boom_wave_strength <= 0.002 {
+                self.boom_wave_strength = 0.0;
+                self.boom_wave_prog = -1.0;
+            }
             return;
         }
-        // 136 BPM kick cadence (0.44s/beat) with punchy outward piston excursion & white boom circle.
-        let beat_period = 0.44_f32;
-        let beat_t = (self.phase_secs % beat_period) / beat_period;
-        let target = if beat_t < 0.22 {
-            (beat_t / 0.22).powf(0.65)
-        } else if beat_t < 0.72 {
-            (-((beat_t - 0.22) / 0.50) * 3.1).exp()
-        } else if beat_t < 0.90 {
-            -0.10 * (((beat_t - 0.72) / 0.18) * std::f32::consts::PI).sin()
-        } else {
-            0.0
-        };
-        let active_scale = if is_playing { 1.0 } else { 0.22 };
-        let desired = (target * active_scale).clamp(-0.12, 1.0);
-        let rate = if desired > self.bass_env { 26.0 } else { 11.0 };
-        self.bass_env += (desired - self.bass_env) * (dt * rate).min(1.0);
 
-        if beat_t <= 0.85 {
-            self.boom_wave_prog = (beat_t / 0.85).clamp(0.0, 1.0);
-            let fade_in = (self.boom_wave_prog / 0.10).min(1.0);
-            let fade_out = (1.0 - ((self.boom_wave_prog - 0.24) / 0.76).max(0.0)).powf(1.35);
-            self.boom_wave_strength = fade_in * fade_out * active_scale;
+        self.phase_secs = (self.phase_secs + dt) % 1000.0;
+
+        if let Some(bt) = beat_track {
+            // Real audio-driven woofer excursion from 140 Hz low-passed bass energy at live timestamp!
+            let raw_bass = bt.sample_bass(pos_secs);
+            let shaped_bass = if raw_bass < 0.07 {
+                0.0
+            } else {
+                ((raw_bass - 0.07) / 0.93).powf(1.25).clamp(0.0, 1.0)
+            };
+
+            // Add punchy transient kick lift & launch expanding white boom circle on real detected beats!
+            if let Some((age, period)) = bt.recent_beat_age(pos_secs) {
+                let wave_dur = (period * 0.82).clamp(0.28, 0.56);
+                let kick_attack = if age < 0.055 {
+                    (age / 0.055).powf(0.6)
+                } else {
+                    (-((age - 0.055) / (period * 0.42).max(0.14)) * 2.8).exp()
+                };
+                let target_exc = (shaped_bass * 0.65 + kick_attack * (0.35 + 0.35 * shaped_bass)).clamp(0.0, 1.0);
+                let rate = if target_exc > self.bass_env { 30.0 } else { 12.0 };
+                self.bass_env += (target_exc - self.bass_env) * (dt * rate).min(1.0);
+
+                if age <= wave_dur {
+                    let wp = (age / wave_dur).clamp(0.0, 1.0);
+                    let fade_in = (wp / 0.10).min(1.0);
+                    let fade_out = (1.0 - ((wp - 0.24) / 0.76).max(0.0)).powf(1.35);
+                    self.boom_wave_prog = wp;
+                    self.boom_wave_strength = (fade_in * fade_out * (0.55 + 0.45 * shaped_bass)).clamp(0.0, 1.0);
+                } else {
+                    self.boom_wave_prog = -1.0;
+                    self.boom_wave_strength = 0.0;
+                }
+            } else {
+                let rate = if shaped_bass > self.bass_env { 24.0 } else { 10.0 };
+                self.bass_env += (shaped_bass * 0.75 - self.bass_env) * (dt * rate).min(1.0);
+                self.boom_wave_strength = (self.boom_wave_strength - dt * 4.5).max(0.0);
+                if self.boom_wave_strength <= 0.002 {
+                    self.boom_wave_prog = -1.0;
+                }
+            }
         } else {
-            self.boom_wave_prog = -1.0;
+            // While an uncached remote stream has no local beat profile yet, keep cone calm
+            // (never fake-pump at an unrelated BPM).
+            let decay = (dt * 10.0).min(1.0);
+            self.bass_env += (0.0 - self.bass_env) * decay;
             self.boom_wave_strength = 0.0;
+            self.boom_wave_prog = -1.0;
         }
+    }
+
+    pub fn update_physics(&mut self, dt_secs: f32, is_playing: bool) {
+        self.update_physics_with_audio(dt_secs, is_playing, self.phase_secs, None);
     }
 
     pub fn resolved_cone_tint(&self, album_palette: [[f32; 3]; 3]) -> [f32; 3] {
         match self.color_mode {
-            SpeakerColorMode::Graphite => [0.27, 0.28, 0.30],
+            SpeakerColorMode::Graphite => [0.28, 0.29, 0.31],
             SpeakerColorMode::MatchAlbumArt => {
                 let c = album_palette[0];
                 if (c[0] + c[1] + c[2]) / 3.0 < 0.08 {
-                    [0.36, 0.36, 0.40]
+                    [0.36, 0.37, 0.41]
                 } else {
                     [
                         (c[0] * 0.74 + 0.14).clamp(0.14, 0.90),
@@ -163,8 +209,9 @@ impl SpeakerEngine {
         });
     }
 
-    /// Outer-rim-blended circular status bar at `r = 0.8857` (`0.915 * R_rim`).
-    /// Never draws a conspicuous unlit line ahead of the leading white dot.
+    /// Outer-rim-blended 280° circular status bar at `r = 0.8857` (`0.915 * R_rim`).
+    /// Draws a subtle, rim-blended unplayed track groove across the full 130°..410° sweep
+    /// so the user can see where the track will finish, overlaid by the glowing adaptive elapsed arc.
     pub fn paint_surround_progress_arc(
         painter: &egui::Painter,
         center: Pos2,
@@ -188,6 +235,34 @@ impl SpeakerEngine {
             (track_accent.b() as u16 * 65 / 100 + 92).min(255) as u8,
         );
 
+        // 1. Subtle rim-blended full 280° track bar (clearly shows start at 130° and stop at 410°!).
+        let full_pts: Vec<Pos2> = (0..=96)
+            .map(|i| {
+                let a = (start_deg + sweep_deg * (i as f32 / 96.0)).to_radians();
+                Pos2::new(center.x + a.cos() * r_arc, center.y + a.sin() * r_arc)
+            })
+            .collect();
+        let track_w = (rim_radius * 0.011).max(2.0);
+        // Soft dark recessed channel + subtle muted rim-blended track line
+        painter.add(egui::Shape::line(
+            full_pts.clone(),
+            Stroke::new(track_w + 2.5, Color32::from_rgba_unmultiplied(8, 10, 14, 110)),
+        ));
+        let unplayed_col = Color32::from_rgba_unmultiplied(
+            ((blended_tint.r() as u16 + 150) / 2).min(255) as u8,
+            ((blended_tint.g() as u16 + 150) / 2).min(255) as u8,
+            ((blended_tint.b() as u16 + 160) / 2).min(255) as u8,
+            56,
+        );
+        painter.add(egui::Shape::line(full_pts, Stroke::new(track_w, unplayed_col)));
+        // Subtle rounded end-cap markers at 130° (start) and 410° (end) so stop point is crisp.
+        for cap_deg in [start_deg, start_deg + sweep_deg] {
+            let ca = cap_deg.to_radians();
+            let cp = Pos2::new(center.x + ca.cos() * r_arc, center.y + ca.sin() * r_arc);
+            painter.circle_filled(cp, track_w * 0.58, unplayed_col);
+        }
+
+        // 2. Active track-adaptive played arc (`130° .. end_deg`).
         if p > 0.004 {
             let steps = ((p * 96.0).ceil() as usize).max(4);
             let pts: Vec<Pos2> = (0..=steps)
@@ -198,14 +273,15 @@ impl SpeakerEngine {
                 .collect();
             painter.add(egui::Shape::line(
                 pts.clone(),
-                Stroke::new((rim_radius * 0.028).max(4.0), Color32::from_rgba_unmultiplied(blended_tint.r(), blended_tint.g(), blended_tint.b(), 82)),
+                Stroke::new((rim_radius * 0.028).max(4.0), Color32::from_rgba_unmultiplied(blended_tint.r(), blended_tint.g(), blended_tint.b(), 88)),
             ));
             painter.add(egui::Shape::line(
                 pts,
-                Stroke::new((rim_radius * 0.011).max(2.0), Color32::from_rgba_unmultiplied(core_tint.r(), core_tint.g(), core_tint.b(), 205)),
+                Stroke::new((rim_radius * 0.012).max(2.2), Color32::from_rgba_unmultiplied(core_tint.r(), core_tint.g(), core_tint.b(), 225)),
             ));
         }
 
+        // 3. Leading white circular scrubber bead.
         let ea = end_deg.to_radians();
         let bead = Pos2::new(center.x + ea.cos() * r_arc, center.y + ea.sin() * r_arc);
         let br = (rim_radius * 0.028).max(4.5);
@@ -259,6 +335,7 @@ uniform sampler2D u_album_tex;
 uniform sampler2D u_photo_tex;
 
 const float PI = 3.14159265359;
+const float TAU = 6.28318530718;
 
 void main() {
     float r_base = length(v_uv);
@@ -285,7 +362,6 @@ void main() {
         vec4 p_sample = texture(u_photo_tex, p_uv);
         col = p_sample.rgb;
         alpha = min(alpha, p_sample.a);
-        // Graphite (u_color_mode == 0) keeps the pure neutral studio photograph untouched.
         if (u_color_mode != 0) {
             float c_mask = smoothstep(r_cone_in - 0.008, r_cone_in + 0.014, r)
                          * (1.0 - smoothstep(r_cone_out - 0.014, r_cone_out + 0.008, r));
@@ -293,55 +369,129 @@ void main() {
             vec3 raw_tint = (u_finish == 2)
                 ? (lum / 0.54) * (u_tint * 0.44 + vec3(0.45))
                 : (lum / 0.28) * u_tint * 0.74;
-            // Soft highlight roll-off so pressed-paper ribs & woven threads never blow out.
             vec3 soft_tint = raw_tint / (vec3(1.0) + max(raw_tint - vec3(0.82), vec3(0.0)) * 1.4);
             col = mix(col, clamp(soft_tint, 0.0, 1.0), c_mask * 0.86);
         }
     } else {
-        float key = 0.74 + 0.26 * cos(ang + 2.18);
+        // Android-faithful Simple Speaker (`image_b3985e.png` & `image_b0e243..b0e2d8`):
+        // Stepped gunmetal basket, 8 countersunk Phillips screws, 3D toroidal rubber surround,
+        // and crisp Paper / Diagonal Kevlar Woven / Spun Brushed Aluminum cones.
+        float key = 0.72 + 0.28 * cos(ang + 2.18);
         float cone_t = clamp((r - r_dc) / max(r_cone_out - r_dc, 0.001), 0.0, 1.0);
-        float shade = mix(0.66, 1.08, pow(cone_t, 0.72)) * (1.0 - 0.20 * cos(ang + 2.18) * cone_t);
+        float dish_shade = mix(0.62, 1.08, pow(cone_t, 0.72)) * (1.0 - 0.22 * cos(ang + 2.18) * cone_t);
+
         if (r_base >= r_ring_in) {
-            col = vec3(0.16, 0.165, 0.18) * key;
+            // Stepped matte-gunmetal outer mounting ring with outer chamfer highlight
+            float t_fl = clamp((r_base - r_ring_in) / max(r_rim - r_ring_in, 0.001), 0.0, 1.0);
+            float prof = (t_fl < 0.12)
+                ? mix(0.42, 0.92, t_fl / 0.12)
+                : (t_fl < 0.78 ? (0.90 + 0.12 * sin((t_fl - 0.12) / 0.66 * PI)) : mix(1.06, 0.56, (t_fl - 0.78) / 0.22));
+            vec3 fl_base = vec3(0.155, 0.158, 0.178);
+            col = fl_base * prof * (0.76 + 0.30 * cos(ang + 2.18));
+            float lip_hi = exp(-pow((r_base - (r_rim - 0.011)) / 0.0045, 2.0)) * 0.11 * key;
+            float in_hi  = exp(-pow((r_base - (r_ring_in + 0.007)) / 0.0045, 2.0)) * 0.07 * key;
+            col += vec3(lip_hi + in_hi);
         } else if (r_base >= r_lock) {
-            col = vec3(0.05, 0.055, 0.07);
+            // Dark recessed groove directly under outer screw ring (home of circular status bar)
+            float t_gv = abs(r_base - 0.886) / 0.014;
+            col = vec3(0.032, 0.034, 0.044) * (0.75 + 0.55 * clamp(t_gv, 0.0, 1.0));
         } else if (r >= r_cone_out) {
+            // 3D glossy toroidal rubber roll surround with dual specular highlights & crevice AO
             float t_sr = clamp((r - r_cone_out) / max(r_lock - r_cone_out, 0.001), 0.0, 1.0);
             float torus = sqrt(max(1.0 - pow(t_sr * 2.0 - 1.0, 2.0), 0.0));
-            col = vec3(0.08 + 0.14 * torus * key);
+            float spec1 = pow(max(cos(ang + 2.12), 0.0), 3.2) * pow(torus, 4.0) * 0.20;
+            float spec2 = pow(max(cos(ang - 0.92), 0.0), 4.0) * pow(torus, 5.0) * 0.09;
+            float ao_sr = 0.24 + 0.76 * sin(t_sr * PI);
+            col = vec3(0.095, 0.097, 0.112) * ao_sr * (0.70 + 0.48 * torus * key) + vec3(spec1 + spec2);
+            float crev = exp(-pow((r - (r_cone_out + 0.004)) / 0.007, 2.0)) + exp(-pow((r - (r_lock - 0.004)) / 0.007, 2.0));
+            col *= 1.0 - clamp(crev * 0.65, 0.0, 0.82);
         } else if (r >= r_dc) {
-            vec3 cone_col = (u_finish == 0)
-                ? u_tint * (0.86 + 0.16 * (0.5 + 0.5 * sin(r * 260.0))) * shade
-                : (u_finish == 1)
-                    ? u_tint * mix(0.60, 1.06, 0.5 * (0.5 + 0.5 * cos((uv_s.x * 34.0 + uv_s.y * 34.0) * PI) + 0.5 + 0.5 * cos((uv_s.x * 34.0 - uv_s.y * 34.0) * PI))) * shade
-                    : mix(u_tint, vec3(0.74, 0.75, 0.78), 0.55) * (0.92 + 0.08 * sin(r * 420.0)) * (0.45 * shade + 0.75 * pow(abs(cos(ang * 2.0 + 0.58)), 2.8) * 0.65);
-            col = cone_col;
+            vec3 base_c = (u_color_mode == 0) ? vec3(0.30, 0.31, 0.33) : u_tint;
+            vec3 cone_col;
+            if (u_finish == 0) {
+                // Simple Paper: crisp concentric pressed-paper ribs + organic micro-grain
+                float ribs = 0.5 + 0.5 * sin(r * 255.0);
+                float grain = fract(sin(dot(uv_s * 240.0, vec2(12.9898, 78.233))) * 43758.5453) - 0.5;
+                float tex = 0.85 + 0.16 * ribs + 0.035 * grain;
+                cone_col = base_c * tex * dish_shade * 0.88;
+            } else if (u_finish == 1) {
+                // Simple Woven: authentic diagonal 2x2 over-under Kevlar/carbon twill weave!
+                float cell = 0.036;
+                float wu = (uv_s.x + uv_s.y) / cell;
+                float wv = (uv_s.x - uv_s.y) / cell;
+                float su = 0.5 + 0.5 * cos(wu * TAU);
+                float sv = 0.5 + 0.5 * cos(wv * TAU);
+                float par = sin(wu * PI) * sin(wv * PI);
+                float weave_rel = (par > 0.0) ? (0.58 + 0.50 * pow(su, 0.72)) : (0.48 + 0.44 * pow(sv, 0.72));
+                float fu = fract(wu);
+                float fv = fract(wv);
+                float seam_g = smoothstep(0.0, 0.14, min(fu, 1.0 - fu)) * smoothstep(0.0, 0.14, min(fv, 1.0 - fv));
+                float aniso_w = 0.88 + 0.18 * pow(abs(cos(ang * 2.0 - 0.52)), 2.0);
+                cone_col = base_c * mix(0.42, 1.08, weave_rel * (0.64 + 0.36 * seam_g)) * dish_shade * aniso_w * 0.90;
+            } else {
+                // Simple Brushed Aluminum: fine spun grooves + pronounced metallic bow-tie anisotropy
+                float spun = 0.92 + 0.07 * sin(r * 410.0) + 0.025 * sin(r * 145.0);
+                float bow = pow(abs(cos(ang * 2.0 + 0.56)), 2.8) * 0.52 + pow(abs(cos(ang - 2.35)), 2.2) * 0.14;
+                vec3 metal = (u_color_mode == 0) ? vec3(0.64, 0.65, 0.68) : mix(base_c, vec3(0.76, 0.77, 0.80), 0.52);
+                cone_col = metal * spun * (0.52 * dish_shade + 0.74 * bow) + vec3(bow * 0.12);
+            }
+            float cap_ao = 1.0 - 0.50 * exp(-pow((r - r_dc) / 0.020, 2.0));
+            float out_ao = 1.0 - 0.44 * exp(-pow((r - r_cone_out) / 0.020, 2.0));
+            col = cone_col * cap_ao * out_ao;
         } else {
-            col = vec3(0.10, 0.105, 0.125);
+            // Smooth matte-black convex dust cap dome when no album art is loaded
+            vec2 dn = (uv_s / max(r_dc, 0.001)) * 0.80;
+            float nz = sqrt(max(1.0 - dot(dn, dn), 0.0));
+            float ndl = clamp(dot(vec3(dn, nz), normalize(vec3(-0.45, -0.50, 0.74))), 0.0, 1.0);
+            float dv = 0.075 + 0.095 * pow(ndl, 1.6) + 0.08 * pow(ndl, 12.0);
+            col = vec3(dv, dv * 1.01, dv * 1.05);
         }
+
+        // 8 realistic countersunk metallic Phillips screws on the outer flange (locked to r_base).
         for (int k = 0; k < 8; k++) {
             float sa = radians(22.5 + float(k) * 45.0);
-            vec2 sp = vec2(cos(sa), sin(sa)) * 0.930;
-            float sd = length(v_uv - sp);
+            vec2 sp = vec2(cos(sa), sin(sa)) * 0.934;
+            vec2 dv = v_uv - sp;
+            float sd = length(dv);
             if (sd < 0.036) {
-                float cap = 1.0 - smoothstep(0.022, 0.030, sd);
-                col = mix(col, mix(vec3(0.06), vec3(0.58, 0.60, 0.65), cap), 1.0 - smoothstep(0.026, 0.035, sd));
+                float cs = cos(sa + 0.4);
+                float sn = sin(sa + 0.4);
+                vec2 rd = vec2(dv.x * cs + dv.y * sn, -dv.x * sn + dv.y * cs);
+                float head_m = 1.0 - smoothstep(0.021, 0.027, sd);
+                float rim_m = 1.0 - smoothstep(0.027, 0.035, sd);
+                float spec_s = exp(-dot((dv + vec2(0.006, 0.006)) / 0.013, (dv + vec2(0.006, 0.006)) / 0.013)) * 0.34;
+                float slot_h = (1.0 - smoothstep(0.0026, 0.0046, abs(rd.y))) * (1.0 - smoothstep(0.013, 0.017, abs(rd.x)));
+                float slot_v = (1.0 - smoothstep(0.0026, 0.0046, abs(rd.x))) * (1.0 - smoothstep(0.013, 0.017, abs(rd.y)));
+                float slot = max(slot_h, slot_v);
+                vec3 head_col = (vec3(0.46, 0.48, 0.52) + vec3(spec_s)) * (1.0 - slot * 0.84);
+                vec3 sc_col = mix(vec3(0.04, 0.04, 0.055), head_col, head_m);
+                col = mix(col, sc_col, rim_m);
             }
         }
     }
 
-    if (u_has_art != 0 && r < r_dc + 0.008) {
+    // Center dust cap album art + subtle 3D convex glass shading & dark collar rim.
+    if (u_has_art != 0 && r < r_dc + 0.010) {
         vec2 t_uv = clamp(uv_s / (r_dc * 2.0) + 0.5, 0.0, 1.0);
         t_uv.y = 1.0 - t_uv.y;
-        vec3 art = (u_has_tex != 0) ? texture(u_album_tex, t_uv).rgb : vec3(0.12, 0.12, 0.15);
-        float nz = sqrt(max(1.0 - pow(r / max(r_dc, 0.001), 2.0), 0.0));
-        art *= 0.68 + 0.32 * nz;
-        float seam = smoothstep(r_dc - 0.010, r_dc + 0.006, r);
+        vec2 dn = (uv_s / max(r_dc, 0.001)) * 0.80;
+        float nz = sqrt(max(1.0 - dot(dn, dn), 0.0));
+        float ndl = clamp(dot(vec3(dn, nz), normalize(vec3(-0.45, -0.50, 0.74))), 0.0, 1.0);
+        float dome_spec = pow(ndl, 14.0) * 0.14;
+        vec3 art = (u_has_tex != 0)
+            ? (texture(u_album_tex, t_uv).rgb * (0.66 + 0.34 * nz) + vec3(dome_spec))
+            : vec3(0.08 + 0.08 * pow(ndl, 1.6));
+        float collar = smoothstep(r_dc - 0.012, r_dc - 0.002, r);
+        art = mix(art, vec3(0.05, 0.05, 0.065), collar * 0.88);
+        float seam = smoothstep(r_dc - 0.002, r_dc + 0.008, r);
         col = mix(art, col, seam);
+        float rim_g = exp(-pow((r - (r_dc + 0.003)) / 0.004, 2.0)) * 0.14 * (0.7 + 0.3 * cos(ang + 2.18));
+        col += vec3(rim_g);
     }
 
     col *= 1.0 + 0.06 * max(u_excursion, 0.0) * flex_w;
 
+    // Expanding white boom circle on real song beat hits.
     if (u_boom_p >= 0.0 && u_boom_p <= 1.0 && u_boom_s > 0.0) {
         float ease = 1.0 - pow(1.0 - u_boom_p, 1.65);
         float wr = mix(r_dc * 0.98, r_lock * 1.01, ease);

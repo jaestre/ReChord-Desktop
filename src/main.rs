@@ -178,6 +178,10 @@ enum BgTaskResult {
  rgba: Vec<u8>,
  palette: AdaptivePalette,
  },
+ BeatTrackReady {
+ track_id: String,
+ profile: rechord_pc::audio::beat_tracker::BeatTrackProfile,
+ },
  YtmSearchDone {
  target: SearchTarget,
  label: String,
@@ -365,6 +369,8 @@ struct ReChordApp {
  /// The cached profile photo is loaded once per launch.
  avatar_cache_tried: bool,
  loaded_art_track_id: Option<String>,
+ loaded_beat_track_id: Option<String>,
+ active_beat_profile: Option<rechord_pc::audio::beat_tracker::BeatTrackProfile>,
 
  lyrics: SyncedLyrics,
  lyrics_loading: bool,
@@ -609,6 +615,8 @@ impl ReChordApp {
  ytm_avatar_tex: None,
  avatar_cache_tried: false,
  loaded_art_track_id: None,
+ loaded_beat_track_id: None,
+ active_beat_profile: None,
  lyrics: SyncedLyrics::default(),
  lyrics_loading: false,
  loaded_lyrics_track_id: None,
@@ -2889,6 +2897,9 @@ BgTaskResult::HostTrackResolved {
  if self.loaded_art_track_id.as_deref() != Some(track.id.as_str()) {
  self.spawn_cover_art_load(&track);
  }
+ if self.loaded_beat_track_id.as_deref() != Some(track.id.as_str()) {
+ self.spawn_beat_analysis(&track);
+ }
  let remaining = self
  .player
  .current_index
@@ -2921,6 +2932,31 @@ BgTaskResult::HostTrackResolved {
  track_id: tid,
  lyrics,
  });
+ });
+ }
+
+ fn spawn_beat_analysis(&mut self, track: &TrackEntry) {
+ self.loaded_beat_track_id = Some(track.id.clone());
+ self.active_beat_profile = None;
+ let local_path = track
+ .file_path
+ .as_deref()
+ .map(PathBuf::from)
+ .filter(|p| p.is_file())
+ .or_else(|| {
+ track
+ .stream_url
+ .as_deref()
+ .map(PathBuf::from)
+ .filter(|p| p.is_file())
+ });
+ let Some(path) = local_path else { return; };
+ let tx = self.bg_tx.clone();
+ let tid = track.id.clone();
+ thread::spawn(move || {
+ if let Some(profile) = rechord_pc::audio::beat_tracker::analyze_track_beats(tid.clone(), &path) {
+ let _ = tx.send(BgTaskResult::BeatTrackReady { track_id: tid, profile });
+ }
  });
  }
 
@@ -3275,6 +3311,11 @@ BgTaskResult::HostTrackResolved {
  color_img,
  egui::TextureOptions::LINEAR,
  ));
+ }
+ }
+ BgTaskResult::BeatTrackReady { track_id, profile } => {
+ if self.loaded_beat_track_id.as_deref() == Some(track_id.as_str()) {
+ self.active_beat_profile = Some(profile);
  }
  }
  BgTaskResult::CoverDownloaded { key, result } => {
@@ -4348,7 +4389,13 @@ impl eframe::App for ReChordApp {
  if !self.video_engine.is_active() {
  self.vinyl
  .update_physics(dt, self.player.is_playing, progress_01);
- self.speaker.update_physics(dt, self.player.is_playing);
+ let pos_secs_live = self.player.position_ms() as f32 / 1000.0;
+ self.speaker.update_physics_with_audio(
+ dt,
+ self.player.is_playing,
+ pos_secs_live,
+ self.active_beat_profile.as_ref(),
+ );
  }
 
  // Adaptive GPU-safe frame pacing:
