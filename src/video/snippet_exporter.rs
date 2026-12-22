@@ -19,6 +19,9 @@ const FONT_REGULAR: &[u8] = include_bytes!("../../assets/fonts/Inter-Regular.ttf
 const FONT_DEVANAGARI: &[u8] = include_bytes!("../../assets/fonts/NotoSansDevanagari.ttf");
 const TONEARM_PNG: &[u8] = include_bytes!("../../assets/quality/tonearm_flat.png");
 const FLANGES_MECHANISM_PNG: &[u8] = include_bytes!("../../assets/quality/flanges_mechanism.png");
+const SPEAKER_PHOTO_PAPER_PNG: &[u8] = include_bytes!("../../assets/quality/speaker_photo_paper.png");
+const SPEAKER_PHOTO_WOVEN_PNG: &[u8] = include_bytes!("../../assets/quality/speaker_photo_woven.png");
+const SPEAKER_PHOTO_ALU_PNG: &[u8] = include_bytes!("../../assets/quality/speaker_photo_aluminum.png");
 const RECHORD_ICON_PNG: &[u8] = include_bytes!("../../assets/rechord_icon.png");
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -50,6 +53,14 @@ pub struct SnippetExportRequest {
     /// Tape colour in the snippet's tape-reel frame: false = black, true = brown.
     pub cassette_tape_brown: bool,
     pub photorealistic_tonearm: bool,
+    /// Speaker cone finish: 0 = Paper, 1 = Woven, 2 = Brushed aluminum.
+    pub speaker_cone_finish: usize,
+    /// Speaker color mode: 0 = Graphite, 1 = Match album art, 2 = Custom.
+    pub speaker_color_mode: usize,
+    /// Custom speaker cone color RGB (0.0..=1.0).
+    pub speaker_custom_color: [f32; 3],
+    /// Share framing: true = centered whole speaker; false = zoomed side close-up. Always Single speaker.
+    pub speaker_whole_view: bool,
     pub is_playing: bool,
     pub is_liked: bool,
     pub accent_rgb: [u8; 3],
@@ -1596,7 +1607,7 @@ fn build_story_layers(
             imageops::overlay(&mut full, &fg, 0, 0);
             (bg, Some((wh_tak, Some(wh_sup))), fg, full)
         }
-        SnippetFrameStyle::Poster | SnippetFrameStyle::Speaker => {
+        SnippetFrameStyle::Poster => {
             let curve_y = |x: f32| -> f32 { 968.0 - 252.0 * (x / STORY_WIDTH as f32).powf(1.35) };
             if let Some(src) = art_img {
                 let top_art = imageops::resize(src, STORY_WIDTH, STORY_WIDTH, imageops::FilterType::Lanczos3);
@@ -1634,16 +1645,179 @@ fn build_story_layers(
             (bg, None, fg, full)
         }
         SnippetFrameStyle::Speaker => {
-            let (cx, cy, r_rim) = (STORY_WIDTH as f32 * 0.50, 540.0f32, 445.0f32);
-            draw_aa_disc(&mut bg, cx, cy + 16.0, r_rim + 8.0, Rgba([0, 0, 0, 140]));
-            draw_aa_disc(&mut bg, cx, cy, r_rim, Rgba([36, 38, 46, 255]));
-            draw_aa_disc(&mut bg, cx, cy, r_rim * 0.890, Rgba([24, 25, 30, 255]));
-            draw_aa_disc(&mut bg, cx, cy, r_rim * 0.714, if req.photorealistic_tonearm { Rgba([76, 77, 82, 255]) } else { Rgba([56, 58, 66, 255]) });
-            draw_aa_ring(&mut bg, cx, cy, r_rim * 0.818, 6.0, Rgba([224, 204, 246, 225]));
-            for k in 0..8 { let a = (22.5 + k as f32 * 45.0).to_radians(); draw_aa_disc(&mut bg, cx + a.cos() * (r_rim * 0.930), cy + a.sin() * (r_rim * 0.930), 12.0, Rgba([88, 92, 102, 255])); }
-            let r_dc = r_rim * 0.327;
-            if let Some(src) = art_img { let d = (r_dc * 2.0).ceil().max(4.0) as u32; imageops::overlay(&mut bg, &imageops::resize(src, d, d, imageops::FilterType::Lanczos3), (cx - r_dc).round() as i64, (cy - r_dc).round() as i64); }
-            draw_aa_ring(&mut bg, cx, cy, r_dc, 4.0, Rgba([18, 19, 23, 255]));
+            // Android-parity Single Speaker framing:
+            // Whole (`true`) -> centered 1064 px quad (95.4% W outer rim);
+            // Close-up (`false`) -> zoomed 1618 px quad cropped to the left side.
+            let (quad_d, cx, cy) = if req.speaker_whole_view {
+                (1064.0f32, STORY_WIDTH as f32 * 0.50, 536.0f32)
+            } else {
+                (1618.0f32, 256.0f32, 630.0f32)
+            };
+            let half_q = quad_d * 0.5;
+            let r_rim = half_q * 0.968;
+            let r_ring_in = half_q * 0.900;
+            let r_lock = half_q * 0.876;
+            let r_cone_out = half_q * 0.714;
+            let r_cone_in = half_q * 0.336;
+            let r_dc = half_q * 0.319;
+            draw_aa_disc(&mut bg, cx, cy + 16.0, r_rim + 10.0, Rgba([0, 0, 0, 140]));
+
+            let cone_tint: [f32; 3] = match req.speaker_color_mode {
+                0 => [0.27, 0.28, 0.30],
+                2 => req.speaker_custom_color,
+                _ => [
+                    (req.accent_rgb[0] as f32 / 255.0 * 0.74 + 0.14).clamp(0.14, 0.90),
+                    (req.accent_rgb[1] as f32 / 255.0 * 0.74 + 0.14).clamp(0.14, 0.90),
+                    (req.accent_rgb[2] as f32 / 255.0 * 0.74 + 0.16).clamp(0.14, 0.92),
+                ],
+            };
+
+            let photo_loaded = if req.photorealistic_tonearm {
+                let raw = match req.speaker_cone_finish {
+                    1 => SPEAKER_PHOTO_WOVEN_PNG,
+                    2 => SPEAKER_PHOTO_ALU_PNG,
+                    _ => SPEAKER_PHOTO_PAPER_PNG,
+                };
+                image::load_from_memory(raw).ok().map(|im| {
+                    let side = quad_d.round() as u32;
+                    im.resize_exact(side, side, imageops::FilterType::Lanczos3).to_rgba8()
+                })
+            } else {
+                None
+            };
+
+            if let Some(photo_sp) = photo_loaded {
+                let side = photo_sp.width();
+                let ox = (cx - half_q).round() as i32;
+                let oy = (cy - half_q).round() as i32;
+                for sy in 0..side {
+                    let dy_px = sy as f32 - half_q;
+                    let py = oy + sy as i32;
+                    if py < 0 || py >= STORY_HEIGHT as i32 { continue; }
+                    for sx in 0..side {
+                        let px = ox + sx as i32;
+                        if px < 0 || px >= STORY_WIDTH as i32 { continue; }
+                        let mut p = *photo_sp.get_pixel(sx, sy);
+                        if p[3] == 0 { continue; }
+                        if req.speaker_color_mode != 0 {
+                            let dx_px = sx as f32 - half_q;
+                            let r_px = dx_px.hypot(dy_px);
+                            if r_px > r_cone_in && r_px < r_cone_out {
+                                let lum = (0.299 * p[0] as f32 + 0.587 * p[1] as f32 + 0.114 * p[2] as f32) / 255.0;
+                                let c_in = ((r_px - r_cone_in) / 14.0).clamp(0.0, 1.0);
+                                let c_out = ((r_cone_out - r_px) / 14.0).clamp(0.0, 1.0);
+                                let w = c_in * c_out * 0.86;
+                                for ch in 0..3 {
+                                    let raw_t = if req.speaker_cone_finish == 2 {
+                                        (lum / 0.54) * (cone_tint[ch] * 0.44 + 0.45)
+                                    } else {
+                                        (lum / 0.28) * cone_tint[ch] * 0.74
+                                    };
+                                    let soft_t = raw_t / (1.0 + (raw_t - 0.82).max(0.0) * 1.4);
+                                    let orig = p[ch] as f32 / 255.0;
+                                    p[ch] = ((orig * (1.0 - w) + soft_t.clamp(0.0, 1.0) * w) * 255.0).round().clamp(0.0, 255.0) as u8;
+                                }
+                            }
+                        }
+                        blend_px(&mut bg, px, py, p);
+                    }
+                }
+            } else {
+                // Crisp Simple 2D Vector speaker matching the exact 8-screw geometry.
+                draw_aa_disc(&mut bg, cx, cy, r_rim, Rgba([44, 46, 52, 255]));
+                draw_aa_disc(&mut bg, cx, cy, r_ring_in, Rgba([15, 16, 20, 255]));
+                draw_aa_disc(&mut bg, cx, cy, r_lock, Rgba([28, 30, 36, 255]));
+                let cone_base = if req.speaker_cone_finish == 2 {
+                    Rgba([
+                        ((cone_tint[0] * 0.45 + 0.46) * 255.0).clamp(0.0, 255.0) as u8,
+                        ((cone_tint[1] * 0.45 + 0.47) * 255.0).clamp(0.0, 255.0) as u8,
+                        ((cone_tint[2] * 0.45 + 0.49) * 255.0).clamp(0.0, 255.0) as u8,
+                        255,
+                    ])
+                } else {
+                    Rgba([
+                        (cone_tint[0] * 185.0).clamp(0.0, 255.0) as u8,
+                        (cone_tint[1] * 185.0).clamp(0.0, 255.0) as u8,
+                        (cone_tint[2] * 185.0).clamp(0.0, 255.0) as u8,
+                        255,
+                    ])
+                };
+                draw_aa_disc(&mut bg, cx, cy, r_cone_out, cone_base);
+                for k in 0..8 {
+                    let a = (22.5 + k as f32 * 45.0).to_radians();
+                    let sx = cx + a.cos() * (half_q * 0.930);
+                    let sy = cy + a.sin() * (half_q * 0.930);
+                    draw_aa_disc(&mut bg, sx, sy, 13.0, Rgba([16, 17, 20, 255]));
+                    draw_aa_disc(&mut bg, sx, sy, 10.0, Rgba([96, 100, 110, 255]));
+                }
+            }
+
+            // Circular album art dust cap (clipped strictly to circle r_dc).
+            if let Some(src) = art_img {
+                let d = (r_dc * 2.0).ceil().max(4.0) as u32;
+                let cap = imageops::resize(src, d, d, imageops::FilterType::Lanczos3);
+                let ox = (cx - r_dc).round() as i32;
+                let oy = (cy - r_dc).round() as i32;
+                for sy in 0..d {
+                    let py = oy + sy as i32;
+                    if py < 0 || py >= STORY_HEIGHT as i32 { continue; }
+                    for sx in 0..d {
+                        let px = ox + sx as i32;
+                        if px < 0 || px >= STORY_WIDTH as i32 { continue; }
+                        let dist = (sx as f32 + 0.5 - r_dc).hypot(sy as f32 + 0.5 - r_dc);
+                        let cov = (r_dc - dist + 0.7).clamp(0.0, 1.0);
+                        if cov > 0.0 {
+                            let mut p = *cap.get_pixel(sx, sy);
+                            p[3] = (p[3] as f32 * cov).round() as u8;
+                            blend_px(&mut bg, px, py, p);
+                        }
+                    }
+                }
+            } else {
+                draw_aa_disc(&mut bg, cx, cy, r_dc, Rgba([24, 25, 30, 255]));
+            }
+            draw_aa_ring(&mut bg, cx, cy, r_dc, 5.0, Rgba([16, 17, 22, 255]));
+
+            // Track-adaptive circular outer-ring status bar (r = 0.8857 * half_q, 130° -> 410° CW, zero unlit line ahead).
+            let r_arc = half_q * 0.8857;
+            let p_clamped = req.progress_01.clamp(0.0, 1.0);
+            let end_deg = 130.0 + p_clamped * 280.0;
+            let ac_r = req.accent_rgb[0];
+            let ac_g = req.accent_rgb[1];
+            let ac_b = req.accent_rgb[2];
+            if p_clamped > 0.004 {
+                let steps = ((p_clamped * 120.0).ceil() as usize).max(4);
+                let mut prev_pt = (
+                    cx + 130.0f32.to_radians().cos() * r_arc,
+                    cy + 130.0f32.to_radians().sin() * r_arc,
+                );
+                let halo_col = Rgba([
+                    ((ac_r as u16 * 82 + 46 * 18) / 100).min(255) as u8,
+                    ((ac_g as u16 * 82 + 46 * 18) / 100).min(255) as u8,
+                    ((ac_b as u16 * 82 + 54 * 18) / 100).min(255) as u8,
+                    92,
+                ]);
+                let core_col = Rgba([
+                    (ac_r as u16 * 65 / 100 + 92).min(255) as u8,
+                    (ac_g as u16 * 65 / 100 + 92).min(255) as u8,
+                    (ac_b as u16 * 65 / 100 + 92).min(255) as u8,
+                    215,
+                ]);
+                for i in 1..=steps {
+                    let a = (130.0 + (end_deg - 130.0) * (i as f32 / steps as f32)).to_radians();
+                    let next_pt = (cx + a.cos() * r_arc, cy + a.sin() * r_arc);
+                    draw_aa_segment(&mut bg, prev_pt.0, prev_pt.1, next_pt.0, next_pt.1, 12.0, halo_col);
+                    draw_aa_segment(&mut bg, prev_pt.0, prev_pt.1, next_pt.0, next_pt.1, 5.0, core_col);
+                    prev_pt = next_pt;
+                }
+            }
+            let ea = end_deg.to_radians();
+            let (bx, by) = (cx + ea.cos() * r_arc, cy + ea.sin() * r_arc);
+            let br = (half_q * 0.028).max(12.0);
+            draw_aa_disc(&mut bg, bx, by + 2.5, br * 1.15, Rgba([0, 0, 0, 145]));
+            draw_aa_disc(&mut bg, bx, by, br, Rgba([248, 246, 255, 255]));
+            draw_aa_ring(&mut bg, bx, by, br, 2.5, Rgba([ac_r, ac_g, ac_b, 200]));
+
             draw_player_chrome_and_text(&mut fg, req);
             let mut full = bg.clone();
             imageops::overlay(&mut full, &fg, 0, 0);
@@ -1718,6 +1892,10 @@ pub fn compose_story_card_rgba(
         cassette_full_art: false,
         cassette_tape_brown: false,
         photorealistic_tonearm: false,
+        speaker_cone_finish: 0,
+        speaker_color_mode: 1,
+        speaker_custom_color: [0.48, 0.52, 0.71],
+        speaker_whole_view: true,
         is_playing: true,
         is_liked: false,
         accent_rgb: [226, 98, 92],

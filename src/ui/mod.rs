@@ -92,104 +92,18 @@ pub fn layout_menu(
 /// Extended Switch-layout dropdown: the three playback faces (Vinyl, Poster,
 /// Cassette) with the Cassette face modes - Spools (partial art) and Full Art -
 /// nested underneath Cassette.
+/// Flat 4-face Switch-layout dropdown (Vinyl, Poster, Tape reel, Speaker).
+/// Tape reel appearance options now live exclusively in Settings -> Customize Tape reel.
 pub fn layout_menu_with_cassette_mode(
     ui: &egui::Ui,
     popup_id: egui::Id,
     button_resp: &egui::Response,
     current: PlayerLayout,
-    cassette_full_art: bool,
+    _cassette_full_art: bool,
     fill: egui::Color32,
     accent: egui::Color32,
 ) -> Option<(PlayerLayout, Option<bool>)> {
-    let theme_t = crate::ui::theme::theme_tokens(ui.ctx());
-    if button_resp.clicked() {
-        ui.memory_mut(|m| m.toggle_popup(popup_id));
-    }
-    let mut picked = None;
-    egui::popup_below_widget(
-        ui,
-        popup_id,
-        button_resp,
-        egui::popup::PopupCloseBehavior::CloseOnClickOutside,
-        |ui| {
-            crate::ui::glass_shell::show_modal_glass_body(ui, 12, egui::Margin::same(6), |ui| {
-                ui.set_min_width(172.0);
-                for (label, lay) in [
-                    ("Vinyl", PlayerLayout::Vinyl),
-                    ("Poster", PlayerLayout::Poster),
-                    ("Tape reel", PlayerLayout::Cassette),
-                        ("Speaker", PlayerLayout::Speaker),
-                ] {
-                    let active = current == lay;
-                    let (r, rsp) = ui.allocate_exact_size(
-                        egui::Vec2::new(ui.available_width(), 30.0),
-                        egui::Sense::click(),
-                    );
-                    let p = ui.painter();
-                    if active || rsp.hovered() {
-                        p.rect_filled(
-                            r,
-                            egui::CornerRadius::same(7),
-                            if active { accent.gamma_multiply(0.28) } else { fill.gamma_multiply(1.32) },
-                        );
-                        if active {
-                            p.rect_stroke(r, egui::CornerRadius::same(7), egui::Stroke::new(1.0, accent), egui::StrokeKind::Inside);
-                        }
-                    }
-                    p.text(
-                        egui::Pos2::new(r.left() + 10.0, r.center().y),
-                        egui::Align2::LEFT_CENTER,
-                        label,
-                        egui::FontId::proportional(12.5),
-                        if active { accent } else { theme_t.text_primary },
-                    );
-                    if active {
-                        p.circle_filled(egui::Pos2::new(r.right() - 12.0, r.center().y), 3.0, accent);
-                    }
-                    if rsp.clicked() {
-                        picked = Some((lay, None));
-                    }
-                    // Nest the two cassette face modes under Cassette.
-                    if lay == PlayerLayout::Cassette {
-                        for (fa, sub) in [(false, "Reel"), (true, "Full Art")] {
-                            let sub_active = current == PlayerLayout::Cassette && cassette_full_art == fa;
-                            let (sr, ssp) = ui.allocate_exact_size(
-                                egui::Vec2::new(ui.available_width(), 24.0),
-                                egui::Sense::click(),
-                            );
-                            let p = ui.painter();
-                            let text_r = sr.shrink2(egui::vec2(18.0, 0.0));
-                            if sub_active || ssp.hovered() {
-                                p.rect_filled(
-                                    text_r,
-                                    egui::CornerRadius::same(6),
-                                    if sub_active { accent.gamma_multiply(0.20) } else { fill.gamma_multiply(1.32) },
-                                );
-                            }
-                            p.text(
-                                egui::Pos2::new(text_r.left() + 8.0, sr.center().y),
-                                egui::Align2::LEFT_CENTER,
-                                sub,
-                                egui::FontId::proportional(11.5),
-                                if sub_active { accent } else { theme_t.text_secondary },
-                            );
-                            if sub_active {
-                                p.circle_filled(egui::Pos2::new(text_r.right() - 10.0, sr.center().y), 2.5, accent);
-                            }
-                            if ssp.clicked() {
-                                picked = Some((PlayerLayout::Cassette, Some(fa)));
-                            }
-                        }
-                        ui.add_space(2.0);
-                    }
-                }
-            });
-        },
-    );
-    if picked.is_some() {
-        ui.memory_mut(|m| m.close_popup());
-    }
-    picked
+    layout_menu(ui, popup_id, button_resp, current, fill, accent).map(|lay| (lay, None))
 }
 
 /// v1.08b: circular glass icon button shared by the nav header and the

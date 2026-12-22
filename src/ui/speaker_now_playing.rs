@@ -112,9 +112,8 @@ pub fn show_speaker_now_playing(
             }
         }
         if idx == 0 {
-            if let Some((lay, full_opt)) = crate::ui::layout_menu_with_cassette_mode(ui, ui.id().with("spk_layout_popup"), &resp, crate::ui::PlayerLayout::Speaker, meta.cassette_full_art, palette.button_fill, palette.accent) {
+            if let Some(lay) = crate::ui::layout_menu(ui, ui.id().with("spk_layout_popup"), &resp, crate::ui::PlayerLayout::Speaker, palette.button_fill, palette.accent) {
                 actions.set_layout = Some(lay);
-                actions.set_cassette_full_art = full_opt;
             }
         }
     }
