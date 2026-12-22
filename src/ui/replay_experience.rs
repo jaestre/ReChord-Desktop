@@ -1117,7 +1117,7 @@ pub fn show_top_picks_shelf(
 
     ui.horizontal(|ui| {
         ui.label(
-            egui::RichText::new("TOP PICKS FOR YOU · TASTE ENGINE")
+            egui::RichText::new("TOP PICKS FOR YOU")
                 .size(12.0)
                 .strong()
                 .color(Color32::from_gray(175)),

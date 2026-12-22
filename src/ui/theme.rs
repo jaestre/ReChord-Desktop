@@ -320,3 +320,5 @@ pub fn paint_rechord_logo(painter: &egui::Painter, center: egui::Pos2, radius: f
         painter.rect_filled(egui::Rect::from_center_size(egui::Pos2::new(x, center.y), egui::Vec2::new(radius * 0.20, radius * *h)), egui::CornerRadius::same(1), *col);
     }
 }
+
+pub fn theme_tokens_current_or_default(painter: &egui::Painter) -> UiThemeTokens { theme_tokens(painter.ctx()) }

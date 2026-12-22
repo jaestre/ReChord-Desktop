@@ -3,18 +3,19 @@ pub mod bottom_bar; pub mod explore_view; pub mod glass_renderer; pub mod glass_
 pub mod listen_together_modal; pub mod now_playing_layout; pub mod overflow_menu; pub mod peq_panel; pub mod poster_layout;
 pub mod replay_experience;
 pub mod right_drawer; pub mod search_view; pub mod settings_view; pub mod setup_view; pub mod theme;
-pub mod video_player_view; pub mod vinyl_appearance_view; pub mod vinyl_now_playing;
+pub mod speaker_appearance_view; pub mod speaker_now_playing; pub mod speaker_renderer; pub mod video_player_view; pub mod vinyl_appearance_view; pub mod vinyl_now_playing;
 pub mod vinyl_renderer; pub mod ytm_view;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum PlayerLayout { Vinyl, Poster, Cassette }
+pub enum PlayerLayout { Vinyl, Poster, Cassette, Speaker }
 impl PlayerLayout {
-    /// Cycles Vinyl -> Poster -> Cassette -> Vinyl.
+    /// Cycles Vinyl -> Poster -> Tape reel (Cassette) -> Speaker -> Vinyl.
     pub fn toggle(self) -> Self {
         match self {
             Self::Vinyl => Self::Poster,
             Self::Poster => Self::Cassette,
-            Self::Cassette => Self::Vinyl,
+            Self::Cassette => Self::Speaker,
+            Self::Speaker => Self::Vinyl,
         }
     }
 }
@@ -47,6 +48,7 @@ pub fn layout_menu(
                         ("Vinyl", PlayerLayout::Vinyl),
                         ("Poster", PlayerLayout::Poster),
                         ("Tape reel", PlayerLayout::Cassette),
+                        ("Speaker", PlayerLayout::Speaker),
                     ] {
                         let active = current == lay;
                         let (r, rsp) = ui.allocate_exact_size(
@@ -116,6 +118,7 @@ pub fn layout_menu_with_cassette_mode(
                     ("Vinyl", PlayerLayout::Vinyl),
                     ("Poster", PlayerLayout::Poster),
                     ("Tape reel", PlayerLayout::Cassette),
+                        ("Speaker", PlayerLayout::Speaker),
                 ] {
                     let active = current == lay;
                     let (r, rsp) = ui.allocate_exact_size(
