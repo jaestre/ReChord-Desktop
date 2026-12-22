@@ -13,7 +13,7 @@
 
 use egui::{Pos2, Rect, Vec2};
 
-/// Exact measured ratios of the `2720x1530` (`16:9`) cassette mechanism cut-out (`flanges.png`):
+/// Exact measured ratios of the `2720x1530` (`16:9`) cassette mechanism cut-out (`reference_assets/flanges.png`):
 /// - Spools horizontal span: left outer edge `745 - 470 = 275.0`, right outer edge `1934 + 470 = 2404.0`
 ///   -> width = `2129.0 / 2720.0`, visual two-spool center = `1339.5 / 2720.0 = 0.4924632`.
 /// - Opaque mechanism vertical span: top roller `y = 139.0` to bottom head assembly `y = 1482.0`

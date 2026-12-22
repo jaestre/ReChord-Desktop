@@ -1,6 +1,0 @@
-This is the portable build of ReChord Desktop.
-
-While this file (portable.txt) sits next to the rechord binary, ReChord keeps its settings,
-library database, Peace PEQ presets, downloads, and caches in the "data" folder here.
-
-Delete portable.txt to use the standard profile location (~/.config/ReChordPC) instead.

@@ -60,8 +60,8 @@ use rechord_pc::ui::vinyl_renderer::{
 use rechord_pc::ui::{AppTab, NavHeader, PlayerLayout};
 use rechord_pc::video::VideoPlaybackEngine;
 
-/// v1.08b nav artwork: the official crate glyph sheet (`assets/icon/libary.png`)
-/// extracted to `glyphs/library_crate_{master_512,64,32}.png`. The side rail
+/// v1.08b nav artwork: the official crate glyph sheet extracted to
+/// `glyphs/library_crate_{64,32}.png`. The side rail
 /// uses the 64px UI-button glyph and the mobile tab bar the 32px toolbar glyph;
 /// both carry their own alpha so the loader keeps the crate intact and tints it
 /// with the active/inactive nav colour.

@@ -9,7 +9,7 @@
 </p>
 
 <p align="center">
-  <b>Windows</b> · <b>GPL-3.0</b> · <b>v1.10</b>
+  <b>Windows</b> · <b>GPL-3.0</b> · <b>v1.14</b>
 </p>
 
 > ReChord Desktop is an independent, unofficial client. It is not affiliated with, endorsed by, or
@@ -18,15 +18,15 @@
 
 ## Releases
 
-**v1.10 is the only available release.** Download it from the
-[Releases page](https://github.com/jaestre/ReChord-Desktop/releases/tag/v1.10). There are no older
-releases to download - v1.06, v1.07a, v1.08, v1.08b and v1.09 were retired.
+**v1.14 is the current release.** Download it from the
+[Releases page](https://github.com/jaestre/ReChord-Desktop/releases/tag/v1.14), and read the
+[full release notes](RELEASE_NOTES.md). Older builds are retired.
 
 ## What it is
 
 ReChord Desktop is a native Windows music player with a bit-perfect audio path, a Hi-Res media
 library, TIDAL add-on support, YouTube Music integration, synced lyrics, Listen Together rooms and
-two UI shells (Classic desktop and Mobile) you can switch between in Settings.
+two UI shells (Windows and Android) you can switch between in Settings.
 
 ## Features
 
@@ -44,9 +44,10 @@ two UI shells (Classic desktop and Mobile) you can switch between in Settings.
 - Downloads from TIDAL/YTM land in the library folder you choose.
 
 **Player UI**
-- Now Playing with Vinyl and Poster skins, groove-drag seeking, a 100-song non-repeat Smart Shuffle and an exact unshuffle.
+- Now Playing with Vinyl, Poster and Tape reel skins, groove-drag seeking, a 100-song non-repeat Smart Shuffle and an exact unshuffle.
+- Share 9:16 story snippets with live vinyl/tape artwork, frame styles and source labels.
 - Play Queue with the Video Radio chain, draggable lyrics drawer with blur-focus, synced lyrics with CJK romanisation.
-- Classic and Mobile shells, switched in Settings → Appearance (the UI relaunches; the queue keeps playing).
+- Windows and Android shells, switched in Settings → Appearance (the UI relaunches; the queue keeps playing).
 
 **Extras**
 - Listen Together rooms over the BitChord relay protocol.
@@ -55,7 +56,7 @@ two UI shells (Classic desktop and Mobile) you can switch between in Settings.
 
 ## Install
 
-Download `ReChord-PC-v1.10.exe` from the [v1.10 release](https://github.com/jaestre/ReChord-Desktop/releases/tag/v1.10) and run it on Windows 10/11. No installer is required.
+Download `ReChord-PC-v1.14.exe` from the [v1.14 release](https://github.com/jaestre/ReChord-Desktop/releases/tag/v1.14) and run it on Windows 10/11. No installer is required.
 
 ## Build from source
 
@@ -67,8 +68,7 @@ cargo build --release
 
 The output is `target\release\rechord.exe`.
 
-> **Note:** the animated spinner asset `Loading.gif` is intentionally not distributed in this
-> repository; it must be placed in `src\` before a source build will compile.
+> The animated spinner asset `src/Loading.gif` is tracked, so a source build works out of the box.
 
 ## Credits
 

@@ -1005,7 +1005,7 @@ pub const CASSETTE_TAPE_MIN_R: f32 = 0.36;
 
 /// Wound-tape radii `(left, right)` for a track progress. Tape volume is
 /// conserved (`left^2 + right^2` is constant), so the left spool empties
-/// exactly as the right one fills - the behaviour shown in Spool.gif.
+/// exactly as the right one fills - the behaviour shown in `reference_assets/Spool.gif`.
 pub fn cassette_spool_radii(progress: f32) -> (f32, f32) {
     let p = progress.clamp(0.0, 1.0);
     let t = p * std::f32::consts::FRAC_PI_2;

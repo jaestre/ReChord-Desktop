@@ -21,8 +21,8 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
 
-      # The animated spinner asset is not tracked in this repository; a tiny
-      # valid GIF keeps compile-time `include_bytes!` and the decoder test happy.
+      # The animated spinner asset is tracked; this fallback keeps older
+      # checkouts compiling and the decoder test happy.
       - name: Placeholder spinner asset
         shell: bash
         run: |
