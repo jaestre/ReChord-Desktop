@@ -122,6 +122,14 @@ pub struct AppConfig {
     pub release_exclusive_on_pause: bool,
     pub per_dac_volume: HashMap<String, f32>,
     pub dac_lead_in_silence_ms: u32,
+    #[serde(default)]
+    pub dsd_transition_mode: crate::audio::dsd::DsdTransitionMode,
+    #[serde(default)]
+    pub dsd_lpf_cutoff: crate::audio::dsd::DsdLowPassCutoff,
+    #[serde(default)]
+    pub dsd_gain_db: crate::audio::dsd::DsdGainDb,
+    #[serde(default)]
+    pub dsp_intersample_headroom_3db: bool,
     pub vinyl_full_disc_mode: bool,
     pub vinyl_finish_index: usize,
     pub vinyl_color_mode_index: usize,
@@ -252,7 +260,12 @@ impl Default for AppConfig {
     fn default() -> Self {
         Self {
             active_device_id: None, prefer_exclusive_usb: true, release_exclusive_on_pause: true,
-            per_dac_volume: HashMap::new(), dac_lead_in_silence_ms: 400, vinyl_full_disc_mode: true,
+            per_dac_volume: HashMap::new(), dac_lead_in_silence_ms: 400,
+            dsd_transition_mode: crate::audio::dsd::DsdTransitionMode::HybridSmart,
+            dsd_lpf_cutoff: crate::audio::dsd::DsdLowPassCutoff::Hz30k,
+            dsd_gain_db: crate::audio::dsd::DsdGainDb::Db6,
+            dsp_intersample_headroom_3db: false,
+            vinyl_full_disc_mode: true,
             vinyl_finish_index: 12, vinyl_color_mode_index: 0, vinyl_custom_color: [0.35, 0.24, 0.72],
             layout_is_poster: false, layout_is_cassette: false, layout_is_speaker: false, speaker_cone_finish_index: 0, speaker_color_mode_index: 1, speaker_custom_color: [0.48, 0.52, 0.71], speaker_whole_view: true, speaker_move_with_music: true, speaker_dual_output: false, photorealistic_playback: false, cassette_full_art: false, cassette_tape_brown: false, unfolding_vinyl_sleeves: false, desktop_star_rating_bar: false, lyrics_offset_ms: 0, romanize_cjk_lyrics: true,
             library_sort_mode: LibrarySortMode::TitleAsc, listen_together_enabled: true,

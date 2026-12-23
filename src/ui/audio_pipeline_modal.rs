@@ -14,14 +14,8 @@ pub fn show_audio_pipeline_modal(ctx: &egui::Context, open: &mut bool, snap: &Pi
         .collapsible(false)
         .resizable(false)
         .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
-        .fixed_size(Vec2::new(450.0, 595.0))
-        .frame(
-            egui::Frame::window(&ctx.style())
-                .fill(Color32::TRANSPARENT)
-                .stroke(Stroke::NONE)
-                .corner_radius(CornerRadius::same(22))
-                .inner_margin(Margin::ZERO),
-        )
+        .fixed_size(Vec2::new(460.0, 650.0))
+        .frame(egui::Frame::NONE)
         .show(ctx, |ui| {
             crate::ui::glass_shell::show_modal_glass_body(ui, 22, Margin::same(20), |ui| {
             ui.vertical_centered(|ui| {
@@ -111,7 +105,8 @@ pub fn show_audio_pipeline_modal(ctx: &egui::Context, open: &mut bool, snap: &Pi
             ui.add_space(14.0);
 
             egui::ScrollArea::vertical()
-                .max_height(320.0)
+                .max_height(385.0)
+                .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded)
                 .show(ui, |ui| {
                     draw_pipeline_node(
                         ui,
@@ -129,7 +124,11 @@ pub fn show_audio_pipeline_modal(ctx: &egui::Context, open: &mut bool, snap: &Pi
                             ),
                             (
                                 "Sample Rate",
-                                format!("{:.1} kHz", snap.source_sample_rate as f32 / 1000.0),
+                                if snap.source_bit_depth == Some(1) || snap.source_sample_rate >= 2_700_000 {
+                                    format!("{:.2} MHz (1-bit DSD)", snap.source_sample_rate as f64 / 1_000_000.0)
+                                } else {
+                                    format!("{:.1} kHz", snap.source_sample_rate as f32 / 1000.0)
+                                },
                             ),
                             ("PCM Data Rate", format!("{} kbps", snap.pcm_data_rate_kbps())),
                             (

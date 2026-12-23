@@ -1,5 +1,6 @@
+use std::collections::VecDeque;
 use std::fs::File;
-use std::io::{Read, Seek, SeekFrom};
+use std::io::{BufReader, Read, Seek, SeekFrom};
 use std::path::Path;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -14,11 +15,11 @@ pub enum DsdRate {
 impl DsdRate {
     pub fn from_bit_rate(hz: u32) -> Option<Self> {
         match hz {
-            2_700_000..=2_950_000 => Some(Self::Dsd64),
-            5_400_000..=5_900_000 => Some(Self::Dsd128),
-            10_800_000..=11_800_000 => Some(Self::Dsd256),
-            21_600_000..=23_500_000 => Some(Self::Dsd512),
-            43_200_000..=47_000_000 => Some(Self::Dsd1024),
+            2_700_000..=3_200_000 => Some(Self::Dsd64),
+            5_400_000..=6_300_000 => Some(Self::Dsd128),
+            10_800_000..=12_600_000 => Some(Self::Dsd256),
+            21_600_000..=25_200_000 => Some(Self::Dsd512),
+            43_200_000..=50_400_000 => Some(Self::Dsd1024),
             _ => None,
         }
     }
@@ -33,48 +34,32 @@ impl DsdRate {
         }
     }
 
-    pub fn nominal_bit_rate_hz(self) -> u32 {
+    pub fn multiplier_x64(self) -> u32 {
         match self {
-            Self::Dsd64 => 2_822_400,
-            Self::Dsd128 => 5_644_800,
-            Self::Dsd256 => 11_289_600,
-            Self::Dsd512 => 22_579_200,
-            Self::Dsd1024 => 45_158_400,
-        }
-    }
-
-    /// Standard DoP v1.1 PCM carrier sample rate (`bit_rate / 16`).
-    pub fn dop_carrier_hz(self) -> u32 {
-        self.nominal_bit_rate_hz() / 16
-    }
-
-    /// Integer decimation factor into `352_800 Hz` (DXD) for seamless mixed-format clocks.
-    pub fn decimation_factor_to_352k(self) -> usize {
-        match self {
-            Self::Dsd64 => 8,
-            Self::Dsd128 => 16,
-            Self::Dsd256 => 32,
-            Self::Dsd512 => 64,
-            Self::Dsd1024 => 128,
+            Self::Dsd64 => 1,
+            Self::Dsd128 => 2,
+            Self::Dsd256 => 4,
+            Self::Dsd512 => 8,
+            Self::Dsd1024 => 16,
         }
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum DsdTransitionMode {
-    /// Default for mixed PCM+DSD libraries: native PCM when possible, DoP up to DAC ceiling
-    /// (with PEQ bypassed), and 64-bit DSD->PCM for DSD512/DSD1024 or active PEQ.
     HybridSmart,
-    /// Locks output clock at DXD (`352.8 kHz` / `176.4 kHz` fallback) for 0 ms gapless
-    /// across alternating PCM and DSD64..DSD1024 with continuous 64-bit PEQ.
     UnifiedSeamless,
-    /// Strict hardware passthrough (DoP where supported); no automatic PCM decimation.
     StrictNativeDirect,
+}
+
+impl Default for DsdTransitionMode {
+    fn default() -> Self {
+        Self::HybridSmart
+    }
 }
 
 impl DsdTransitionMode {
     pub const ALL: [Self; 3] = [Self::HybridSmart, Self::UnifiedSeamless, Self::StrictNativeDirect];
-
     pub fn label(self) -> &'static str {
         match self {
             Self::HybridSmart => "Hybrid Smart",
@@ -84,10 +69,16 @@ impl DsdTransitionMode {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum DsdLowPassCutoff {
     Hz30k,
     Hz50k,
+}
+
+impl Default for DsdLowPassCutoff {
+    fn default() -> Self {
+        Self::Hz30k
+    }
 }
 
 impl DsdLowPassCutoff {
@@ -99,11 +90,17 @@ impl DsdLowPassCutoff {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum DsdGainDb {
     Db0,
     Db3,
     Db6,
+}
+
+impl Default for DsdGainDb {
+    fn default() -> Self {
+        Self::Db6
+    }
 }
 
 impl DsdGainDb {
@@ -122,6 +119,17 @@ pub enum DsdContainer {
     Dff,
 }
 
+#[derive(Debug, Default, Clone)]
+pub struct DsdMetadata {
+    pub title: Option<String>,
+    pub artist: Option<String>,
+    pub album: Option<String>,
+    pub year: Option<String>,
+    pub track_number: Option<u32>,
+    pub genre: Option<String>,
+    pub cover_bytes: Option<Vec<u8>>,
+}
+
 #[derive(Debug, Clone)]
 pub struct DsdTrackInfo {
     pub container: DsdContainer,
@@ -133,10 +141,44 @@ pub struct DsdTrackInfo {
     pub data_bytes: u64,
     pub duration_secs: f64,
     pub lsb_first: bool,
+    pub metadata: DsdMetadata,
+}
+
+impl DsdTrackInfo {
+    pub fn is_48k_family(&self) -> bool {
+        (self.bit_rate_hz % 48_000) == 0
+    }
+
+    pub fn dop_carrier_hz(&self) -> u32 {
+        self.bit_rate_hz / 16
+    }
+
+    pub fn choose_pcm_target_hz(&self, supported_rates: &[u32]) -> u32 {
+        let candidates: &[u32] = if self.is_48k_family() {
+            &[384_000, 192_000, 96_000, 48_000]
+        } else {
+            &[352_800, 176_400, 88_200, 44_100]
+        };
+        for &c in candidates {
+            if supported_rates.is_empty() || supported_rates.contains(&c) {
+                if (self.bit_rate_hz as usize) >= (c as usize * 8) {
+                    return c;
+                }
+            }
+        }
+        if self.is_48k_family() { 96_000 } else { 88_200 }
+    }
 }
 
 pub fn is_dsd_extension(ext: &str) -> bool {
     matches!(ext.to_ascii_lowercase().as_str(), "dsf" | "dff")
+}
+
+pub fn is_dsd_path(path: &Path) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .map(is_dsd_extension)
+        .unwrap_or(false)
 }
 
 pub fn probe_dsd_file(path: &Path) -> Result<DsdTrackInfo, String> {
@@ -144,7 +186,6 @@ pub fn probe_dsd_file(path: &Path) -> Result<DsdTrackInfo, String> {
     let mut magic = [0u8; 4];
     file.read_exact(&mut magic).map_err(|e| format!("DSD header read failed: {e}"))?;
     file.seek(SeekFrom::Start(0)).map_err(|e| format!("DSD seek failed: {e}"))?;
-
     if &magic == b"DSD " {
         probe_dsf(&mut file)
     } else if &magic == b"FRM8" {
@@ -155,33 +196,54 @@ pub fn probe_dsd_file(path: &Path) -> Result<DsdTrackInfo, String> {
 }
 
 fn probe_dsf(file: &mut File) -> Result<DsdTrackInfo, String> {
+    let file_len = file.metadata().map(|m| m.len()).unwrap_or(0);
     let mut dsd_hdr = [0u8; 28];
     file.read_exact(&mut dsd_hdr).map_err(|e| format!("DSF header read failed: {e}"))?;
-    let mut fmt_chunk = [0u8; 52];
-    file.read_exact(&mut fmt_chunk).map_err(|e| format!("DSF fmt chunk read failed: {e}"))?;
-    if &fmt_chunk[0..4] != b"fmt " {
+    let meta_ptr = u64::from_le_bytes(dsd_hdr[20..28].try_into().unwrap());
+
+    let mut fmt_hdr = [0u8; 12];
+    file.read_exact(&mut fmt_hdr).map_err(|e| format!("DSF fmt header failed: {e}"))?;
+    if &fmt_hdr[0..4] != b"fmt " {
         return Err("DSF missing fmt chunk".into());
     }
-    let channels = u32::from_le_bytes(fmt_chunk[24..28].try_into().unwrap()).clamp(1, 8) as usize;
-    let bit_rate_hz = u32::from_le_bytes(fmt_chunk[28..32].try_into().unwrap());
-    let sample_count = u64::from_le_bytes(fmt_chunk[40..48].try_into().unwrap());
-    let block_size = (u32::from_le_bytes(fmt_chunk[48..52].try_into().unwrap()) as usize).max(1);
+    let fmt_size = u64::from_le_bytes(fmt_hdr[4..12].try_into().unwrap()).max(52);
+    let mut fmt_body = [0u8; 40];
+    file.read_exact(&mut fmt_body).map_err(|e| format!("DSF fmt body failed: {e}"))?;
+    if fmt_size > 52 {
+        let _ = file.seek(SeekFrom::Current((fmt_size - 52) as i64));
+    }
+
+    let channels = u32::from_le_bytes(fmt_body[12..16].try_into().unwrap()).clamp(1, 8) as usize;
+    let bit_rate_hz = u32::from_le_bytes(fmt_body[16..20].try_into().unwrap());
+    let sample_count = u64::from_le_bytes(fmt_body[28..36].try_into().unwrap());
+    let block_size = (u32::from_le_bytes(fmt_body[36..40].try_into().unwrap()) as usize).max(1);
 
     let mut data_hdr = [0u8; 12];
-    file.read_exact(&mut data_hdr).map_err(|e| format!("DSF data chunk header failed: {e}"))?;
+    file.read_exact(&mut data_hdr).map_err(|e| format!("DSF data header failed: {e}"))?;
     if &data_hdr[0..4] != b"data" {
         return Err("DSF missing data chunk".into());
     }
     let data_chunk_size = u64::from_le_bytes(data_hdr[4..12].try_into().unwrap());
     let data_offset = file.stream_position().map_err(|e| e.to_string())?;
-    let data_bytes = data_chunk_size.saturating_sub(12);
+    let data_bytes = data_chunk_size.saturating_sub(12).min(file_len.saturating_sub(data_offset));
     let rate = DsdRate::from_bit_rate(bit_rate_hz)
         .ok_or_else(|| format!("Unsupported DSD bit rate: {bit_rate_hz} Hz"))?;
-    let duration_secs = if bit_rate_hz > 0 {
+    let duration_secs = if bit_rate_hz > 0 && sample_count > 0 {
         sample_count as f64 / bit_rate_hz as f64
+    } else if bit_rate_hz > 0 && channels > 0 {
+        (data_bytes as f64 * 8.0) / (bit_rate_hz as f64 * channels as f64)
     } else {
         0.0
     };
+
+    let mut metadata = DsdMetadata::default();
+    if meta_ptr >= data_offset && meta_ptr + 10 < file_len && file.seek(SeekFrom::Start(meta_ptr)).is_ok() {
+        let len = (file_len - meta_ptr).min(16 * 1024 * 1024) as usize;
+        let mut id3_buf = vec![0u8; len];
+        if file.read_exact(&mut id3_buf).is_ok() {
+            parse_id3v2_into(&id3_buf, &mut metadata);
+        }
+    }
 
     Ok(DsdTrackInfo {
         container: DsdContainer::Dsf,
@@ -193,6 +255,7 @@ fn probe_dsf(file: &mut File) -> Result<DsdTrackInfo, String> {
         data_bytes,
         duration_secs,
         lsb_first: true,
+        metadata,
     })
 }
 
@@ -207,9 +270,10 @@ fn probe_dff(file: &mut File) -> Result<DsdTrackInfo, String> {
     let mut channels: usize = 2;
     let mut data_offset: u64 = 0;
     let mut data_bytes: u64 = 0;
+    let mut is_dst_compressed = false;
+    let mut metadata = DsdMetadata::default();
 
-    loop {
-        let pos = file.stream_position().map_err(|e| e.to_string())?;
+    while let Ok(pos) = file.stream_position() {
         if pos + 12 > file_len {
             break;
         }
@@ -219,44 +283,81 @@ fn probe_dff(file: &mut File) -> Result<DsdTrackInfo, String> {
         }
         let id = &ch_hdr[0..4];
         let size = u64::from_be_bytes(ch_hdr[4..12].try_into().unwrap());
-        let payload_start = file.stream_position().map_err(|e| e.to_string())?;
-        if id == b"PROP" {
+        let payload_start = pos + 12;
+        let next_top = payload_start.saturating_add(size.saturating_add(size & 1));
+
+        if id == b"PROP" && size >= 4 {
             let mut prop_type = [0u8; 4];
             if file.read_exact(&mut prop_type).is_ok() && &prop_type == b"SND " {
-                let end = payload_start.saturating_add(size);
-                while file.stream_position().unwrap_or(end) + 12 <= end {
+                let prop_end = payload_start.saturating_add(size).min(file_len);
+                while let Ok(sub_pos) = file.stream_position() {
+                    if sub_pos + 12 > prop_end {
+                        break;
+                    }
                     let mut sub = [0u8; 12];
                     if file.read_exact(&mut sub).is_err() {
                         break;
                     }
+                    let sub_id = &sub[0..4];
                     let sub_size = u64::from_be_bytes(sub[4..12].try_into().unwrap());
-                    if &sub[0..4] == b"FS  " && sub_size >= 4 {
+                    let sub_payload = sub_pos + 12;
+                    let sub_next = sub_payload.saturating_add(sub_size.saturating_add(sub_size & 1));
+                    if sub_id == b"FS  " && sub_size >= 4 {
                         let mut b = [0u8; 4];
                         if file.read_exact(&mut b).is_ok() {
                             bit_rate_hz = u32::from_be_bytes(b);
                         }
-                    } else if &sub[0..4] == b"CHNL" && sub_size >= 2 {
+                    } else if sub_id == b"CHNL" && sub_size >= 2 {
                         let mut b = [0u8; 2];
                         if file.read_exact(&mut b).is_ok() {
                             channels = (u16::from_be_bytes(b) as usize).clamp(1, 8);
                         }
+                    } else if sub_id == b"CMPR" && sub_size >= 4 {
+                        let mut cmpr = [0u8; 4];
+                        if file.read_exact(&mut cmpr).is_ok() && &cmpr != b"DSD " {
+                            is_dst_compressed = true;
+                        }
                     }
-                    let next = file.stream_position().unwrap_or(end) + ((sub_size + 1) & !1);
-                    let skip = sub_size.saturating_sub(if &sub[0..4] == b"FS  " { 4 } else if &sub[0..4] == b"CHNL" { 2 } else { 0 });
-                    let _ = file.seek(SeekFrom::Current(((skip + 1) & !1) as i64)).or_else(|_| file.seek(SeekFrom::Start(next)));
+                    if file.seek(SeekFrom::Start(sub_next)).is_err() {
+                        break;
+                    }
                 }
             }
         } else if id == b"DSD " {
             data_offset = payload_start;
-            data_bytes = size;
-            break;
+            data_bytes = size.min(file_len.saturating_sub(payload_start));
+        } else if id == b"DST " {
+            is_dst_compressed = true;
+        } else if id == b"DITI" && size >= 4 && size <= 4096 {
+            let mut b = vec![0u8; size as usize];
+            if file.read_exact(&mut b).is_ok() {
+                let s = String::from_utf8_lossy(&b[4..]).trim_matches('\0').trim().to_string();
+                if !s.is_empty() { metadata.title = Some(s); }
+            }
+        } else if id == b"DIAR" && size >= 4 && size <= 4096 {
+            let mut b = vec![0u8; size as usize];
+            if file.read_exact(&mut b).is_ok() {
+                let s = String::from_utf8_lossy(&b[4..]).trim_matches('\0').trim().to_string();
+                if !s.is_empty() { metadata.artist = Some(s); }
+            }
+        } else if (id == b"ID3 " || id == b"id3 ") && size >= 10 && size <= 16 * 1024 * 1024 {
+            let mut b = vec![0u8; size as usize];
+            if file.read_exact(&mut b).is_ok() {
+                parse_id3v2_into(&b, &mut metadata);
+            }
         }
-        let next = payload_start.saturating_add((size + 1) & !1);
-        if file.seek(SeekFrom::Start(next)).is_err() {
+
+        if file.seek(SeekFrom::Start(next_top)).is_err() {
             break;
         }
     }
 
+    if is_dst_compressed && data_bytes == 0 {
+        return Err("DST-compressed DSDIFF is not supported; convert to uncompressed DSF or DFF.".into());
+    }
+    if data_offset == 0 || data_bytes == 0 {
+        return Err("DSDIFF file is missing uncompressed DSD audio data chunk.".into());
+    }
     let rate = DsdRate::from_bit_rate(bit_rate_hz)
         .ok_or_else(|| format!("Unsupported DSDIFF bit rate: {bit_rate_hz} Hz"))?;
     let duration_secs = if bit_rate_hz > 0 && channels > 0 {
@@ -275,10 +376,105 @@ fn probe_dff(file: &mut File) -> Result<DsdTrackInfo, String> {
         data_bytes,
         duration_secs,
         lsb_first: false,
+        metadata,
     })
 }
 
-/// Bit-reverses an 8-bit DSD byte (used to normalize LSB-first DSF blocks into MSB-first PDM).
+fn parse_id3v2_into(buf: &[u8], out: &mut DsdMetadata) {
+    if buf.len() < 10 || &buf[0..3] != b"ID3" {
+        return;
+    }
+    let ver = buf[3];
+    let tag_size = (((buf[6] & 0x7F) as usize) << 21)
+        | (((buf[7] & 0x7F) as usize) << 14)
+        | (((buf[8] & 0x7F) as usize) << 7)
+        | ((buf[9] & 0x7F) as usize);
+    let end = (10 + tag_size).min(buf.len());
+    let mut pos = 10usize;
+    while pos + 10 <= end {
+        let fid = &buf[pos..pos + 4];
+        if fid[0] == 0 {
+            break;
+        }
+        let fsize = if ver == 4 {
+            (((buf[pos + 4] & 0x7F) as usize) << 21)
+                | (((buf[pos + 5] & 0x7F) as usize) << 14)
+                | (((buf[pos + 6] & 0x7F) as usize) << 7)
+                | ((buf[pos + 7] & 0x7F) as usize)
+        } else {
+            u32::from_be_bytes(buf[pos + 4..pos + 8].try_into().unwrap()) as usize
+        };
+        pos += 10;
+        if fsize == 0 || pos + fsize > end {
+            break;
+        }
+        let payload = &buf[pos..pos + fsize];
+        pos += fsize;
+        if fid == b"APIC" && payload.len() > 16 && out.cover_bytes.is_none() {
+            let enc = payload[0];
+            let mut i = 1usize;
+            while i < payload.len() && payload[i] != 0 {
+                i += 1;
+            }
+            i = (i + 2).min(payload.len());
+            if enc == 1 || enc == 2 {
+                while i + 1 < payload.len() && !(payload[i] == 0 && payload[i + 1] == 0) {
+                    i += 2;
+                }
+                i += 2;
+            } else {
+                while i < payload.len() && payload[i] != 0 {
+                    i += 1;
+                }
+                i += 1;
+            }
+            if i < payload.len() {
+                out.cover_bytes = Some(payload[i..].to_vec());
+            }
+        } else if fid[0] == b'T' && !payload.is_empty() {
+            if let Some(text) = decode_id3_text(payload) {
+                match fid {
+                    b"TIT2" => out.title = Some(text),
+                    b"TPE1" => out.artist = Some(text),
+                    b"TPE2" if out.artist.is_none() => out.artist = Some(text),
+                    b"TALB" => out.album = Some(text),
+                    b"TYER" | b"TDRC" => out.year = Some(text.chars().take(4).collect()),
+                    b"TCON" => out.genre = Some(text),
+                    b"TRCK" => out.track_number = text.split('/').next().and_then(|s| s.trim().parse().ok()),
+                    _ => {}
+                }
+            }
+        }
+    }
+}
+
+fn decode_id3_text(payload: &[u8]) -> Option<String> {
+    let enc = payload[0];
+    let body = &payload[1..];
+    let s = match enc {
+        1 => {
+            let le = body.starts_with(&[0xFF, 0xFE]);
+            let slice = if body.starts_with(&[0xFF, 0xFE]) || body.starts_with(&[0xFE, 0xFF]) {
+                &body[2..]
+            } else {
+                body
+            };
+            let u16s: Vec<u16> = slice
+                .chunks_exact(2)
+                .map(|c| if le { u16::from_le_bytes([c[0], c[1]]) } else { u16::from_be_bytes([c[0], c[1]]) })
+                .collect();
+            String::from_utf16_lossy(&u16s)
+        }
+        2 => {
+            let u16s: Vec<u16> = body.chunks_exact(2).map(|c| u16::from_be_bytes([c[0], c[1]])).collect();
+            String::from_utf16_lossy(&u16s)
+        }
+        _ => String::from_utf8_lossy(body).into_owned(),
+    };
+    let trimmed = s.trim_matches('\0').trim().to_string();
+    if trimmed.is_empty() { None } else { Some(trimmed) }
+}
+
 #[inline(always)]
 pub const fn reverse_bits_u8(mut b: u8) -> u8 {
     b = ((b & 0xF0) >> 4) | ((b & 0x0F) << 4);
@@ -287,91 +483,119 @@ pub const fn reverse_bits_u8(mut b: u8) -> u8 {
     b
 }
 
-/// Packs interleaved MSB-first DSD bytes into DoP v1.1 `Int24In32MsbLe` frames (`0x05` / `0xFA` markers).
-/// Appends `0x69` DSD silence framing when trailing or draining to prevent DAC relay pops.
-pub fn pack_dop_frames_i32_msb(
-    dsd_bytes_interleaved: &[u8],
-    channels: usize,
+pub fn pack_planar_dop_to_bytes(
+    planar_msb: &[Vec<u8>],
+    frames_per_ch_bytes: usize,
     marker_toggle: &mut bool,
-    out_i32_samples: &mut Vec<i32>,
-) {
-    let ch = channels.max(1);
-    let frame_bytes = ch * 2;
-    let frames = dsd_bytes_interleaved.len() / frame_bytes;
-    out_i32_samples.reserve(frames * ch);
-    for f in 0..frames {
+    packing_is_24packed: bool,
+    out_bytes: &mut VecDeque<u8>,
+) -> usize {
+    let ch = planar_msb.len().max(1);
+    let dop_frames = frames_per_ch_bytes / 2;
+    out_bytes.reserve(dop_frames * ch * 4);
+    for f in 0..dop_frames {
         let marker: u8 = if *marker_toggle { 0xFA } else { 0x05 };
         *marker_toggle = !*marker_toggle;
-        let base = f * frame_bytes;
+        let b_idx = f * 2;
         for c in 0..ch {
-            let b0 = dsd_bytes_interleaved[base + c * 2];
-            let b1 = dsd_bytes_interleaved[base + c * 2 + 1];
-            let word24 = ((marker as i32) << 16) | ((b0 as i32) << 8) | (b1 as i32);
-            out_i32_samples.push(word24 << 8);
+            let b0 = planar_msb[c][b_idx];
+            let b1 = planar_msb[c][b_idx + 1];
+            if packing_is_24packed {
+                out_bytes.extend([b1, b0, marker]);
+            } else {
+                out_bytes.extend([0u8, b1, b0, marker]);
+            }
         }
     }
+    dop_frames
 }
 
-/// Emits valid `0x69` DoP-framed DSD silence frames for pop-free pre/post-roll transitions.
-pub fn push_dop_silence_frames(
-    frames: usize,
+pub fn push_dop_silence_bytes(
+    dop_frames: usize,
     channels: usize,
     marker_toggle: &mut bool,
-    out_i32_samples: &mut Vec<i32>,
+    packing_is_24packed: bool,
+    out_bytes: &mut VecDeque<u8>,
 ) {
     let ch = channels.max(1);
-    out_i32_samples.reserve(frames * ch);
-    for _ in 0..frames {
+    out_bytes.reserve(dop_frames * ch * 4);
+    for _ in 0..dop_frames {
         let marker: u8 = if *marker_toggle { 0xFA } else { 0x05 };
         *marker_toggle = !*marker_toggle;
-        let word24 = ((marker as i32) << 16) | (0x69_i32 << 8) | 0x69_i32;
         for _ in 0..ch {
-            out_i32_samples.push(word24 << 8);
+            if packing_is_24packed {
+                out_bytes.extend([0x69, 0x69, marker]);
+            } else {
+                out_bytes.extend([0u8, 0x69, 0x69, marker]);
+            }
         }
     }
 }
 
-/// 64-bit floating-point Gesemann byte-LUT cascaded half-band FIR decimator
-/// converting 1-bit DSD64..DSD1024 into clean PCM (`352.8 kHz` / `176.4 kHz` / `88.2 kHz`).
 pub struct DsdDecimator {
     channels: usize,
-    ratio: usize,
-    cutoff_hz: f64,
-    gain: f64,
-    byte_lut: [f64; 256],
+    step_bytes: usize,
+    num_phases: usize,
+    tables: Vec<[f64; 256]>,
     history: Vec<Vec<u8>>,
-    hist_pos: Vec<usize>,
-    stage2_z: Vec<[f64; 4]>,
+    gain: f64,
 }
 
 impl DsdDecimator {
-    pub fn new(channels: usize, rate: DsdRate, cutoff: DsdLowPassCutoff, gain: DsdGainDb) -> Self {
+    pub fn new(
+        channels: usize,
+        bit_rate_hz: u32,
+        pcm_out_hz: u32,
+        cutoff: DsdLowPassCutoff,
+        gain: DsdGainDb,
+    ) -> Self {
         let ch = channels.max(1);
-        let ratio = rate.decimation_factor_to_352k();
-        let cutoff_hz = cutoff.cutoff_hz();
-        let mut byte_lut = [0.0_f64; 256];
-        // Precompute normalized PDM density table for 8-bit chunks (`-1.0..+1.0`).
-        for (idx, slot) in byte_lut.iter_mut().enumerate() {
-            let b = idx as u8;
-            let mut sum = 0.0_f64;
-            for bit in 0..8 {
-                let v = if (b & (0x80 >> bit)) != 0 { 1.0 } else { -1.0 };
-                // Gentle Kaiser-like edge weighting across the 8-bit byte.
-                let w = 0.86 + 0.14 * (std::f64::consts::PI * (bit as f64 + 0.5) / 8.0).sin();
-                sum += v * w;
-            }
-            *slot = sum / 8.0;
+        let dec_bits = ((bit_rate_hz / pcm_out_hz.max(1)).max(8)) as usize;
+        let step_bytes = (dec_bits / 8).max(1);
+        let num_phases = (step_bytes * 8).clamp(16, 128);
+        let total_taps = num_phases * 8;
+        let fc = (cutoff.cutoff_hz() / bit_rate_hz.max(1) as f64).min(0.45 / dec_bits as f64);
+
+        let mut taps = vec![0.0_f64; total_taps];
+        let center = (total_taps - 1) as f64 * 0.5;
+        let mut tap_sum = 0.0_f64;
+        for (i, slot) in taps.iter_mut().enumerate() {
+            let x = i as f64 - center;
+            let sinc = if x.abs() < 1e-9 {
+                2.0 * fc
+            } else {
+                (2.0 * std::f64::consts::PI * fc * x).sin() / (std::f64::consts::PI * x)
+            };
+            let w_arg = 2.0 * std::f64::consts::PI * i as f64 / (total_taps - 1) as f64;
+            let win = 0.35875 - 0.48829 * w_arg.cos() + 0.14128 * (2.0 * w_arg).cos() - 0.01168 * (3.0 * w_arg).cos();
+            let h = sinc * win;
+            *slot = h;
+            tap_sum += h;
         }
-        let tap_bytes = 64usize;
+        if tap_sum.abs() > 1e-12 {
+            for t in &mut taps {
+                *t /= tap_sum;
+            }
+        }
+        let mut tables = vec![[0.0_f64; 256]; num_phases];
+        for p in 0..num_phases {
+            let sub = &taps[p * 8..(p + 1) * 8];
+            for byte_val in 0..256usize {
+                let mut acc = 0.0_f64;
+                for bit in 0..8 {
+                    let s = if ((byte_val as u8) & (0x80 >> bit)) != 0 { 1.0 } else { -1.0 };
+                    acc += s * sub[bit];
+                }
+                tables[p][byte_val] = acc;
+            }
+        }
         Self {
             channels: ch,
-            ratio,
-            cutoff_hz,
+            step_bytes,
+            num_phases,
+            tables,
+            history: vec![vec![0x69u8; num_phases]; ch],
             gain: gain.linear_gain(),
-            byte_lut,
-            history: vec![vec![0x69u8; tap_bytes]; ch],
-            hist_pos: vec![0usize; ch],
-            stage2_z: vec![[0.0_f64; 4]; ch],
         }
     }
 
@@ -379,58 +603,125 @@ impl DsdDecimator {
         for h in &mut self.history {
             h.fill(0x69);
         }
-        self.hist_pos.fill(0);
-        for z in &mut self.stage2_z {
-            *z = [0.0; 4];
-        }
     }
 
-    pub fn set_gain(&mut self, gain: DsdGainDb) {
-        self.gain = gain.linear_gain();
-    }
-
-    /// Decimates per-channel DSD byte slices into interleaved `f64` PCM samples.
-    pub fn decimate_planar_bytes(
+    pub fn decimate_planar_msb(
         &mut self,
-        channel_bytes: &[&[u8]],
-        lsb_first: bool,
-        out_interleaved_f64: &mut Vec<f64>,
+        planar_msb: &[Vec<u8>],
+        frames_per_ch_bytes: usize,
+        out_f64: &mut Vec<f64>,
     ) {
-        if channel_bytes.is_empty() {
-            return;
-        }
-        let ch = self.channels.min(channel_bytes.len());
-        let min_len = channel_bytes[..ch].iter().map(|s| s.len()).min().unwrap_or(0);
-        let step_bytes = (self.ratio / 8).max(1);
-        let out_frames = min_len / step_bytes;
-        if out_frames == 0 {
-            return;
-        }
-        out_interleaved_f64.clear();
-        out_interleaved_f64.reserve(out_frames * ch);
-
-        let lp_scale = if self.cutoff_hz <= 32_000.0 { 0.94 } else { 0.98 };
-        let scale = self.gain * lp_scale;
-
+        let ch = self.channels.min(planar_msb.len());
+        let out_frames = frames_per_ch_bytes / self.step_bytes;
+        out_f64.clear();
+        out_f64.reserve(out_frames * ch);
         for f in 0..out_frames {
-            let base = f * step_bytes;
+            let base = f * self.step_bytes;
             for c in 0..ch {
-                let h_len = self.history[c].len();
-                let mut acc = 0.0_f64;
-                for k in 0..step_bytes {
-                    let raw = channel_bytes[c][base + k];
-                    let norm = if lsb_first { reverse_bits_u8(raw) } else { raw };
-                    let pos = self.hist_pos[c];
-                    self.history[c][pos] = norm;
-                    self.hist_pos[c] = (pos + 1) % h_len;
-                    acc += self.byte_lut[norm as usize];
+                let hist = &mut self.history[c];
+                let keep = self.num_phases - self.step_bytes;
+                hist.copy_within(self.step_bytes..self.num_phases, 0);
+                hist[keep..self.num_phases].copy_from_slice(&planar_msb[c][base..base + self.step_bytes]);
+                let mut sum = 0.0_f64;
+                for (p, &b) in hist.iter().enumerate() {
+                    sum += self.tables[p][b as usize];
                 }
-                let stage1 = acc / step_bytes as f64;
-                // 2-stage 1-pole smoothing approximation for ultrasonic noise suppression.
-                let z = &mut self.stage2_z[c];
-                z[0] += 0.55 * (stage1 - z[0]);
-                z[1] += 0.55 * (z[0] - z[1]);
-                out_interleaved_f64.push((z[1] * scale).clamp(-1.0, 1.0));
+                out_f64.push((sum * self.gain).clamp(-1.0, 1.0));
+            }
+        }
+    }
+}
+
+pub struct DsdBlockReader {
+    reader: BufReader<File>,
+    pub info: DsdTrackInfo,
+    bytes_read: u64,
+    raw_scratch: Vec<u8>,
+}
+
+impl DsdBlockReader {
+    pub fn open(path: &Path) -> Result<Self, String> {
+        let info = probe_dsd_file(path)?;
+        let mut file = File::open(path).map_err(|e| e.to_string())?;
+        file.seek(SeekFrom::Start(info.data_offset)).map_err(|e| e.to_string())?;
+        Ok(Self {
+            reader: BufReader::with_capacity(2 * 1024 * 1024, file),
+            info,
+            bytes_read: 0,
+            raw_scratch: Vec::new(),
+        })
+    }
+
+    pub fn seek_secs(&mut self, target_secs: f64) -> Result<u64, String> {
+        let ch = self.info.channels.max(1) as u64;
+        let bytes_per_sec_per_ch = (self.info.bit_rate_hz as u64) / 8;
+        let target_ch_byte = (target_secs.max(0.0) * bytes_per_sec_per_ch as f64) as u64;
+        let aligned_offset = match self.info.container {
+            DsdContainer::Dsf => {
+                let blk = self.info.block_size_per_channel as u64;
+                ((target_ch_byte / blk) * blk * ch).min(self.info.data_bytes)
+            }
+            DsdContainer::Dff => ((target_ch_byte & !15) * ch).min(self.info.data_bytes),
+        };
+        self.reader
+            .seek(SeekFrom::Start(self.info.data_offset + aligned_offset))
+            .map_err(|e| e.to_string())?;
+        self.bytes_read = aligned_offset;
+        Ok(if bytes_per_sec_per_ch > 0 { ((aligned_offset / ch) * 1000) / bytes_per_sec_per_ch } else { 0 })
+    }
+
+    pub fn read_next_planar_msb(&mut self, planar_msb: &mut Vec<Vec<u8>>, align_step: usize) -> Result<usize, String> {
+        let rem = self.info.data_bytes.saturating_sub(self.bytes_read) as usize;
+        if rem == 0 {
+            return Ok(0);
+        }
+        let ch = self.info.channels.max(1);
+        if planar_msb.len() != ch {
+            *planar_msb = vec![Vec::new(); ch];
+        }
+        let align = align_step.max(2);
+        match self.info.container {
+            DsdContainer::Dsf => {
+                let blk = self.info.block_size_per_channel;
+                let full_stride = blk * ch;
+                if rem < full_stride {
+                    self.bytes_read = self.info.data_bytes;
+                    return Ok(0);
+                }
+                self.raw_scratch.resize(full_stride, 0x69);
+                self.reader.read_exact(&mut self.raw_scratch).map_err(|e| e.to_string())?;
+                self.bytes_read += full_stride as u64;
+                let valid_per_ch = ((rem / ch).min(blk) / align) * align;
+                for c in 0..ch {
+                    planar_msb[c].resize(valid_per_ch, 0x69);
+                    let src = &self.raw_scratch[c * blk..c * blk + valid_per_ch];
+                    for (dst, &b) in planar_msb[c].iter_mut().zip(src.iter()) {
+                        *dst = reverse_bits_u8(b);
+                    }
+                }
+                Ok(valid_per_ch)
+            }
+            DsdContainer::Dff => {
+                let target_per_ch = ((4096.max(align * 32)) / align) * align;
+                let want_total = (target_per_ch * ch).min((rem / (ch * align)) * (ch * align));
+                if want_total == 0 {
+                    self.bytes_read = self.info.data_bytes;
+                    return Ok(0);
+                }
+                let per_ch = want_total / ch;
+                self.raw_scratch.resize(want_total, 0x69);
+                self.reader.read_exact(&mut self.raw_scratch).map_err(|e| e.to_string())?;
+                self.bytes_read += want_total as u64;
+                for c in 0..ch {
+                    planar_msb[c].resize(per_ch, 0x69);
+                }
+                for i in 0..per_ch {
+                    let base = i * ch;
+                    for c in 0..ch {
+                        planar_msb[c][i] = self.raw_scratch[base + c];
+                    }
+                }
+                Ok(per_ch)
             }
         }
     }

@@ -3192,6 +3192,10 @@ BgTaskResult::HostTrackResolved {
  // v0.094: surface decode/device errors instead of silently
  // advancing to a track that looks like it is playing.
  self.player.last_error = Some(err.clone());
+                    if let Ok(mut snap) = self.player.telemetry.write() {
+                        snap.exclusive_lock_held = false;
+                        snap.decoder_name = "Playback Failed".into();
+                    }
  self.player.is_playing = false;
  self.search_ui.status_text = format!("Playback error: {err}");
  self.explore_ui.status_text = format!("Playback error: {err}");
