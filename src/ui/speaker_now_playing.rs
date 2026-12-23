@@ -31,7 +31,9 @@ pub fn show_speaker_now_playing(
     let lower_h = 205.0 * s;
     let btn_diam = 46.0 * s;
     let btn_gap = 10.0 * s;
-    let rail_gap = 38.0 * s;
+    // ~15mm (~57px at 96 DPI) clearance between speaker rim and topmost side button.
+    let min_side_gap = (57.0 * s).clamp(44.0, 110.0);
+    let rail_gap = min_side_gap;
     let total_rail_h = 8.0 * btn_diam + 7.0 * btn_gap;
     let hero_avail_h = (ch - top_pad - bot_pad - lower_h - hero_gap).max(160.0);
     let cx = canvas.center().x;
@@ -40,7 +42,7 @@ pub fn show_speaker_now_playing(
 
     let (centers, spk_r, hero_top, hero_right) = if !speaker.dual_output {
         let max_w = (cw - pad_x * 2.0 - rail_gap - btn_diam).max(160.0);
-        let d = hero_avail_h.min(max_w).max(120.0);
+        let d = (hero_avail_h * 1.04).min(max_w).max(140.0);
         let right_reach = d * 0.5 + rail_gap + btn_diam;
         let overflow = ((cx + right_reach) - (canvas.right() - pad_x)).max(0.0);
         let spk_cx = (cx - overflow).max(canvas.left() + pad_x + d * 0.5);
@@ -48,8 +50,8 @@ pub fn show_speaker_now_playing(
         (vec![spk_cx], d * 0.5, ht, spk_cx + d * 0.5)
     } else {
         let max_pair_w = (cw - pad_x * 2.0 - rail_gap - btn_diam).max(240.0);
-        let d = (hero_avail_h * 0.90).min(max_pair_w / 2.16).max(110.0);
-        let pair_gap = d * 0.16;
+        let d = (hero_avail_h * 0.98).min(max_pair_w / 2.10).max(130.0);
+        let pair_gap = d * 0.10;
         let pair_half_w = d + pair_gap * 0.5;
         let right_reach = pair_half_w + rail_gap + btn_diam;
         let overflow = ((cx + right_reach) - (canvas.right() - pad_x)).max(0.0);
@@ -91,7 +93,7 @@ pub fn show_speaker_now_playing(
     }
 
     let rail_x = (hero_right + rail_gap + btn_diam * 0.5).min(canvas.right() - pad_x - btn_diam * 0.5);
-    let rail_top = (spk_cy - total_rail_h * 0.5).min(meta_top - total_rail_h - 6.0 * s).max(canvas.top() + top_pad);
+    let rail_top = (spk_cy - total_rail_h * 0.5 + 16.0 * s).min(meta_top - total_rail_h - 6.0 * s).max(canvas.top() + top_pad);
     let rail_buttons = [
         (IconKind::LayoutSwitch, "Switch Layout"), (IconKind::MoreDots, "More Options"),
         (if meta.is_liked { IconKind::HeartFilled } else { IconKind::HeartOutline }, "Favorite"),
