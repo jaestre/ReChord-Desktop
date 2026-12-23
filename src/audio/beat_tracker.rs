@@ -76,7 +76,7 @@ pub fn analyze_track_beats(track_id: String, path: &Path) -> Option<BeatTrackPro
             crate::audio::dsd::DsdLowPassCutoff::Hz30k,
             crate::audio::dsd::DsdGainDb::Db6,
         );
-        let step_bytes = ((reader.info.bit_rate_hz / target_hz.max(1)) / 8).max(1) as usize;
+        let step_bytes = dec.step_bytes_per_out_frame().max(1);
         let align_step = (step_bytes * 16).max(32);
         let mut planar: Vec<Vec<u8>> = Vec::new();
         let mut f64_buf: Vec<f64> = Vec::new();

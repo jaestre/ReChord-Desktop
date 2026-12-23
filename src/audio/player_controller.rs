@@ -154,11 +154,20 @@ impl PlayerController {
     pub fn toggle_play_pause(&mut self) {
         if self.current_index.is_none() { if !self.queue.is_empty() { self.play_index(0); } return; }
         self.is_playing = !self.is_playing;
-        #[cfg(windows)] {
-            let sent = match &self.stream_ctrl_tx { Some(tx) => tx.send(crate::audio::wasapi_engine::StreamControlMsg::SetPaused(!self.is_playing)).is_ok(), None => false };
-            if !sent && self.is_playing { if let Some(idx) = self.current_index { self.play_index(idx); } }
+        let sent = match &self.stream_ctrl_tx {
+            Some(tx) => tx.send(crate::audio::wasapi_engine::StreamControlMsg::SetPaused(!self.is_playing)).is_ok(),
+            None => false,
+        };
+        if !sent && self.is_playing {
+            if let Some(idx) = self.current_index { self.play_index(idx); }
         }
-        #[cfg(not(windows))] { self.sim_last_tick = Instant::now(); if let Ok(mut snap) = self.telemetry.write() { snap.exclusive_lock_held = self.is_playing && snap.backend.is_exclusive(); } }
+        #[cfg(not(windows))]
+        {
+            self.sim_last_tick = Instant::now();
+            if let Ok(mut snap) = self.telemetry.write() {
+                snap.exclusive_lock_held = self.is_playing && snap.backend.is_exclusive();
+            }
+        }
     }
     pub fn prev_track(&mut self) {
         if self.queue.is_empty() { return; }
@@ -265,9 +274,10 @@ impl PlayerController {
             };
             let (ctrl_tx, ctrl_rx) = unbounded(); self.stream_ctrl_tx = Some(ctrl_tx);
             let (dev_id, prefer_excl, release_on_pause, lead_in) = (self.active_device_id.clone(), self.prefer_exclusive, self.release_exclusive_on_pause, self.lead_in_silence_ms);
+            let dsd_cfg = crate::audio::dsd::DsdPlaybackConfig { mode: self.dsd_transition_mode, cutoff: self.dsd_lpf_cutoff, gain: self.dsd_gain_db, headroom_3db: self.dsp_intersample_headroom_3db };
             let (peq, tel, vol, played, dur, stop, finished, ev_tx, src_label) = (Arc::clone(&self.shared_peq), Arc::clone(&self.telemetry), Arc::clone(&self.volume_bits), Arc::clone(&self.played_ms), Arc::clone(&self.duration_ms), Arc::clone(&self.stop_flag), Arc::clone(&self.track_finished_flag), self.events_tx.clone(), track.source_label.clone());
             self.worker_handle = Some(thread::spawn(move || {
-                match crate::audio::wasapi_engine::play_file_wasapi_controlled(&PathBuf::from(path), &src_label, dev_id.as_deref(), prefer_excl, release_on_pause, lead_in, peq, tel, vol, played, dur, &ctrl_rx, &stop) {
+                match crate::audio::wasapi_engine::play_file_wasapi_controlled_with_dsd(&PathBuf::from(path), &src_label, dev_id.as_deref(), prefer_excl, release_on_pause, lead_in, dsd_cfg, peq, tel, vol, played, dur, &ctrl_rx, &stop) {
                     Ok(true) => finished.store(true, Ordering::Relaxed),
                     Ok(false) => {}
                     Err(e) => { let _ = ev_tx.send(PlaybackEvent::PlaybackError(e.to_string())); }
@@ -301,15 +311,17 @@ impl PlayerController {
                 self.events_tx.clone(),
                 track.source_label.clone(),
             );
+            let dsd_cfg = crate::audio::dsd::DsdPlaybackConfig { mode: self.dsd_transition_mode, cutoff: self.dsd_lpf_cutoff, gain: self.dsd_gain_db, headroom_3db: self.dsp_intersample_headroom_3db };
             self.sim_last_tick = Instant::now();
             self.worker_handle = Some(thread::spawn(move || {
-                match crate::audio::macos_engine::play_file_macos_coreaudio_controlled(
+                match crate::audio::macos_engine::play_file_macos_coreaudio_controlled_with_dsd(
                     &PathBuf::from(path),
                     &src_label,
                     dev_id.as_deref(),
                     prefer_excl,
                     release_on_pause,
                     lead_in,
+                    dsd_cfg,
                     peq,
                     tel,
                     vol,

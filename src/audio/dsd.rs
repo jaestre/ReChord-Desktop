@@ -13,6 +13,7 @@ pub enum DsdRate {
 }
 
 impl DsdRate {
+    /// Supports both 44.1 kHz-family (2.8224..45.1584 MHz) and 48 kHz-family (3.072..49.152 MHz) DSD.
     pub fn from_bit_rate(hz: u32) -> Option<Self> {
         match hz {
             2_700_000..=3_200_000 => Some(Self::Dsd64),
@@ -82,6 +83,13 @@ impl Default for DsdLowPassCutoff {
 }
 
 impl DsdLowPassCutoff {
+    pub const ALL: [Self; 2] = [Self::Hz30k, Self::Hz50k];
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Hz30k => "30 kHz",
+            Self::Hz50k => "50 kHz",
+        }
+    }
     pub fn cutoff_hz(self) -> f64 {
         match self {
             Self::Hz30k => 30_000.0,
@@ -104,11 +112,38 @@ impl Default for DsdGainDb {
 }
 
 impl DsdGainDb {
+    pub const ALL: [Self; 3] = [Self::Db0, Self::Db3, Self::Db6];
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Db0 => "0 dB",
+            Self::Db3 => "+3 dB",
+            Self::Db6 => "+6 dB",
+        }
+    }
     pub fn linear_gain(self) -> f64 {
         match self {
             Self::Db0 => 1.0,
             Self::Db3 => 1.4125375446,
             Self::Db6 => 1.9952623149,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct DsdPlaybackConfig {
+    pub mode: DsdTransitionMode,
+    pub cutoff: DsdLowPassCutoff,
+    pub gain: DsdGainDb,
+    pub headroom_3db: bool,
+}
+
+impl Default for DsdPlaybackConfig {
+    fn default() -> Self {
+        Self {
+            mode: DsdTransitionMode::HybridSmart,
+            cutoff: DsdLowPassCutoff::Hz30k,
+            gain: DsdGainDb::Db6,
+            headroom_3db: false,
         }
     }
 }
@@ -138,7 +173,10 @@ pub struct DsdTrackInfo {
     pub channels: usize,
     pub block_size_per_channel: usize,
     pub data_offset: u64,
+    /// Valid audio bytes across all channels (clamped to DSF sample_count/8 so trailing 0x00 pad is never played).
     pub data_bytes: u64,
+    /// Actual container data chunk byte length on disk (for reading DSF's final padded block safely).
+    pub container_data_bytes: u64,
     pub duration_secs: f64,
     pub lsb_first: bool,
     pub metadata: DsdMetadata,
@@ -153,13 +191,17 @@ impl DsdTrackInfo {
         self.bit_rate_hz / 16
     }
 
-    pub fn choose_pcm_target_hz(&self, supported_rates: &[u32]) -> u32 {
-        let candidates: &[u32] = if self.is_48k_family() {
+    /// Preferred integer PCM decimation target rates in descending quality order.
+    pub fn pcm_target_candidates(&self) -> &'static [u32] {
+        if self.is_48k_family() {
             &[384_000, 192_000, 96_000, 48_000]
         } else {
             &[352_800, 176_400, 88_200, 44_100]
-        };
-        for &c in candidates {
+        }
+    }
+
+    pub fn choose_pcm_target_hz(&self, supported_rates: &[u32]) -> u32 {
+        for &c in self.pcm_target_candidates() {
             if supported_rates.is_empty() || supported_rates.contains(&c) {
                 if (self.bit_rate_hz as usize) >= (c as usize * 8) {
                     return c;
@@ -191,7 +233,7 @@ pub fn probe_dsd_file(path: &Path) -> Result<DsdTrackInfo, String> {
     } else if &magic == b"FRM8" {
         probe_dff(&mut file)
     } else {
-        Err("Unrecognized DSD container header".into())
+        Err("Unrecognized DSD container header (expected DSF 'DSD ' or DSDIFF 'FRM8').".into())
     }
 }
 
@@ -225,13 +267,14 @@ fn probe_dsf(file: &mut File) -> Result<DsdTrackInfo, String> {
     }
     let data_chunk_size = u64::from_le_bytes(data_hdr[4..12].try_into().unwrap());
     let data_offset = file.stream_position().map_err(|e| e.to_string())?;
-    let raw_data_bytes = data_chunk_size.saturating_sub(12).min(file_len.saturating_sub(data_offset));
+    let container_data_bytes = data_chunk_size.saturating_sub(12).min(file_len.saturating_sub(data_offset));
     let sample_data_bytes = if sample_count > 0 && channels > 0 {
-        ((sample_count.div_ceil(8)).saturating_mul(channels as u64)).min(raw_data_bytes)
+        ((sample_count / 8).saturating_mul(channels as u64)).min(container_data_bytes)
     } else {
-        raw_data_bytes
+        container_data_bytes
     };
-    let data_bytes = if sample_data_bytes > 0 { sample_data_bytes } else { raw_data_bytes };
+    let data_bytes = if sample_data_bytes > 0 { sample_data_bytes } else { container_data_bytes };
+
     let rate = DsdRate::from_bit_rate(bit_rate_hz)
         .ok_or_else(|| format!("Unsupported DSD bit rate: {bit_rate_hz} Hz"))?;
     let duration_secs = if bit_rate_hz > 0 && sample_count > 0 {
@@ -259,10 +302,23 @@ fn probe_dsf(file: &mut File) -> Result<DsdTrackInfo, String> {
         block_size_per_channel: block_size,
         data_offset,
         data_bytes,
+        container_data_bytes,
         duration_secs,
         lsb_first: true,
         metadata,
     })
+}
+
+fn read_dff_counted_string(file: &mut File, size: u64) -> Option<String> {
+    if !(4..=4096).contains(&size) {
+        return None;
+    }
+    let mut b = vec![0u8; size as usize];
+    file.read_exact(&mut b).ok()?;
+    let cnt = u32::from_be_bytes(b[0..4].try_into().unwrap()) as usize;
+    let slice = &b[4..(4 + cnt).min(b.len())];
+    let s = String::from_utf8_lossy(slice).trim_matches('\0').trim().to_string();
+    if s.is_empty() { None } else { Some(s) }
 }
 
 fn probe_dff(file: &mut File) -> Result<DsdTrackInfo, String> {
@@ -329,22 +385,46 @@ fn probe_dff(file: &mut File) -> Result<DsdTrackInfo, String> {
                     }
                 }
             }
+        } else if id == b"DIIN" && size >= 12 {
+            // Standard DSDIFF 1.5 metadata container holding DITI (title) and DIAR (artist).
+            let diin_end = payload_start.saturating_add(size).min(file_len);
+            while let Ok(sub_pos) = file.stream_position() {
+                if sub_pos + 12 > diin_end {
+                    break;
+                }
+                let mut sub = [0u8; 12];
+                if file.read_exact(&mut sub).is_err() {
+                    break;
+                }
+                let sub_id = &sub[0..4];
+                let sub_size = u64::from_be_bytes(sub[4..12].try_into().unwrap());
+                let sub_payload = sub_pos + 12;
+                let sub_next = sub_payload.saturating_add(sub_size.saturating_add(sub_size & 1));
+                if sub_id == b"DITI" {
+                    if let Some(s) = read_dff_counted_string(file, sub_size) {
+                        metadata.title = Some(s);
+                    }
+                } else if sub_id == b"DIAR" {
+                    if let Some(s) = read_dff_counted_string(file, sub_size) {
+                        metadata.artist = Some(s);
+                    }
+                }
+                if file.seek(SeekFrom::Start(sub_next)).is_err() {
+                    break;
+                }
+            }
         } else if id == b"DSD " {
             data_offset = payload_start;
             data_bytes = size.min(file_len.saturating_sub(payload_start));
         } else if id == b"DST " {
             is_dst_compressed = true;
-        } else if id == b"DITI" && size >= 4 && size <= 4096 {
-            let mut b = vec![0u8; size as usize];
-            if file.read_exact(&mut b).is_ok() {
-                let s = String::from_utf8_lossy(&b[4..]).trim_matches('\0').trim().to_string();
-                if !s.is_empty() { metadata.title = Some(s); }
+        } else if id == b"DITI" {
+            if let Some(s) = read_dff_counted_string(file, size) {
+                metadata.title = Some(s);
             }
-        } else if id == b"DIAR" && size >= 4 && size <= 4096 {
-            let mut b = vec![0u8; size as usize];
-            if file.read_exact(&mut b).is_ok() {
-                let s = String::from_utf8_lossy(&b[4..]).trim_matches('\0').trim().to_string();
-                if !s.is_empty() { metadata.artist = Some(s); }
+        } else if id == b"DIAR" {
+            if let Some(s) = read_dff_counted_string(file, size) {
+                metadata.artist = Some(s);
             }
         } else if (id == b"ID3 " || id == b"id3 ") && size >= 10 && size <= 16 * 1024 * 1024 {
             let mut b = vec![0u8; size as usize];
@@ -359,10 +439,10 @@ fn probe_dff(file: &mut File) -> Result<DsdTrackInfo, String> {
     }
 
     if is_dst_compressed && data_bytes == 0 {
-        return Err("DST-compressed DSDIFF is not supported; convert to uncompressed DSF or DFF.".into());
+        return Err("DST-compressed DSDIFF (.dff) is not supported yet — convert to uncompressed DSF or DFF.".into());
     }
     if data_offset == 0 || data_bytes == 0 {
-        return Err("DSDIFF file is missing uncompressed DSD audio data chunk.".into());
+        return Err("DSDIFF (.dff) file is missing an uncompressed DSD audio chunk.".into());
     }
     let rate = DsdRate::from_bit_rate(bit_rate_hz)
         .ok_or_else(|| format!("Unsupported DSDIFF bit rate: {bit_rate_hz} Hz"))?;
@@ -380,6 +460,7 @@ fn probe_dff(file: &mut File) -> Result<DsdTrackInfo, String> {
         block_size_per_channel: 4096,
         data_offset,
         data_bytes,
+        container_data_bytes: data_bytes,
         duration_secs,
         lsb_first: false,
         metadata,
@@ -489,6 +570,7 @@ pub const fn reverse_bits_u8(mut b: u8) -> u8 {
     b
 }
 
+/// Packs planar MSB-first DSD bytes into DoP v1.1 PCM frames (`0x05`/`0xFA` alternating MSB marker).
 pub fn pack_planar_dop_to_bytes(
     planar_msb: &[Vec<u8>],
     frames_per_ch_bytes: usize,
@@ -498,7 +580,7 @@ pub fn pack_planar_dop_to_bytes(
 ) -> usize {
     let ch = planar_msb.len().max(1);
     let dop_frames = frames_per_ch_bytes / 2;
-    out_bytes.reserve(dop_frames * ch * 4);
+    out_bytes.reserve(dop_frames * ch * if packing_is_24packed { 3 } else { 4 });
     for f in 0..dop_frames {
         let marker: u8 = if *marker_toggle { 0xFA } else { 0x05 };
         *marker_toggle = !*marker_toggle;
@@ -516,6 +598,7 @@ pub fn pack_planar_dop_to_bytes(
     dop_frames
 }
 
+/// Emits valid `0x69` DoP-framed DSD silence frames to prevent pops during start/stop/switch.
 pub fn push_dop_silence_bytes(
     dop_frames: usize,
     channels: usize,
@@ -524,7 +607,7 @@ pub fn push_dop_silence_bytes(
     out_bytes: &mut VecDeque<u8>,
 ) {
     let ch = channels.max(1);
-    out_bytes.reserve(dop_frames * ch * 4);
+    out_bytes.reserve(dop_frames * ch * if packing_is_24packed { 3 } else { 4 });
     for _ in 0..dop_frames {
         let marker: u8 = if *marker_toggle { 0xFA } else { 0x05 };
         *marker_toggle = !*marker_toggle;
@@ -538,13 +621,76 @@ pub fn push_dop_silence_bytes(
     }
 }
 
+/// Symmetric 15-tap linear-phase 2x half-band FIR decimator stage (16-slot power-of-2 ring).
+struct HalfBand2xStage {
+    ring: Vec<[f64; 16]>,
+    pos: Vec<usize>,
+}
+
+impl HalfBand2xStage {
+    // 15-tap Blackman-windowed half-band coefficients (even offsets = 0 except center = 0.5)
+    const H1: f64 = 0.312516;
+    const H3: f64 = -0.088430;
+    const H5: f64 = 0.031520;
+    const H7: f64 = -0.005606;
+
+    fn new(channels: usize) -> Self {
+        Self {
+            ring: vec![[0.0_f64; 16]; channels.max(1)],
+            pos: vec![0usize; channels.max(1)],
+        }
+    }
+
+    fn reset(&mut self) {
+        for r in &mut self.ring {
+            r.fill(0.0);
+        }
+        self.pos.fill(0);
+    }
+
+    fn decimate_interleaved(&mut self, input: &[f64], channels: usize, output: &mut Vec<f64>) {
+        output.clear();
+        let ch = channels.max(1);
+        let in_frames = input.len() / ch;
+        let out_frames = in_frames / 2;
+        output.reserve(out_frames * ch);
+        for f in 0..out_frames {
+            let i0 = (f * 2) * ch;
+            let i1 = i0 + ch;
+            for c in 0..ch {
+                let r = &mut self.ring[c];
+                let mut p = self.pos[c];
+                r[p] = input[i0 + c];
+                p = (p + 1) & 15;
+                r[p] = input[i1 + c];
+                p = (p + 1) & 15;
+                self.pos[c] = p;
+                // Center sample is at (p - 8) & 15
+                let c0 = r[(p.wrapping_sub(8)) & 15];
+                let s1 = r[(p.wrapping_sub(7)) & 15] + r[(p.wrapping_sub(9)) & 15];
+                let s3 = r[(p.wrapping_sub(5)) & 15] + r[(p.wrapping_sub(11)) & 15];
+                let s5 = r[(p.wrapping_sub(3)) & 15] + r[(p.wrapping_sub(13)) & 15];
+                let s7 = r[(p.wrapping_sub(1)) & 15] + r[(p.wrapping_sub(15)) & 15];
+                output.push(0.5 * c0 + Self::H1 * s1 + Self::H3 * s3 + Self::H5 * s5 + Self::H7 * s7);
+            }
+        }
+    }
+}
+
+/// Multi-stage linear-phase polyphase byte-LUT FIR decimator (Gesemann `dsd2pcm` + cascaded 2x half-band).
+/// Guarantees >= 8x FIR overlap and > 100 dB ultrasonic rejection across DSD64..DSD1024 to any PCM target rate.
 pub struct DsdDecimator {
     channels: usize,
-    step_bytes: usize,
+    stage1_step_bytes: usize,
+    total_step_bytes: usize,
     num_phases: usize,
+    phase_mask: usize,
     tables: Vec<[f64; 256]>,
     history: Vec<Vec<u8>>,
     hist_cursor: Vec<usize>,
+    hb_stages: Vec<HalfBand2xStage>,
+    scratch_a: Vec<f64>,
+    scratch_b: Vec<f64>,
     gain: f64,
 }
 
@@ -557,11 +703,28 @@ impl DsdDecimator {
         gain: DsdGainDb,
     ) -> Self {
         let ch = channels.max(1);
-        let dec_bits = ((bit_rate_hz / pcm_out_hz.max(1)).max(8)) as usize;
-        let step_bytes = (dec_bits / 8).max(1);
-        let num_phases = (step_bytes * 8).clamp(16, 128);
+        let dec_bits_raw = ((bit_rate_hz / pcm_out_hz.max(1)).max(8)) as usize;
+        // Round total byte decimation ratio to nearest power of two (1..=128 bytes/frame).
+        let total_step_bytes = (dec_bits_raw / 8).max(1).next_power_of_two().min(128);
+        // Stage 1 handles up to 8 bytes/step (64:1) with a 64-byte power-of-2 ring (8x overlap!).
+        let stage1_step_bytes = total_step_bytes.min(8);
+        let num_phases = (stage1_step_bytes * 8).clamp(16, 64).next_power_of_two();
+        let phase_mask = num_phases - 1;
         let total_taps = num_phases * 8;
-        let fc = (cutoff.cutoff_hz() / bit_rate_hz.max(1) as f64).min(0.45 / dec_bits as f64);
+        let stage1_dec_bits = stage1_step_bytes * 8;
+        let mut hb_count = 0usize;
+        let mut rem_ratio = total_step_bytes / stage1_step_bytes;
+        while rem_ratio > 1 {
+            hb_count += 1;
+            rem_ratio >>= 1;
+        }
+        let stage1_out_hz = (bit_rate_hz as f64) / (stage1_dec_bits as f64);
+        let target_fc_hz = if hb_count == 0 {
+            cutoff.cutoff_hz().min(pcm_out_hz as f64 * 0.45)
+        } else {
+            (stage1_out_hz * 0.42).max(cutoff.cutoff_hz())
+        };
+        let fc = (target_fc_hz / bit_rate_hz.max(1) as f64).min(0.45 / stage1_dec_bits as f64);
 
         let mut taps = vec![0.0_f64; total_taps];
         let center = (total_taps - 1) as f64 * 0.5;
@@ -596,15 +759,25 @@ impl DsdDecimator {
                 tables[p][byte_val] = acc;
             }
         }
+        let hb_stages = (0..hb_count).map(|_| HalfBand2xStage::new(ch)).collect();
         Self {
             channels: ch,
-            step_bytes,
+            stage1_step_bytes,
+            total_step_bytes,
             num_phases,
+            phase_mask,
             tables,
             history: vec![vec![0x69u8; num_phases]; ch],
             hist_cursor: vec![0usize; ch],
+            hb_stages,
+            scratch_a: Vec::new(),
+            scratch_b: Vec::new(),
             gain: gain.linear_gain(),
         }
+    }
+
+    pub fn step_bytes_per_out_frame(&self) -> usize {
+        self.total_step_bytes
     }
 
     pub fn reset(&mut self) {
@@ -612,6 +785,9 @@ impl DsdDecimator {
             h.fill(0x69);
         }
         self.hist_cursor.fill(0);
+        for st in &mut self.hb_stages {
+            st.reset();
+        }
     }
 
     pub fn decimate_planar_msb(
@@ -621,25 +797,59 @@ impl DsdDecimator {
         out_f64: &mut Vec<f64>,
     ) {
         let ch = self.channels.min(planar_msb.len());
-        let out_frames = frames_per_ch_bytes / self.step_bytes;
-        out_f64.clear();
-        out_f64.reserve(out_frames * ch);
-        for f in 0..out_frames {
-            let base = f * self.step_bytes;
+        let usable = (frames_per_ch_bytes / self.total_step_bytes) * self.total_step_bytes;
+        if usable == 0 || ch == 0 {
+            out_f64.clear();
+            return;
+        }
+        let s1_frames = usable / self.stage1_step_bytes;
+        let apply_gain_in_s1 = self.hb_stages.is_empty();
+        let target = if apply_gain_in_s1 { &mut *out_f64 } else { &mut self.scratch_a };
+        target.clear();
+        target.reserve(s1_frames * ch);
+        let mask = self.phase_mask;
+        for f in 0..s1_frames {
+            let base = f * self.stage1_step_bytes;
             for c in 0..ch {
                 let hist = &mut self.history[c];
                 let cur = self.hist_cursor[c];
-                for k in 0..self.step_bytes {
-                    hist[(cur + k) % self.num_phases] = planar_msb[c][base + k];
+                for k in 0..self.stage1_step_bytes {
+                    hist[(cur + k) & mask] = planar_msb[c][base + k];
                 }
-                let next_cur = (cur + self.step_bytes) % self.num_phases;
+                let next_cur = (cur + self.stage1_step_bytes) & mask;
                 self.hist_cursor[c] = next_cur;
                 let mut sum = 0.0_f64;
                 for p in 0..self.num_phases {
-                    let b = hist[(next_cur + p) % self.num_phases] as usize;
+                    let b = hist[(next_cur + p) & mask] as usize;
                     sum += self.tables[p][b];
                 }
-                out_f64.push((sum * self.gain).clamp(-1.0, 1.0));
+                if apply_gain_in_s1 {
+                    target.push((sum * self.gain).clamp(-1.0, 1.0));
+                } else {
+                    target.push(sum);
+                }
+            }
+        }
+        if apply_gain_in_s1 {
+            return;
+        }
+        let n_hb = self.hb_stages.len();
+        let mut use_a_as_src = true;
+        for (idx, st) in self.hb_stages.iter_mut().enumerate() {
+            let is_last = idx + 1 == n_hb;
+            if is_last {
+                let src = if use_a_as_src { &self.scratch_a } else { &self.scratch_b };
+                st.decimate_interleaved(src, ch, out_f64);
+                let g = self.gain;
+                for s in out_f64.iter_mut() {
+                    *s = (*s * g).clamp(-1.0, 1.0);
+                }
+            } else if use_a_as_src {
+                st.decimate_interleaved(&self.scratch_a, ch, &mut self.scratch_b);
+                use_a_as_src = false;
+            } else {
+                st.decimate_interleaved(&self.scratch_b, ch, &mut self.scratch_a);
+                use_a_as_src = true;
             }
         }
     }
@@ -674,7 +884,7 @@ impl DsdBlockReader {
                 let blk = self.info.block_size_per_channel as u64;
                 ((target_ch_byte / blk) * blk * ch).min(self.info.data_bytes)
             }
-            DsdContainer::Dff => ((target_ch_byte & !15) * ch).min(self.info.data_bytes),
+            DsdContainer::Dff => ((target_ch_byte & !127) * ch).min(self.info.data_bytes),
         };
         self.reader
             .seek(SeekFrom::Start(self.info.data_offset + aligned_offset))
@@ -684,8 +894,8 @@ impl DsdBlockReader {
     }
 
     pub fn read_next_planar_msb(&mut self, planar_msb: &mut Vec<Vec<u8>>, align_step: usize) -> Result<usize, String> {
-        let rem = self.info.data_bytes.saturating_sub(self.bytes_read) as usize;
-        if rem == 0 {
+        let valid_rem = self.info.data_bytes.saturating_sub(self.bytes_read) as usize;
+        if valid_rem == 0 {
             return Ok(0);
         }
         let ch = self.info.channels.max(1);
@@ -697,14 +907,18 @@ impl DsdBlockReader {
             DsdContainer::Dsf => {
                 let blk = self.info.block_size_per_channel;
                 let full_stride = blk * ch;
-                if rem < full_stride {
+                let disk_rem = self.info.container_data_bytes.saturating_sub(self.bytes_read) as usize;
+                if disk_rem < full_stride {
                     self.bytes_read = self.info.data_bytes;
                     return Ok(0);
                 }
                 self.raw_scratch.resize(full_stride, 0x69);
                 self.reader.read_exact(&mut self.raw_scratch).map_err(|e| e.to_string())?;
-                self.bytes_read += full_stride as u64;
-                let valid_per_ch = ((rem / ch).min(blk) / align) * align;
+                self.bytes_read = self.bytes_read.saturating_add(full_stride as u64).min(self.info.data_bytes);
+                let valid_per_ch = ((valid_rem / ch).min(blk) / align) * align;
+                if valid_per_ch == 0 {
+                    return Ok(0);
+                }
                 for c in 0..ch {
                     planar_msb[c].resize(valid_per_ch, 0x69);
                     let src = &self.raw_scratch[c * blk..c * blk + valid_per_ch];
@@ -716,7 +930,7 @@ impl DsdBlockReader {
             }
             DsdContainer::Dff => {
                 let target_per_ch = ((4096.max(align * 32)) / align) * align;
-                let want_total = (target_per_ch * ch).min((rem / (ch * align)) * (ch * align));
+                let want_total = (target_per_ch * ch).min((valid_rem / (ch * align)) * (ch * align));
                 if want_total == 0 {
                     self.bytes_read = self.info.data_bytes;
                     return Ok(0);

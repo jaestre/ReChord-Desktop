@@ -4259,6 +4259,33 @@ impl eframe::App for ReChordApp {
  // Keep the art cache complete: every cover/photo ends up in memory.
  self.warm_art_cache(ctx);
 
+ // Playback error toast (foreground, above everything).
+ if let Some(err_msg) = self.player.last_error.clone() {
+ egui::Area::new(egui::Id::new("rechord_playback_error_toast"))
+ .order(egui::Order::Foreground)
+ .anchor(egui::Align2::CENTER_BOTTOM, egui::Vec2::new(0.0, -92.0))
+ .show(ctx, |ui| {
+ egui::Frame::new()
+ .fill(egui::Color32::from_rgba_unmultiplied(44, 18, 22, 238))
+ .stroke(egui::Stroke::new(1.0, egui::Color32::from_rgb(228, 92, 102)))
+ .corner_radius(egui::CornerRadius::same(14))
+ .inner_margin(egui::Margin::symmetric(14, 9))
+ .show(ui, |ui| {
+ ui.horizontal(|ui| {
+ ui.label(
+ egui::RichText::new(format!("Playback error: {err_msg}"))
+ .size(12.5)
+ .color(egui::Color32::from_rgb(255, 224, 226)),
+ );
+ ui.add_space(8.0);
+ if ui.small_button("Dismiss").clicked() {
+ self.player.last_error = None;
+ }
+ });
+ });
+ });
+ }
+
  // Browser-style page navigation: mouse side buttons (X1/X2 mapped by
  // egui-winit to PointerButton::Extra1/Extra2) + Alt+Arrow keys.
  if ctx.input(|i| i.pointer.button_pressed(egui::PointerButton::Extra1)) {
@@ -4282,22 +4309,40 @@ impl eframe::App for ReChordApp {
  .collect()
  });
  if !dropped.is_empty() {
- let mut entries: Vec<TrackEntry> = Vec::new();
- for path in &dropped {
- let ext = path
- .extension()
- .and_then(|e| e.to_str())
- .unwrap_or("")
- .to_string();
- let id = format!("drop::{}", path.display());
- let entry = if rechord_pc::video::is_video_extension(&ext) {
- rechord_pc::library::probe_local_video_entry(path, &id)
- } else {
- rechord_pc::library::probe_audio_file(path, &id)
- };
- self.library.upsert_track(entry.clone());
- entries.push(entry);
- }
+ let mut expanded_paths: Vec<PathBuf> = Vec::new();
+                    for p in &dropped {
+                        if p.is_dir() {
+                            for dent in walkdir::WalkDir::new(p).follow_links(false).into_iter().flatten() {
+                                if dent.file_type().is_file() {
+                                    expanded_paths.push(dent.into_path());
+                                }
+                            }
+                        } else if p.is_file() {
+                            expanded_paths.push(p.clone());
+                        }
+                    }
+                    expanded_paths.sort();
+                    let mut entries: Vec<TrackEntry> = Vec::new();
+                    for path in &expanded_paths {
+                        let ext = path
+                            .extension()
+                            .and_then(|e| e.to_str())
+                            .unwrap_or("")
+                            .to_ascii_lowercase();
+                        let is_aud = rechord_pc::library::AUDIO_EXTENSIONS.contains(&ext.as_str());
+                        let is_vid = rechord_pc::video::is_video_extension(&ext);
+                        if !is_aud && !is_vid {
+                            continue;
+                        }
+                        let id = format!("drop::{}", path.display());
+                        let entry = if is_vid {
+                            rechord_pc::library::probe_local_video_entry(path, &id)
+                        } else {
+                            rechord_pc::library::probe_audio_file(path, &id)
+                        };
+                        self.library.upsert_track(entry.clone());
+                        entries.push(entry);
+                    }
  let _ = self.library.save();
  if !entries.is_empty() {
  let all_audio = entries
