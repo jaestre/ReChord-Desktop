@@ -394,98 +394,96 @@ void main() {
             col = mix(col, clamp(soft_tint, 0.0, 1.0), c_mask * 0.86);
         }
     } else {
-        // Android-faithful Simple Speaker (`image_b3985e.png` & `image_b0e243..b0e2d8`):
-        // Stepped gunmetal basket, 8 countersunk Phillips screws, 3D toroidal rubber surround,
-        // and crisp Paper / Diagonal Kevlar Woven / Spun Brushed Aluminum cones.
+        // Reworked 2.5D Simple Speaker (orthographic front-facing + heightfield depth):
+        // Thicker stepped outer flange, deep glossy toroidal surround, radial foreshortened cone,
+        // curved upper-lip overhang shadow, and downward dust-cap cast shadow.
+        vec2 dir_b = v_uv / max(r_base, 0.0001);
+        vec2 dir_s = uv_s / max(r, 0.0001);
         float key = 0.72 + 0.28 * cos(ang + 2.18);
         float cone_t = clamp((r - r_dc) / max(r_cone_out - r_dc, 0.001), 0.0, 1.0);
-        float dish_shade = mix(0.62, 1.08, pow(cone_t, 0.72)) * (1.0 - 0.22 * cos(ang + 2.18) * cone_t);
+        float cone_u = pow(cone_t, 0.80);
+        float top_lip = clamp(-dir_s.y * 0.90 - dir_s.x * 0.24, 0.0, 1.0);
+        float bot_bowl = clamp(dir_s.y * 0.88 + dir_s.x * 0.22, 0.0, 1.0);
+        float overhang_sh = 1.0 - (0.46 - 0.06 * max(u_excursion, 0.0)) * smoothstep(0.42, 0.98, cone_t) * pow(top_lip, 1.30);
+        float lower_lift = 1.0 + 0.24 * smoothstep(0.22, 0.85, cone_t) * pow(bot_bowl, 1.25);
+        vec2 uv_dc = uv_s - vec2(0.0, 0.010 - 0.005 * max(u_excursion, 0.0));
+        float r_dc_l = length(uv_dc);
+        vec2 d_dc = uv_dc / max(r_dc_l, 0.0001);
+        float dc_down = clamp(d_dc.y * 0.92 + d_dc.x * 0.24, 0.0, 1.0);
+        float dc_cast = 1.0 - 0.62 * exp(-pow(max(r_dc_l - r_dc, 0.0) / 0.056, 2.0)) * pow(dc_down, 1.35);
+        float dish_shade = (0.50 + 0.82 * clamp(0.62 + 0.38 * (-dir_s.y * 0.72 - dir_s.x * 0.24), 0.0, 1.0))
+                         * overhang_sh * lower_lift * dc_cast;
 
-        if (r_base >= r_ring_in) {
-            // Stepped matte-gunmetal outer mounting ring with outer chamfer highlight
-            float t_fl = clamp((r_base - r_ring_in) / max(r_rim - r_ring_in, 0.001), 0.0, 1.0);
-            float prof = (t_fl < 0.12)
-                ? mix(0.42, 0.92, t_fl / 0.12)
-                : (t_fl < 0.78 ? (0.90 + 0.12 * sin((t_fl - 0.12) / 0.66 * PI)) : mix(1.06, 0.56, (t_fl - 0.78) / 0.22));
-            vec3 fl_base = vec3(0.155, 0.158, 0.178);
-            col = fl_base * prof * (0.76 + 0.30 * cos(ang + 2.18));
-            float lip_hi = exp(-pow((r_base - (r_rim - 0.011)) / 0.0045, 2.0)) * 0.11 * key;
-            float in_hi  = exp(-pow((r_base - (r_ring_in + 0.007)) / 0.0045, 2.0)) * 0.07 * key;
-            col += vec3(lip_hi + in_hi);
-        } else if (r_base >= r_lock) {
-            // Dark recessed groove directly under outer screw ring (home of circular status bar)
-            float t_gv = abs(r_base - 0.886) / 0.014;
-            col = vec3(0.032, 0.034, 0.044) * (0.75 + 0.55 * clamp(t_gv, 0.0, 1.0));
+        if (r_base >= 0.892) {
+            float t_fl = clamp((r_base - 0.892) / max(r_rim - 0.892, 0.001), 0.0, 1.0);
+            float prof = (t_fl < 0.15) ? mix(0.42, 0.92, t_fl / 0.15)
+                : (t_fl < 0.80 ? (0.90 + 0.10 * sin((t_fl - 0.15) / 0.65 * PI)) : mix(1.06, 0.56, (t_fl - 0.80) / 0.20));
+            float top_bias = clamp(0.66 + 0.34 * (-dir_b.y * 0.85 - dir_b.x * 0.28), 0.36, 1.24);
+            col = vec3(0.11, 0.115, 0.13) * prof * top_bias * 1.45;
+            float lip_hi = exp(-pow((r_base - (r_rim - 0.011)) / 0.0055, 2.0)) * pow(clamp(-dir_b.y * 0.88 - dir_b.x * 0.30, 0.0, 1.0), 1.4) * 0.16;
+            col += vec3(lip_hi);
+        } else if (r_base >= 0.868) {
+            float t_gv = clamp(abs(r_base - 0.882) / 0.014, 0.0, 1.0);
+            col = vec3(0.030, 0.032, 0.042) * (0.68 + 0.52 * t_gv);
         } else if (r >= r_cone_out) {
-            // 3D glossy toroidal rubber roll surround with dual specular highlights & crevice AO
-            float t_sr = clamp((r - r_cone_out) / max(r_lock - r_cone_out, 0.001), 0.0, 1.0);
+            float t_sr = clamp((r - r_cone_out) / max(0.868 - r_cone_out, 0.001), 0.0, 1.0);
+            float sin_sr = max(sin(t_sr * PI), 0.0);
             float torus = sqrt(max(1.0 - pow(t_sr * 2.0 - 1.0, 2.0), 0.0));
-            float spec1 = pow(max(cos(ang + 2.12), 0.0), 3.2) * pow(torus, 4.0) * 0.20;
-            float spec2 = pow(max(cos(ang - 0.92), 0.0), 4.0) * pow(torus, 5.0) * 0.09;
-            float ao_sr = 0.24 + 0.76 * sin(t_sr * PI);
-            col = vec3(0.095, 0.097, 0.112) * ao_sr * (0.70 + 0.48 * torus * key) + vec3(spec1 + spec2);
-            float crev = exp(-pow((r - (r_cone_out + 0.004)) / 0.007, 2.0)) + exp(-pow((r - (r_lock - 0.004)) / 0.007, 2.0));
-            col *= 1.0 - clamp(crev * 0.65, 0.0, 0.82);
+            float k_ang = clamp(-dir_s.y * 0.88 - dir_s.x * 0.32, 0.0, 1.0);
+            float b_env = 0.28 + 0.72 * clamp(0.50 - 0.44 * dir_s.y - 0.18 * dir_s.x, 0.0, 1.0);
+            float top_sp = (0.25 * pow(k_ang, 1.65) + 0.11 * pow(k_ang, 5.0)) * exp(-pow((t_sr - 0.52) / 0.22, 2.0));
+            float bot_bn = 0.043 * pow(clamp(dir_s.y * 0.90 + dir_s.x * 0.18, 0.0, 1.0), 2.0) * exp(-pow((t_sr - 0.32) / 0.18, 2.0));
+            float trench = 1.0 - 0.84 * (exp(-pow(t_sr / 0.070, 2.0)) + exp(-pow((1.0 - t_sr) / 0.070, 2.0)));
+            col = vec3((0.052 + 0.11 * torus * b_env) * pow(sin_sr, 0.45) + top_sp + bot_bn) * clamp(trench, 0.10, 1.0);
         } else if (r >= r_dc) {
-            vec3 base_c = (u_color_mode == 0) ? vec3(0.30, 0.31, 0.33) : u_tint;
+            vec3 base_c = (u_color_mode == 0) ? vec3(0.32, 0.33, 0.36) : u_tint;
             vec3 cone_col;
             if (u_finish == 0) {
-                // Simple Paper: crisp concentric pressed-paper ribs + organic micro-grain
-                float ribs = 0.5 + 0.5 * sin(r * 255.0);
-                float grain = fract(sin(dot(uv_s * 240.0, vec2(12.9898, 78.233))) * 43758.5453) - 0.5;
-                float tex = 0.85 + 0.16 * ribs + 0.035 * grain;
-                cone_col = base_c * tex * dish_shade * 0.88;
+                float rp = cone_u * 17.5 * TAU;
+                float r3 = 0.88 + 0.14 * sin(rp) + 0.10 * cos(rp) * top_lip;
+                cone_col = base_c * r3 * dish_shade * 0.94;
             } else if (u_finish == 1) {
-                // Simple Woven: authentic diagonal 2x2 over-under Kevlar/carbon twill weave!
-                float cell = 0.036;
-                float wu = (uv_s.x + uv_s.y) / cell;
-                float wv = (uv_s.x - uv_s.y) / cell;
-                float su = 0.5 + 0.5 * cos(wu * TAU);
-                float sv = 0.5 + 0.5 * cos(wv * TAU);
-                float par = sin(wu * PI) * sin(wv * PI);
-                float weave_rel = (par > 0.0) ? (0.58 + 0.50 * pow(su, 0.72)) : (0.48 + 0.44 * pow(sv, 0.72));
-                float fu = fract(wu);
-                float fv = fract(wv);
-                float seam_g = smoothstep(0.0, 0.14, min(fu, 1.0 - fu)) * smoothstep(0.0, 0.14, min(fv, 1.0 - fv));
-                float aniso_w = 0.88 + 0.18 * pow(abs(cos(ang * 2.0 - 0.52)), 2.0);
-                cone_col = base_c * mix(0.42, 1.08, weave_rel * (0.64 + 0.36 * seam_g)) * dish_shade * aniso_w * 0.90;
+                float rw = r_dc + (r_cone_out - r_dc) * pow(cone_t, 0.84);
+                float wu = (dir_s.x * rw + dir_s.y * rw) / 0.035;
+                float wv = (dir_s.x * rw - dir_s.y * rw) / 0.035;
+                float wr = (sin(wu * PI) * sin(wv * PI) > 0.0) ? (0.62 + 0.52 * pow(0.5 + 0.5 * cos(wu * TAU), 0.70)) : (0.52 + 0.46 * pow(0.5 + 0.5 * cos(wv * TAU), 0.70));
+                float sg = smoothstep(0.0, 0.15, min(fract(wu), 1.0 - fract(wu))) * smoothstep(0.0, 0.15, min(fract(wv), 1.0 - fract(wv)));
+                float an = 0.88 + 0.20 * pow(abs(cos(ang * 2.0 - 0.52)), 2.2);
+                cone_col = base_c * wr * (0.64 + 0.36 * sg) * an * dish_shade * 0.96;
             } else {
-                // Simple Brushed Aluminum: fine spun grooves + pronounced metallic bow-tie anisotropy
-                float spun = 0.92 + 0.07 * sin(r * 410.0) + 0.025 * sin(r * 145.0);
-                float bow = pow(abs(cos(ang * 2.0 + 0.56)), 2.8) * 0.52 + pow(abs(cos(ang - 2.35)), 2.2) * 0.14;
-                vec3 metal = (u_color_mode == 0) ? vec3(0.64, 0.65, 0.68) : mix(base_c, vec3(0.76, 0.77, 0.80), 0.52);
-                cone_col = metal * spun * (0.52 * dish_shade + 0.74 * bow) + vec3(bow * 0.12);
+                float spun = 0.93 + 0.065 * sin(cone_u * 210.0) + 0.025 * sin(cone_u * 82.0);
+                float bow = pow(abs(cos(ang * 2.0 + 0.56)), 2.6) * 0.66 + pow(abs(cos(ang - 2.35)), 2.0) * 0.15;
+                vec3 mt = (u_color_mode == 0) ? vec3(0.60, 0.61, 0.64) : mix(base_c, vec3(0.75, 0.76, 0.80), 0.54);
+                cone_col = mt * spun * (0.54 * dish_shade + 0.66 * bow * overhang_sh * dc_cast) + vec3(0.12 * bow * dish_shade);
             }
-            float cap_ao = 1.0 - 0.50 * exp(-pow((r - r_dc) / 0.020, 2.0));
-            float out_ao = 1.0 - 0.44 * exp(-pow((r - r_cone_out) / 0.020, 2.0));
+            float cap_ao = 1.0 - 0.60 * exp(-pow((r_dc_l - r_dc) / 0.016, 2.0));
+            float out_ao = 1.0 - 0.60 * exp(-pow((r_cone_out - r) / 0.018, 2.0));
             col = cone_col * cap_ao * out_ao;
         } else {
-            // Smooth matte-black convex dust cap dome when no album art is loaded
-            vec2 dn = (uv_s / max(r_dc, 0.001)) * 0.80;
+            vec2 dn = (uv_dc / max(r_dc, 0.001)) * 0.84;
             float nz = sqrt(max(1.0 - dot(dn, dn), 0.0));
-            float ndl = clamp(dot(vec3(dn, nz), normalize(vec3(-0.45, -0.50, 0.74))), 0.0, 1.0);
-            float dv = 0.075 + 0.095 * pow(ndl, 1.6) + 0.08 * pow(ndl, 12.0);
-            col = vec3(dv, dv * 1.01, dv * 1.05);
+            float ndl = clamp(dot(vec3(dn, nz), normalize(vec3(-0.22, -0.68, 0.70))), 0.0, 1.0);
+            float dv = 0.055 + 0.12 * pow(ndl, 1.45) + 0.11 * pow(ndl, 11.0);
+            col = vec3(dv, dv * 1.01, dv * 1.04);
         }
 
-        // 8 realistic countersunk metallic Phillips screws on the outer flange (locked to r_base).
         for (int k = 0; k < 8; k++) {
             float sa = radians(22.5 + float(k) * 45.0);
-            vec2 sp = vec2(cos(sa), sin(sa)) * 0.934;
+            vec2 sp = vec2(cos(sa), sin(sa)) * 0.932;
             vec2 dv = v_uv - sp;
             float sd = length(dv);
-            if (sd < 0.036) {
-                float cs = cos(sa + 0.4);
-                float sn = sin(sa + 0.4);
+            if (sd < 0.035) {
+                float cs = cos(sa + 0.35);
+                float sn = sin(sa + 0.35);
                 vec2 rd = vec2(dv.x * cs + dv.y * sn, -dv.x * sn + dv.y * cs);
-                float head_m = 1.0 - smoothstep(0.021, 0.027, sd);
-                float rim_m = 1.0 - smoothstep(0.027, 0.035, sd);
-                float spec_s = exp(-dot((dv + vec2(0.006, 0.006)) / 0.013, (dv + vec2(0.006, 0.006)) / 0.013)) * 0.34;
-                float slot_h = (1.0 - smoothstep(0.0026, 0.0046, abs(rd.y))) * (1.0 - smoothstep(0.013, 0.017, abs(rd.x)));
-                float slot_v = (1.0 - smoothstep(0.0026, 0.0046, abs(rd.x))) * (1.0 - smoothstep(0.013, 0.017, abs(rd.y)));
+                float head_m = 1.0 - smoothstep(0.019, 0.024, sd);
+                float rim_m = 1.0 - smoothstep(0.026, 0.033, sd);
+                float pocket_rim = exp(-pow((sd - 0.025) / 0.0035, 2.0)) * max(dv.y / max(sd, 0.0001), 0.0) * 0.15;
+                float slot_h = (1.0 - smoothstep(0.0024, 0.0044, abs(rd.y))) * (1.0 - smoothstep(0.012, 0.016, abs(rd.x)));
+                float slot_v = (1.0 - smoothstep(0.0024, 0.0044, abs(rd.x))) * (1.0 - smoothstep(0.012, 0.016, abs(rd.y)));
                 float slot = max(slot_h, slot_v);
-                vec3 head_col = (vec3(0.46, 0.48, 0.52) + vec3(spec_s)) * (1.0 - slot * 0.84);
-                vec3 sc_col = mix(vec3(0.04, 0.04, 0.055), head_col, head_m);
+                vec3 head_col = vec3(0.42, 0.44, 0.48) * (1.0 - slot * 0.86);
+                vec3 sc_col = mix(vec3(0.04 + pocket_rim), head_col, head_m);
                 col = mix(col, sc_col, rim_m);
             }
         }

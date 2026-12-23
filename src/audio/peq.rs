@@ -574,6 +574,15 @@ impl ParametricEqProcessor {
         self.enabled && self.active_bands > 0
     }
 
+    pub fn set_sample_rate(&mut self, sample_rate: u32) {
+        let sr = sample_rate.max(8_000) as f64;
+        if (self.sample_rate - sr).abs() > 0.5 {
+            self.sample_rate = sr;
+            self.synced_revision = u64::MAX;
+            self.reset_states();
+        }
+    }
+
     pub fn reset_states(&mut self) {
         for ch in &mut self.states {
             for s in ch {

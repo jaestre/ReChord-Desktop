@@ -15,7 +15,7 @@ use crate::storage::persistence::library_file_path;
 use crate::video::{is_video_extension, probe_video_file};
 
 pub const AUDIO_EXTENSIONS: &[&str] = &[
-    "flac", "wav", "mp3", "m4a", "alac", "aac", "ogg", "opus", "aiff", "aif",
+    "flac", "wav", "mp3", "m4a", "alac", "aac", "ogg", "opus", "aiff", "aif", "dsf", "dff",
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
