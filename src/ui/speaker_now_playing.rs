@@ -31,7 +31,7 @@ pub fn show_speaker_now_playing(
     let lower_h = 205.0 * s;
     let btn_diam = 46.0 * s;
     let btn_gap = 10.0 * s;
-    let rail_gap = 28.0 * s;
+    let rail_gap = 38.0 * s;
     let total_rail_h = 8.0 * btn_diam + 7.0 * btn_gap;
     let hero_avail_h = (ch - top_pad - bot_pad - lower_h - hero_gap).max(160.0);
     let cx = canvas.center().x;
@@ -41,16 +41,23 @@ pub fn show_speaker_now_playing(
     let (centers, spk_r, hero_top, hero_right) = if !speaker.dual_output {
         let max_w = (cw - pad_x * 2.0 - rail_gap - btn_diam).max(160.0);
         let d = hero_avail_h.min(max_w).max(120.0);
+        let right_reach = d * 0.5 + rail_gap + btn_diam;
+        let overflow = ((cx + right_reach) - (canvas.right() - pad_x)).max(0.0);
+        let spk_cx = (cx - overflow).max(canvas.left() + pad_x + d * 0.5);
         let ht = (canvas.top() + top_pad).max(canvas.center().y - (d + hero_gap + lower_h) * 0.5);
-        (vec![cx], d * 0.5, ht, cx + d * 0.5)
+        (vec![spk_cx], d * 0.5, ht, spk_cx + d * 0.5)
     } else {
         let max_pair_w = (cw - pad_x * 2.0 - rail_gap - btn_diam).max(240.0);
-        let d = (hero_avail_h * 0.94).min(max_pair_w / 2.14).max(110.0);
-        let pair_gap = d * 0.14;
+        let d = (hero_avail_h * 0.90).min(max_pair_w / 2.16).max(110.0);
+        let pair_gap = d * 0.16;
+        let pair_half_w = d + pair_gap * 0.5;
+        let right_reach = pair_half_w + rail_gap + btn_diam;
+        let overflow = ((cx + right_reach) - (canvas.right() - pad_x)).max(0.0);
+        let spk_cx = (cx - overflow).max(canvas.left() + pad_x + pair_half_w);
         let ht = (canvas.top() + top_pad).max(canvas.center().y - (d + hero_gap + lower_h) * 0.5);
         let off = d * 0.5 + pair_gap * 0.5;
-        let c_right = cx + off;
-        (vec![cx - off, c_right], d * 0.5, ht, c_right + d * 0.5)
+        let c_right = spk_cx + off;
+        (vec![spk_cx - off, c_right], d * 0.5, ht, c_right + d * 0.5)
     };
     let spk_cy = hero_top + spk_r;
     let meta_top = (hero_top + spk_r * 2.0 + hero_gap).min(canvas.bottom() - bot_pad - lower_h);

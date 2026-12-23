@@ -1651,7 +1651,9 @@ fn build_story_layers(
             let (quad_d, cx, cy) = if req.speaker_whole_view {
                 (1064.0f32, STORY_WIDTH as f32 * 0.50, 536.0f32)
             } else {
-                (1618.0f32, 256.0f32, 630.0f32)
+                // Reduced close-up woofer (`right_rim = 853 px`) leaving +90 px horizontal
+                // and +193 px radial breathing room clear of all 8 right-rail buttons.
+                (1360.0f32, 195.0f32, 555.0f32)
             };
             let half_q = quad_d * 0.5;
             let r_rim = half_q * 0.968;
@@ -1723,32 +1725,137 @@ fn build_story_layers(
                     }
                 }
             } else {
-                // Crisp Simple 2D Vector speaker matching the exact 8-screw geometry.
-                draw_aa_disc(&mut bg, cx, cy, r_rim, Rgba([44, 46, 52, 255]));
-                draw_aa_disc(&mut bg, cx, cy, r_ring_in, Rgba([15, 16, 20, 255]));
-                draw_aa_disc(&mut bg, cx, cy, r_lock, Rgba([28, 30, 36, 255]));
-                let cone_base = if req.speaker_cone_finish == 2 {
-                    Rgba([
-                        ((cone_tint[0] * 0.45 + 0.46) * 255.0).clamp(0.0, 255.0) as u8,
-                        ((cone_tint[1] * 0.45 + 0.47) * 255.0).clamp(0.0, 255.0) as u8,
-                        ((cone_tint[2] * 0.45 + 0.49) * 255.0).clamp(0.0, 255.0) as u8,
-                        255,
-                    ])
-                } else {
-                    Rgba([
-                        (cone_tint[0] * 185.0).clamp(0.0, 255.0) as u8,
-                        (cone_tint[1] * 185.0).clamp(0.0, 255.0) as u8,
-                        (cone_tint[2] * 185.0).clamp(0.0, 255.0) as u8,
-                        255,
-                    ])
+                // Android-faithful Simple Speaker pixel shader (1:1 parity with `speaker_renderer.rs`):
+                // Stepped gunmetal flange, 8 countersunk Phillips screws, 3D toroidal rubber surround,
+                // and crisp Paper ribs / 2x2 Diagonal Kevlar Woven / Spun Brushed Aluminum cones.
+                let min_x = ((cx - half_q).floor() as i32).max(0);
+                let max_x = ((cx + half_q).ceil() as i32).min(STORY_WIDTH as i32 - 1);
+                let min_y = ((cy - half_q).floor() as i32).max(0);
+                let max_y = ((cy + half_q).ceil() as i32).min(STORY_HEIGHT as i32 - 1);
+                let (rn_rim, rn_ring_in, rn_lock, rn_cone_out, rn_dc) = (0.968f32, 0.900f32, 0.876f32, 0.714f32, 0.319f32);
+                let base_c = if req.speaker_color_mode == 0 { [0.30f32, 0.31, 0.33] } else { cone_tint };
+                let screws: [(f32, f32, f32, f32); 8] = std::array::from_fn(|k| {
+                    let sa = (22.5 + k as f32 * 45.0).to_radians();
+                    (sa.cos() * 0.934, sa.sin() * 0.934, (sa + 0.4).cos(), (sa + 0.4).sin())
+                });
+                let smooth = |e0: f32, e1: f32, v: f32| -> f32 {
+                    let t = ((v - e0) / (e1 - e0)).clamp(0.0, 1.0);
+                    t * t * (3.0 - 2.0 * t)
                 };
-                draw_aa_disc(&mut bg, cx, cy, r_cone_out, cone_base);
-                for k in 0..8 {
-                    let a = (22.5 + k as f32 * 45.0).to_radians();
-                    let sx = cx + a.cos() * (half_q * 0.930);
-                    let sy = cy + a.sin() * (half_q * 0.930);
-                    draw_aa_disc(&mut bg, sx, sy, 13.0, Rgba([16, 17, 20, 255]));
-                    draw_aa_disc(&mut bg, sx, sy, 10.0, Rgba([96, 100, 110, 255]));
+                for py in min_y..=max_y {
+                    let uy = (py as f32 + 0.5 - cy) / half_q;
+                    for px in min_x..=max_x {
+                        let ux = (px as f32 + 0.5 - cx) / half_q;
+                        let r = ux.hypot(uy);
+                        if r > rn_rim + 0.008 { continue; }
+                        let alpha_f = ((rn_rim + 0.004 - r) * half_q).clamp(0.0, 1.0);
+                        if alpha_f <= 0.001 { continue; }
+                        let ang = uy.atan2(ux);
+                        let key = 0.72 + 0.28 * (ang + 2.18).cos();
+                        let mut col = [0.0f32; 3];
+
+                        if r >= rn_ring_in {
+                            let tf = ((r - rn_ring_in) / (rn_rim - rn_ring_in)).clamp(0.0, 1.0);
+                            let prof = if tf < 0.12 {
+                                0.42 + (tf / 0.12) * 0.50
+                            } else if tf < 0.78 {
+                                0.90 + 0.12 * (((tf - 0.12) / 0.66) * std::f32::consts::PI).sin()
+                            } else {
+                                1.06 - ((tf - 0.78) / 0.22) * 0.50
+                            };
+                            let mul = prof * (0.76 + 0.30 * (ang + 2.18).cos());
+                            let hi = (-((r - (rn_rim - 0.011)) / 0.0045).powi(2)).exp() * 0.11 * key
+                                   + (-((r - (rn_ring_in + 0.007)) / 0.0045).powi(2)).exp() * 0.07 * key;
+                            col = [0.155 * mul + hi, 0.158 * mul + hi, 0.178 * mul + hi];
+                        } else if r >= rn_lock {
+                            let tg = ((r - 0.886).abs() / 0.014).clamp(0.0, 1.0);
+                            let m = 0.75 + 0.55 * tg;
+                            col = [0.032 * m, 0.034 * m, 0.044 * m];
+                        } else if r >= rn_cone_out {
+                            let ts = ((r - rn_cone_out) / (rn_lock - rn_cone_out)).clamp(0.0, 1.0);
+                            let tor = (1.0 - (ts * 2.0 - 1.0).powi(2)).max(0.0).sqrt();
+                            let sp = (ang + 2.12).cos().max(0.0).powf(3.2) * tor.powi(4) * 0.20
+                                   + (ang - 0.92).cos().max(0.0).powf(4.0) * tor.powi(5) * 0.09;
+                            let ao = (0.24 + 0.76 * (ts * std::f32::consts::PI).sin()) * (0.70 + 0.48 * tor * key);
+                            let crev = (-((r - (rn_cone_out + 0.004)) / 0.007).powi(2)).exp()
+                                     + (-((r - (rn_lock - 0.004)) / 0.007).powi(2)).exp();
+                            let cm = 1.0 - (crev * 0.65).clamp(0.0, 0.82);
+                            col = [(0.095 * ao + sp) * cm, (0.097 * ao + sp) * cm, (0.112 * ao + sp) * cm];
+                        } else if r >= rn_dc {
+                            let ct = ((r - rn_dc) / (rn_cone_out - rn_dc)).clamp(0.0, 1.0);
+                            let dish = (0.62 + 0.46 * ct.powf(0.72)) * (1.0 - 0.22 * (ang + 2.18).cos() * ct);
+                            let ao = (1.0 - 0.50 * (-((r - rn_dc) / 0.020).powi(2)).exp())
+                                   * (1.0 - 0.44 * (-((r - rn_cone_out) / 0.020).powi(2)).exp());
+                            if req.speaker_cone_finish == 0 {
+                                let rb = 0.5 + 0.5 * (r * 255.0).sin();
+                                let gr = ((ux * 240.0 * 12.9898 + uy * 240.0 * 78.233).sin() * 43758.5453).fract() - 0.5;
+                                let fac = (0.85 + 0.16 * rb + 0.035 * gr) * dish * 0.88 * ao;
+                                col = [base_c[0] * fac, base_c[1] * fac, base_c[2] * fac];
+                            } else if req.speaker_cone_finish == 1 {
+                                let wu = (ux + uy) / 0.036;
+                                let wv = (ux - uy) / 0.036;
+                                let par = (wu * std::f32::consts::PI).sin() * (wv * std::f32::consts::PI).sin();
+                                let wr = if par > 0.0 {
+                                    0.58 + 0.50 * (0.5 + 0.5 * (wu * std::f32::consts::TAU).cos()).powf(0.72)
+                                } else {
+                                    0.48 + 0.44 * (0.5 + 0.5 * (wv * std::f32::consts::TAU).cos()).powf(0.72)
+                                };
+                                let fu = wu.rem_euclid(1.0);
+                                let fv = wv.rem_euclid(1.0);
+                                let sg = smooth(0.0, 0.14, fu.min(1.0 - fu)) * smooth(0.0, 0.14, fv.min(1.0 - fv));
+                                let an = 0.88 + 0.18 * (ang * 2.0 - 0.52).cos().abs().powi(2);
+                                let fac = (0.42 + 0.66 * (wr * (0.64 + 0.36 * sg))) * dish * an * 0.90 * ao;
+                                col = [base_c[0] * fac, base_c[1] * fac, base_c[2] * fac];
+                            } else {
+                                let spun = 0.92 + 0.07 * (r * 410.0).sin() + 0.025 * (r * 145.0).sin();
+                                let bow = (ang * 2.0 + 0.56).cos().abs().powf(2.8) * 0.52
+                                        + (ang - 2.35).cos().abs().powf(2.2) * 0.14;
+                                let mt = if req.speaker_color_mode == 0 {
+                                    [0.64f32, 0.65, 0.68]
+                                } else {
+                                    [base_c[0] * 0.48 + 0.76 * 0.52, base_c[1] * 0.48 + 0.77 * 0.52, base_c[2] * 0.48 + 0.80 * 0.52]
+                                };
+                                let m = spun * (0.52 * dish + 0.74 * bow);
+                                col = [(mt[0] * m + bow * 0.12) * ao, (mt[1] * m + bow * 0.12) * ao, (mt[2] * m + bow * 0.12) * ao];
+                            }
+                        } else {
+                            col = [0.09, 0.095, 0.115];
+                        }
+
+                        if r > rn_ring_in - 0.01 {
+                            for &(spx, spy, cs, sn) in &screws {
+                                let dvx = ux - spx;
+                                let dvy = uy - spy;
+                                let sd = dvx.hypot(dvy);
+                                if sd < 0.036 {
+                                    let rdx = dvx * cs + dvy * sn;
+                                    let rdy = -dvx * sn + dvy * cs;
+                                    let hm = 1.0 - smooth(0.021, 0.027, sd);
+                                    let rm = 1.0 - smooth(0.027, 0.035, sd);
+                                    let sp_s = (-(((dvx + 0.006) / 0.013).powi(2) + ((dvy + 0.006) / 0.013).powi(2))).exp() * 0.34;
+                                    let sl = ((1.0 - smooth(0.0026, 0.0046, rdy.abs())) * (1.0 - smooth(0.013, 0.017, rdx.abs())))
+                                        .max((1.0 - smooth(0.0026, 0.0046, rdx.abs())) * (1.0 - smooth(0.013, 0.017, rdy.abs())));
+                                    let s_mul = 1.0 - sl * 0.84;
+                                    let hc = [(0.46 + sp_s) * s_mul, (0.48 + sp_s) * s_mul, (0.52 + sp_s) * s_mul];
+                                    let sc = [
+                                        0.04 * (1.0 - hm) + hc[0] * hm,
+                                        0.04 * (1.0 - hm) + hc[1] * hm,
+                                        0.055 * (1.0 - hm) + hc[2] * hm,
+                                    ];
+                                    for ch in 0..3 {
+                                        col[ch] = col[ch] * (1.0 - rm) + sc[ch] * rm;
+                                    }
+                                }
+                            }
+                        }
+                        let p_out = Rgba([
+                            (col[0].clamp(0.0, 1.0) * 255.0).round() as u8,
+                            (col[1].clamp(0.0, 1.0) * 255.0).round() as u8,
+                            (col[2].clamp(0.0, 1.0) * 255.0).round() as u8,
+                            (alpha_f * 255.0).round() as u8,
+                        ]);
+                        blend_px(&mut bg, px, py, p_out);
+                    }
                 }
             }
 
