@@ -260,6 +260,35 @@ pub fn show_settings_view(
                     actions.config_changed = true;
                 }
             });
+            ui.horizontal_wrapped(|ui| {
+                ui.label("DSD64–DSD1024 Mode:");
+                for &m in &crate::audio::dsd::DsdTransitionMode::ALL {
+                    if ui.selectable_label(config.dsd_transition_mode == m, m.label()).clicked() {
+                        config.dsd_transition_mode = m;
+                        actions.config_changed = true;
+                    }
+                }
+            });
+            ui.horizontal_wrapped(|ui| {
+                ui.label("DSD→PCM LPF:");
+                for &c in &crate::audio::dsd::DsdLowPassCutoff::ALL {
+                    if ui.selectable_label(config.dsd_lpf_cutoff == c, c.label()).clicked() {
+                        config.dsd_lpf_cutoff = c;
+                        actions.config_changed = true;
+                    }
+                }
+                ui.add_space(10.0);
+                ui.label("DSD Gain:");
+                for &g in &crate::audio::dsd::DsdGainDb::ALL {
+                    if ui.selectable_label(config.dsd_gain_db == g, g.label()).clicked() {
+                        config.dsd_gain_db = g;
+                        actions.config_changed = true;
+                    }
+                }
+            });
+            if ui.checkbox(&mut config.dsp_intersample_headroom_3db, "Apply −3 dB Pre-DSP Headroom on DSD→PCM (prevents intersample clipping)").changed() {
+                actions.config_changed = true;
+            }
             ui.add_space(6.0);
 
             // 8. Music Video Playback (ON/OFF switch; 720p cap is now a rule)

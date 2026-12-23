@@ -861,10 +861,11 @@ pub fn probe_audio_file(path: &Path, id: &str) -> TrackEntry {
     };
 
     if crate::audio::dsd::is_dsd_path(path) {
+        entry.bit_depth = Some(1);
+        entry.sample_rate = 2_822_400;
         if let Ok(info) = crate::audio::dsd::probe_dsd_file(path) {
             entry.format = info.rate.label().to_string();
             entry.sample_rate = info.bit_rate_hz;
-            entry.bit_depth = Some(1);
             entry.channels = info.channels as u8;
             entry.duration_secs = info.duration_secs;
             entry.bitrate_kbps = ((info.bit_rate_hz as u64 * info.channels as u64) / 1000) as u32;

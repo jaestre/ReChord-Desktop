@@ -1562,35 +1562,50 @@ fn paint_adaptive_backdrop(art_img: Option<&RgbaImage>, bg_top: [u8; 3]) -> Rgba
         let tiny = imageops::resize(src, 72, 72, imageops::FilterType::Triangle);
         imageops::resize(&tiny, STORY_WIDTH, STORY_HEIGHT, imageops::FilterType::Triangle)
     });
-    for y in 0..STORY_HEIGHT {
-        let fy = y as f32 / STORY_HEIGHT as f32;
-        let top_w = (1.0 - fy * 1.15).clamp(0.0, 1.0);
-        for x in 0..STORY_WIDTH {
-            let mut r = bg_top[0] as f32 * top_w * 0.65 + 11.0;
-            let mut g = bg_top[1] as f32 * top_w * 0.65 + 14.0;
-            let mut b = bg_top[2] as f32 * top_w * 0.65 + 19.0;
-            if let Some(ref bl) = blurred {
-                let p = bl.get_pixel(x, y);
-                let art_w = 0.24 * (1.0 - fy * 0.55);
-                r = r * (1.0 - art_w) + p[0] as f32 * art_w;
-                g = g * (1.0 - art_w) + p[1] as f32 * art_w;
-                b = b * (1.0 - art_w) + p[2] as f32 * art_w;
-            }
-            bg.put_pixel(
-                x,
-                y,
-                Rgba([
-                    r.clamp(0.0, 255.0) as u8,
-                    g.clamp(0.0, 255.0) as u8,
-                    b.clamp(0.0, 255.0) as u8,
-                    255,
-                ]),
-            );
+    let w = STORY_WIDTH as usize;
+    let h = STORY_HEIGHT as usize;
+    let row_bytes = w * 4;
+    let n_threads = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4).clamp(1, 8);
+    let rows_per_chunk = (h + n_threads - 1) / n_threads;
+    let bl_raw = blurred.as_ref().map(|b| b.as_raw().as_slice());
+    let bg_raw: &mut [u8] = bg.as_mut();
+    std::thread::scope(|scope| {
+        for (ci, chunk) in bg_raw.chunks_mut(rows_per_chunk * row_bytes).enumerate() {
+            let y_start = ci * rows_per_chunk;
+            scope.spawn(move || {
+                let rows_in_chunk = chunk.len() / row_bytes;
+                for ly in 0..rows_in_chunk {
+                    let y = y_start + ly;
+                    let fy = y as f32 / STORY_HEIGHT as f32;
+                    let top_w = (1.0 - fy * 1.15).clamp(0.0, 1.0);
+                    let base_r = bg_top[0] as f32 * top_w * 0.65 + 11.0;
+                    let base_g = bg_top[1] as f32 * top_w * 0.65 + 14.0;
+                    let base_b = bg_top[2] as f32 * top_w * 0.65 + 19.0;
+                    let dst_row = &mut chunk[ly * row_bytes..(ly + 1) * row_bytes];
+                    if let Some(b_slice) = bl_raw {
+                        let art_w = 0.24 * (1.0 - fy * 0.55);
+                        let inv_w = 1.0 - art_w;
+                        let src_row = &b_slice[y * row_bytes..(y + 1) * row_bytes];
+                        for x in 0..w {
+                            let o = x * 4;
+                            dst_row[o] = (base_r * inv_w + src_row[o] as f32 * art_w).clamp(0.0, 255.0) as u8;
+                            dst_row[o + 1] = (base_g * inv_w + src_row[o + 1] as f32 * art_w).clamp(0.0, 255.0) as u8;
+                            dst_row[o + 2] = (base_b * inv_w + src_row[o + 2] as f32 * art_w).clamp(0.0, 255.0) as u8;
+                            dst_row[o + 3] = 255;
+                        }
+                    } else {
+                        let (rb, gb, bb) = (base_r.clamp(0.0, 255.0) as u8, base_g.clamp(0.0, 255.0) as u8, base_b.clamp(0.0, 255.0) as u8);
+                        for x in 0..w {
+                            let o = x * 4;
+                            dst_row[o] = rb; dst_row[o + 1] = gb; dst_row[o + 2] = bb; dst_row[o + 3] = 255;
+                        }
+                    }
+                }
+            });
         }
-    }
+    });
     bg
 }
-
 const VINYL_STORY_CX: i32 = 305;
 const VINYL_STORY_CY: i32 = 705;
 const VINYL_STORY_R: f32 = 585.0;
@@ -1727,9 +1742,8 @@ fn build_story_layers(
     }
 }
 
-/// Renders the static 1080x1920 Speaker Story canvas (backdrop, drop shadow,
-/// Photorealistic or Simple speaker, circular dust-cap art, and unplayed 280° rim groove)
-/// WITHOUT the active elapsed progress arc or foreground UI chrome.
+/// Renders the static 1080x1920 2.5D Speaker Story canvas in parallel using cached 960x960 masters
+/// or the upgraded 2.5D Simple vector shader (matching live Now Playing 1:1).
 fn render_speaker_story_base(
     req: &SnippetExportRequest,
     art_img: Option<&RgbaImage>,
@@ -1742,10 +1756,43 @@ fn render_speaker_story_base(
     };
     let half_q = quad_d * 0.5;
     let r_rim = half_q * 0.968;
-    let r_cone_out = half_q * 0.714;
-    let r_cone_in = half_q * 0.336;
-    let r_dc = half_q * 0.319;
-    draw_aa_disc(&mut bg, cx, cy + 16.0, r_rim + 10.0, Rgba([0, 0, 0, 140]));
+    let r_cone_out = half_q * 0.708;
+    let r_cone_in = half_q * 0.332;
+    let r_dc = half_q * 0.318;
+    let dc_cy = cy + half_q * 0.010;
+
+    // Smooth feathered Gaussian downward 2.5D drop shadow (zero stacked hard rings).
+    let w_usize = STORY_WIDTH as usize;
+    let row_bytes = w_usize * 4;
+    let sh_cy = cy + r_rim * 0.055;
+    let sh_r = r_rim * 1.16;
+    let smin_y = ((sh_cy - sh_r).floor() as i32).max(0) as usize;
+    let smax_y = ((sh_cy + sh_r).ceil() as i32).min(STORY_HEIGHT as i32 - 1) as usize;
+    let smin_x = ((cx - sh_r).floor() as i32).max(0) as usize;
+    let smax_x = ((cx + sh_r).ceil() as i32).min(STORY_WIDTH as i32 - 1) as usize;
+    {
+        let bg_raw: &mut [u8] = bg.as_mut();
+        for py in smin_y..=smax_y {
+            let ny = (py as f32 + 0.5 - sh_cy) / sh_r;
+            let dir_w = ((ny + 0.72) / 1.45).clamp(0.0, 1.0).powf(0.85);
+            if dir_w <= 0.002 { continue; }
+            let ro = py * row_bytes;
+            for px in smin_x..=smax_x {
+                let nx = (px as f32 + 0.5 - cx) / sh_r;
+                let rn = nx.hypot(ny * 1.03);
+                if rn >= 1.0 { continue; }
+                let body = if rn <= 0.76 { 1.0 } else { (-((rn - 0.76) / 0.125).powi(2)).exp() };
+                let a = (body * dir_w * 0.62).clamp(0.0, 0.85);
+                if a > 0.003 {
+                    let inv = 1.0 - a;
+                    let o = ro + px * 4;
+                    bg_raw[o] = (bg_raw[o] as f32 * inv) as u8;
+                    bg_raw[o + 1] = (bg_raw[o + 1] as f32 * inv) as u8;
+                    bg_raw[o + 2] = (bg_raw[o + 2] as f32 * inv) as u8;
+                }
+            }
+        }
+    }
 
     let cone_tint: [f32; 3] = match req.speaker_color_mode {
         0 => [0.27, 0.28, 0.30],
@@ -1758,194 +1805,234 @@ fn render_speaker_story_base(
     };
 
     let photo_loaded = if req.photorealistic_tonearm {
-        let raw = match req.speaker_cone_finish {
-            1 => SPEAKER_PHOTO_WOVEN_PNG,
-            2 => SPEAKER_PHOTO_ALU_PNG,
-            _ => SPEAKER_PHOTO_PAPER_PNG,
-        };
-        image::load_from_memory(raw).ok().map(|im| {
+        cached_speaker_photo_master(req.speaker_cone_finish).map(|master| {
             let side = quad_d.round() as u32;
-            im.resize_exact(side, side, imageops::FilterType::Lanczos3).to_rgba8()
+            imageops::resize(master, side, side, imageops::FilterType::Triangle)
         })
     } else {
         None
     };
 
+    let n_threads = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4).clamp(1, 8);
     if let Some(photo_sp) = photo_loaded {
-        let side = photo_sp.width();
+        let side = photo_sp.width() as i32;
         let ox = (cx - half_q).round() as i32;
         let oy = (cy - half_q).round() as i32;
-        for sy in 0..side {
-            let dy_px = sy as f32 - half_q;
-            let py = oy + sy as i32;
-            if py < 0 || py >= STORY_HEIGHT as i32 { continue; }
-            for sx in 0..side {
-                let px = ox + sx as i32;
-                if px < 0 || px >= STORY_WIDTH as i32 { continue; }
-                let mut p = *photo_sp.get_pixel(sx, sy);
-                if p[3] == 0 { continue; }
-                if req.speaker_color_mode != 0 {
-                    let dx_px = sx as f32 - half_q;
-                    let r_px = dx_px.hypot(dy_px);
-                    if r_px > r_cone_in && r_px < r_cone_out {
-                        let lum = (0.299 * p[0] as f32 + 0.587 * p[1] as f32 + 0.114 * p[2] as f32) / 255.0;
-                        let c_in = ((r_px - r_cone_in) / 14.0).clamp(0.0, 1.0);
-                        let c_out = ((r_cone_out - r_px) / 14.0).clamp(0.0, 1.0);
-                        let w = c_in * c_out * 0.86;
-                        for ch in 0..3 {
-                            let raw_t = if req.speaker_cone_finish == 2 {
-                                (lum / 0.54) * (cone_tint[ch] * 0.44 + 0.45)
-                            } else {
-                                (lum / 0.28) * cone_tint[ch] * 0.74
-                            };
-                            let soft_t = raw_t / (1.0 + (raw_t - 0.82).max(0.0) * 1.4);
-                            let orig = p[ch] as f32 / 255.0;
-                            p[ch] = ((orig * (1.0 - w) + soft_t.clamp(0.0, 1.0) * w) * 255.0).round().clamp(0.0, 255.0) as u8;
-                        }
-                    }
-                }
-                blend_px(&mut bg, px, py, p);
-            }
-        }
-    } else {
-        // Android-faithful Simple Speaker pixel shader (1:1 parity with `speaker_renderer.rs`).
-        let min_x = ((cx - half_q).floor() as i32).max(0);
-        let max_x = ((cx + half_q).ceil() as i32).min(STORY_WIDTH as i32 - 1);
-        let min_y = ((cy - half_q).floor() as i32).max(0);
-        let max_y = ((cy + half_q).ceil() as i32).min(STORY_HEIGHT as i32 - 1);
-        let (rn_rim, rn_ring_in, rn_lock, rn_cone_out, rn_dc) = (0.968f32, 0.900f32, 0.876f32, 0.714f32, 0.319f32);
-        let base_c = if req.speaker_color_mode == 0 { [0.30f32, 0.31, 0.33] } else { cone_tint };
-        let screws: [(f32, f32, f32, f32); 8] = std::array::from_fn(|k| {
-            let sa = (22.5 + k as f32 * 45.0).to_radians();
-            (sa.cos() * 0.934, sa.sin() * 0.934, (sa + 0.4).cos(), (sa + 0.4).sin())
-        });
-        let smooth = |e0: f32, e1: f32, v: f32| -> f32 {
-            let t = ((v - e0) / (e1 - e0)).clamp(0.0, 1.0);
-            t * t * (3.0 - 2.0 * t)
-        };
-        for py in min_y..=max_y {
-            let uy = (py as f32 + 0.5 - cy) / half_q;
-            for px in min_x..=max_x {
-                let ux = (px as f32 + 0.5 - cx) / half_q;
-                let r = ux.hypot(uy);
-                if r > rn_rim + 0.008 { continue; }
-                let alpha_f = ((rn_rim + 0.004 - r) * half_q).clamp(0.0, 1.0);
-                if alpha_f <= 0.001 { continue; }
-                let ang = uy.atan2(ux);
-                let key = 0.72 + 0.28 * (ang + 2.18).cos();
-                let mut col = [0.0f32; 3];
-
-                if r >= rn_ring_in {
-                    let tf = ((r - rn_ring_in) / (rn_rim - rn_ring_in)).clamp(0.0, 1.0);
-                    let prof = if tf < 0.12 {
-                        0.42 + (tf / 0.12) * 0.50
-                    } else if tf < 0.78 {
-                        0.90 + 0.12 * (((tf - 0.12) / 0.66) * std::f32::consts::PI).sin()
-                    } else {
-                        1.06 - ((tf - 0.78) / 0.22) * 0.50
-                    };
-                    let mul = prof * (0.76 + 0.30 * (ang + 2.18).cos());
-                    let hi = (-((r - (rn_rim - 0.011)) / 0.0045).powi(2)).exp() * 0.11 * key
-                           + (-((r - (rn_ring_in + 0.007)) / 0.0045).powi(2)).exp() * 0.07 * key;
-                    col = [0.155 * mul + hi, 0.158 * mul + hi, 0.178 * mul + hi];
-                } else if r >= rn_lock {
-                    let tg = ((r - 0.886).abs() / 0.014).clamp(0.0, 1.0);
-                    let m = 0.75 + 0.55 * tg;
-                    col = [0.032 * m, 0.034 * m, 0.044 * m];
-                } else if r >= rn_cone_out {
-                    let ts = ((r - rn_cone_out) / (rn_lock - rn_cone_out)).clamp(0.0, 1.0);
-                    let tor = (1.0 - (ts * 2.0 - 1.0).powi(2)).max(0.0).sqrt();
-                    let sp = (ang + 2.12).cos().max(0.0).powf(3.2) * tor.powi(4) * 0.20
-                           + (ang - 0.92).cos().max(0.0).powf(4.0) * tor.powi(5) * 0.09;
-                    let ao = (0.24 + 0.76 * (ts * std::f32::consts::PI).sin()) * (0.70 + 0.48 * tor * key);
-                    let crev = (-((r - (rn_cone_out + 0.004)) / 0.007).powi(2)).exp()
-                             + (-((r - (rn_lock - 0.004)) / 0.007).powi(2)).exp();
-                    let cm = 1.0 - (crev * 0.65).clamp(0.0, 0.82);
-                    col = [(0.095 * ao + sp) * cm, (0.097 * ao + sp) * cm, (0.112 * ao + sp) * cm];
-                } else if r >= rn_dc {
-                    let ct = ((r - rn_dc) / (rn_cone_out - rn_dc)).clamp(0.0, 1.0);
-                    let dish = (0.62 + 0.46 * ct.powf(0.72)) * (1.0 - 0.22 * (ang + 2.18).cos() * ct);
-                    let ao = (1.0 - 0.50 * (-((r - rn_dc) / 0.020).powi(2)).exp())
-                           * (1.0 - 0.44 * (-((r - rn_cone_out) / 0.020).powi(2)).exp());
-                    if req.speaker_cone_finish == 0 {
-                        let rb = 0.5 + 0.5 * (r * 255.0).sin();
-                        let gr = ((ux * 240.0 * 12.9898 + uy * 240.0 * 78.233).sin() * 43758.5453).fract() - 0.5;
-                        let fac = (0.85 + 0.16 * rb + 0.035 * gr) * dish * 0.88 * ao;
-                        col = [base_c[0] * fac, base_c[1] * fac, base_c[2] * fac];
-                    } else if req.speaker_cone_finish == 1 {
-                        let wu = (ux + uy) / 0.036;
-                        let wv = (ux - uy) / 0.036;
-                        let par = (wu * std::f32::consts::PI).sin() * (wv * std::f32::consts::PI).sin();
-                        let wr = if par > 0.0 {
-                            0.58 + 0.50 * (0.5 + 0.5 * (wu * std::f32::consts::TAU).cos()).powf(0.72)
-                        } else {
-                            0.48 + 0.44 * (0.5 + 0.5 * (wv * std::f32::consts::TAU).cos()).powf(0.72)
-                        };
-                        let fu = wu.rem_euclid(1.0);
-                        let fv = wv.rem_euclid(1.0);
-                        let sg = smooth(0.0, 0.14, fu.min(1.0 - fu)) * smooth(0.0, 0.14, fv.min(1.0 - fv));
-                        let an = 0.88 + 0.18 * (ang * 2.0 - 0.52).cos().abs().powi(2);
-                        let fac = (0.42 + 0.66 * (wr * (0.64 + 0.36 * sg))) * dish * an * 0.90 * ao;
-                        col = [base_c[0] * fac, base_c[1] * fac, base_c[2] * fac];
-                    } else {
-                        let spun = 0.92 + 0.07 * (r * 410.0).sin() + 0.025 * (r * 145.0).sin();
-                        let bow = (ang * 2.0 + 0.56).cos().abs().powf(2.8) * 0.52
-                                + (ang - 2.35).cos().abs().powf(2.2) * 0.14;
-                        let mt = if req.speaker_color_mode == 0 {
-                            [0.64f32, 0.65, 0.68]
-                        } else {
-                            [base_c[0] * 0.48 + 0.76 * 0.52, base_c[1] * 0.48 + 0.77 * 0.52, base_c[2] * 0.48 + 0.80 * 0.52]
-                        };
-                        let m = spun * (0.52 * dish + 0.74 * bow);
-                        col = [(mt[0] * m + bow * 0.12) * ao, (mt[1] * m + bow * 0.12) * ao, (mt[2] * m + bow * 0.12) * ao];
-                    }
-                } else {
-                    col = [0.09, 0.095, 0.115];
-                }
-
-                if r > rn_ring_in - 0.01 {
-                    for &(spx, spy, cs, sn) in &screws {
-                        let dvx = ux - spx;
-                        let dvy = uy - spy;
-                        let sd = dvx.hypot(dvy);
-                        if sd < 0.036 {
-                            let rdx = dvx * cs + dvy * sn;
-                            let rdy = -dvx * sn + dvy * cs;
-                            let hm = 1.0 - smooth(0.021, 0.027, sd);
-                            let rm = 1.0 - smooth(0.027, 0.035, sd);
-                            let sp_s = (-(((dvx + 0.006) / 0.013).powi(2) + ((dvy + 0.006) / 0.013).powi(2))).exp() * 0.34;
-                            let sl = ((1.0 - smooth(0.0026, 0.0046, rdy.abs())) * (1.0 - smooth(0.013, 0.017, rdx.abs())))
-                                .max((1.0 - smooth(0.0026, 0.0046, rdx.abs())) * (1.0 - smooth(0.013, 0.017, rdy.abs())));
-                            let s_mul = 1.0 - sl * 0.84;
-                            let hc = [(0.46 + sp_s) * s_mul, (0.48 + sp_s) * s_mul, (0.52 + sp_s) * s_mul];
-                            let sc = [
-                                0.04 * (1.0 - hm) + hc[0] * hm,
-                                0.04 * (1.0 - hm) + hc[1] * hm,
-                                0.055 * (1.0 - hm) + hc[2] * hm,
-                            ];
-                            for ch in 0..3 {
-                                col[ch] = col[ch] * (1.0 - rm) + sc[ch] * rm;
+        let min_y = oy.max(0) as usize;
+        let max_y = (oy + side - 1).min(STORY_HEIGHT as i32 - 1) as usize;
+        let min_x = ox.max(0) as usize;
+        let max_x = (ox + side - 1).min(STORY_WIDTH as i32 - 1) as usize;
+        if min_y <= max_y && min_x <= max_x {
+            let sp_raw = photo_sp.as_raw();
+            let sp_w = photo_sp.width() as usize;
+            let span_h = max_y - min_y + 1;
+            let rows_per_chunk = (span_h + n_threads - 1) / n_threads;
+            let bg_raw: &mut [u8] = bg.as_mut();
+            let bg_slice = &mut bg_raw[min_y * row_bytes..(max_y + 1) * row_bytes];
+            let color_mode = req.speaker_color_mode;
+            let finish = req.speaker_cone_finish;
+            std::thread::scope(|scope| {
+                for (ci, chunk) in bg_slice.chunks_mut(rows_per_chunk * row_bytes).enumerate() {
+                    let y0 = min_y + ci * rows_per_chunk;
+                    scope.spawn(move || {
+                        let n_rows = chunk.len() / row_bytes;
+                        for ly in 0..n_rows {
+                            let py = y0 + ly;
+                            let sy = (py as i32 - oy) as usize;
+                            let dy_px = sy as f32 - half_q;
+                            let dst_row = &mut chunk[ly * row_bytes..(ly + 1) * row_bytes];
+                            let src_row_off = sy * sp_w * 4;
+                            for px in min_x..=max_x {
+                                let sx = (px as i32 - ox) as usize;
+                                let so = src_row_off + sx * 4;
+                                let sa = sp_raw[so + 3];
+                                if sa == 0 { continue; }
+                                let (mut pr, mut pg, mut pb) = (sp_raw[so], sp_raw[so + 1], sp_raw[so + 2]);
+                                if color_mode != 0 {
+                                    let dx_px = sx as f32 - half_q;
+                                    let r_px = dx_px.hypot(dy_px);
+                                    let r_dc_px = dx_px.hypot(dy_px - half_q * 0.010);
+                                    if r_dc_px > r_cone_in && r_px < r_cone_out {
+                                        let lum = (0.299 * pr as f32 + 0.587 * pg as f32 + 0.114 * pb as f32) / 255.0;
+                                        let w = ((r_dc_px - r_cone_in) / 14.0).clamp(0.0, 1.0) * ((r_cone_out - r_px) / 14.0).clamp(0.0, 1.0) * 0.86;
+                                        let apply = |orig_u8: u8, t_c: f32| -> u8 {
+                                            let raw_t = if finish == 2 { (lum / 0.54) * (t_c * 0.44 + 0.45) } else { (lum / 0.30) * t_c * 0.78 };
+                                            let soft_t = raw_t / (1.0 + (raw_t - 0.82).max(0.0) * 1.4);
+                                            (((orig_u8 as f32 / 255.0) * (1.0 - w) + soft_t.clamp(0.0, 1.0) * w) * 255.0).round().clamp(0.0, 255.0) as u8
+                                        };
+                                        pr = apply(pr, cone_tint[0]);
+                                        pg = apply(pg, cone_tint[1]);
+                                        pb = apply(pb, cone_tint[2]);
+                                    }
+                                }
+                                let doff = px * 4;
+                                if sa == 255 {
+                                    dst_row[doff] = pr; dst_row[doff + 1] = pg; dst_row[doff + 2] = pb; dst_row[doff + 3] = 255;
+                                } else {
+                                    let a = sa as u32; let ia = 255 - a;
+                                    dst_row[doff] = ((pr as u32 * a + dst_row[doff] as u32 * ia) / 255) as u8;
+                                    dst_row[doff + 1] = ((pg as u32 * a + dst_row[doff + 1] as u32 * ia) / 255) as u8;
+                                    dst_row[doff + 2] = ((pb as u32 * a + dst_row[doff + 2] as u32 * ia) / 255) as u8;
+                                    dst_row[doff + 3] = 255;
+                                }
                             }
                         }
-                    }
+                    });
                 }
-                let p_out = Rgba([
-                    (col[0].clamp(0.0, 1.0) * 255.0).round() as u8,
-                    (col[1].clamp(0.0, 1.0) * 255.0).round() as u8,
-                    (col[2].clamp(0.0, 1.0) * 255.0).round() as u8,
-                    (alpha_f * 255.0).round() as u8,
-                ]);
-                blend_px(&mut bg, px, py, p_out);
-            }
+            });
+        }
+    } else {
+        // Upgraded 2.5D Simple Speaker CPU shader matching speaker_renderer.rs 1:1.
+        let min_x = ((cx - half_q).floor() as i32).max(0) as usize;
+        let max_x = ((cx + half_q).ceil() as i32).min(STORY_WIDTH as i32 - 1) as usize;
+        let min_y = ((cy - half_q).floor() as i32).max(0) as usize;
+        let max_y = ((cy + half_q).ceil() as i32).min(STORY_HEIGHT as i32 - 1) as usize;
+        let (rn_rim, rn_ring_in, rn_lock, rn_cone_out, rn_dc) = (0.968f32, 0.892f32, 0.868f32, 0.708f32, 0.318f32);
+        let base_c = if req.speaker_color_mode == 0 { [0.33f32, 0.34, 0.36] } else { cone_tint };
+        let screws: [(f32, f32, f32, f32); 8] = std::array::from_fn(|k| {
+            let sa = (22.5 + k as f32 * 45.0).to_radians();
+            (sa.cos() * 0.932, sa.sin() * 0.932, (sa + 0.35).cos(), (sa + 0.35).sin())
+        });
+        let finish = req.speaker_cone_finish;
+        let color_mode = req.speaker_color_mode;
+        let bg_raw: &mut [u8] = bg.as_mut();
+        if min_y <= max_y && min_x <= max_x {
+            let span_h = max_y - min_y + 1;
+            let rows_per_chunk = (span_h + n_threads - 1) / n_threads;
+            let bg_slice = &mut bg_raw[min_y * row_bytes..(max_y + 1) * row_bytes];
+            std::thread::scope(|scope| {
+                for (ci, chunk) in bg_slice.chunks_mut(rows_per_chunk * row_bytes).enumerate() {
+                    let y0 = min_y + ci * rows_per_chunk;
+                    scope.spawn(move || {
+                        let smooth = |e0: f32, e1: f32, v: f32| -> f32 { let t = ((v - e0) / (e1 - e0)).clamp(0.0, 1.0); t * t * (3.0 - 2.0 * t) };
+                        let l_len = (0.22_f32.powi(2) + 0.68_f32.powi(2) + 0.70_f32.powi(2)).sqrt();
+                        let (lkx, lky, lkz) = (-0.22 / l_len, -0.68 / l_len, 0.70 / l_len);
+                        let n_rows = chunk.len() / row_bytes;
+                        for ly in 0..n_rows {
+                            let py = y0 + ly;
+                            let uy = (py as f32 + 0.5 - cy) / half_q;
+                            let dst_row = &mut chunk[ly * row_bytes..(ly + 1) * row_bytes];
+                            for px in min_x..=max_x {
+                                let ux = (px as f32 + 0.5 - cx) / half_q;
+                                let r = ux.hypot(uy);
+                                if r > rn_rim + 0.008 { continue; }
+                                let alpha_f = ((rn_rim + 0.004 - r) * half_q).clamp(0.0, 1.0);
+                                if alpha_f <= 0.001 { continue; }
+                                let (dx, dy) = (ux / r.max(1e-4), uy / r.max(1e-4));
+                                let ang = uy.atan2(ux);
+                                let (ux_dc, uy_dc) = (ux, uy - 0.010);
+                                let r_dc_l = ux_dc.hypot(uy_dc);
+                                let mut col = [0.0f32; 3];
+                                if r >= rn_ring_in {
+                                    let tf = ((r - rn_ring_in) / (rn_rim - rn_ring_in)).clamp(0.0, 1.0);
+                                    let prof = if tf < 0.15 { 0.42 + (tf / 0.15) * 0.50 } else if tf < 0.80 { 0.90 + 0.10 * (((tf - 0.15) / 0.65) * std::f32::consts::PI).sin() } else { 1.06 - ((tf - 0.80) / 0.20) * 0.50 };
+                                    let top_b = (0.66 + 0.34 * (-dy * 0.85 - dx * 0.28)).clamp(0.36, 1.24);
+                                    let hi = (-((r - (rn_rim - 0.011)) / 0.0055).powi(2)).exp() * (-dy * 0.88 - dx * 0.30).clamp(0.0, 1.0).powf(1.4) * 0.16
+                                           + (-((r - (rn_ring_in + 0.008)) / 0.0050).powi(2)).exp() * (-dy * 0.88 - dx * 0.30).clamp(0.0, 1.0).powf(1.5) * 0.12;
+                                    let m = prof * top_b * 1.45;
+                                    col = [0.11 * m + hi, 0.115 * m + hi, 0.13 * m + hi];
+                                } else if r >= rn_lock {
+                                    let tg = ((r - 0.882).abs() / 0.014).clamp(0.0, 1.0);
+                                    let m = (0.68 + 0.60 * tg) * (0.65 + 0.35 * (dy * 0.8 + 0.3).clamp(0.0, 1.0));
+                                    col = [0.028 * m, 0.030 * m, 0.040 * m];
+                                } else if r >= rn_cone_out {
+                                    let ts = ((r - rn_cone_out) / (rn_lock - rn_cone_out)).clamp(0.0, 1.0);
+                                    let sin_s = (ts * std::f32::consts::PI).sin().max(0.0);
+                                    let tor = (1.0 - (ts * 2.0 - 1.0).powi(2)).max(0.0).sqrt();
+                                    let ka = (-dy * 0.88 - dx * 0.32).clamp(0.0, 1.0);
+                                    let be = 0.28 + 0.72 * (0.50 - 0.44 * dy - 0.18 * dx).clamp(0.0, 1.0);
+                                    let tsp = (0.25 * ka.powf(1.65) + 0.11 * ka.powi(5)) * (-((ts - 0.52) / 0.22).powi(2)).exp();
+                                    let bbn = 0.043 * (dy * 0.90 + dx * 0.18).clamp(0.0, 1.0).powi(2) * (-((ts - 0.32) / 0.18).powi(2)).exp();
+                                    let tr = (1.0 - 0.84 * ((-(ts / 0.070).powi(2)).exp() + (-((1.0 - ts) / 0.070).powi(2)).exp())).clamp(0.10, 1.0);
+                                    let v = ((0.052 + 0.11 * tor * be) * sin_s.powf(0.45) + tsp + bbn) * tr;
+                                    col = [v, v, v * 1.03];
+                                } else if r_dc_l >= rn_dc {
+                                    let ct = ((r - rn_dc) / (rn_cone_out - rn_dc)).clamp(0.0, 1.0);
+                                    let cu = ct.powf(0.80);
+                                    let tl = (-dy * 0.90 - dx * 0.24).clamp(0.0, 1.0);
+                                    let bb = (dy * 0.88 + dx * 0.22).clamp(0.0, 1.0);
+                                    let ov = 1.0 - 0.46 * smooth(0.42, 0.98, ct) * tl.powf(1.30);
+                                    let ll = 1.0 + 0.24 * smooth(0.22, 0.85, ct) * bb.powf(1.25);
+                                    let (ddx, ddy) = (ux_dc / r_dc_l.max(1e-4), uy_dc / r_dc_l.max(1e-4));
+                                    let dcc = 1.0 - 0.62 * (-((r_dc_l - rn_dc).max(0.0) / 0.056).powi(2)).exp() * (ddy * 0.92 + ddx * 0.24).clamp(0.0, 1.0).powf(1.35);
+                                    let dcl = 1.0 + 0.26 * (-((r_dc_l - (rn_dc + 0.024)).max(0.0) / 0.048).powi(2)).exp() * (-ddy * 0.78 - ddx * 0.52).clamp(0.0, 1.0).powf(1.40);
+                                    let slp = 0.36 + 0.22 * ct;
+                                    let cndl = (-dx * slp * lkx - dy * slp * lky + (1.0 - slp * slp).max(0.0).sqrt() * lkz).clamp(0.0, 1.0);
+                                    let dish = (0.50 + 0.82 * cndl.powf(1.12)) * ov * ll * dcl * (0.68 + 0.32 * ct.powf(0.52)) * dcc;
+                                    let ao = (1.0 - 0.60 * (-((r_dc_l - rn_dc) / 0.015).powi(2)).exp()) * (1.0 - 0.60 * (-((rn_cone_out - r) / 0.018).powi(2)).exp());
+                                    if finish == 0 {
+                                        let rp = cu * 17.5 * std::f32::consts::TAU;
+                                        let f = (0.88 + 0.14 * rp.sin() + 0.10 * rp.cos() * tl) * dish * 0.94 * ao;
+                                        col = [base_c[0] * f, base_c[1] * f, base_c[2] * f];
+                                    } else if finish == 1 {
+                                        let rw = rn_dc + (rn_cone_out - rn_dc) * ct.powf(0.84);
+                                        let wu = (dx * rw + dy * rw) / 0.035;
+                                        let wv = (dx * rw - dy * rw) / 0.035;
+                                        let wr = if (wu * std::f32::consts::PI).sin() * (wv * std::f32::consts::PI).sin() > 0.0 {
+                                            0.62 + 0.52 * (0.5 + 0.5 * (wu * std::f32::consts::TAU).cos()).powf(0.70)
+                                        } else {
+                                            0.52 + 0.46 * (0.5 + 0.5 * (wv * std::f32::consts::TAU).cos()).powf(0.70)
+                                        };
+                                        let (fu, fv) = (wu.rem_euclid(1.0), wv.rem_euclid(1.0));
+                                        let sg = smooth(0.0, 0.15, fu.min(1.0 - fu)) * smooth(0.0, 0.15, fv.min(1.0 - fv));
+                                        let an = 0.88 + 0.20 * (ang * 2.0 - 0.52).cos().abs().powf(2.2);
+                                        let f = wr * (0.64 + 0.36 * sg) * an * dish * 0.96 * ao;
+                                        col = [base_c[0] * f, base_c[1] * f, base_c[2] * f];
+                                    } else {
+                                        let sp = 0.93 + 0.065 * (cu * 210.0).sin() + 0.025 * (cu * 82.0).sin();
+                                        let bw = (ang * 2.0 + 0.56).cos().abs().powf(2.6) * 0.66 + (ang - 2.35).cos().abs().powi(2) * 0.15;
+                                        let mt = if color_mode == 0 { [0.60f32, 0.61, 0.64] } else { [base_c[0] * 0.46 + 0.405, base_c[1] * 0.46 + 0.410, base_c[2] * 0.46 + 0.432] };
+                                        let m = sp * (0.54 * dish + 0.66 * bw * ov * dcc);
+                                        col = [(mt[0] * m + 0.12 * bw * dish) * ao, (mt[1] * m + 0.12 * bw * dish) * ao, (mt[2] * m + 0.12 * bw * dish) * ao];
+                                    }
+                                } else {
+                                    col = [0.06, 0.062, 0.072];
+                                }
+                                if r > rn_ring_in - 0.01 {
+                                    for &(spx, spy, cs, sn) in &screws {
+                                        let (dvx, dvy) = (ux - spx, uy - spy);
+                                        let sd = dvx.hypot(dvy);
+                                        if sd < 0.035 {
+                                            let (rdx, rdy) = (dvx * cs + dvy * sn, -dvx * sn + dvy * cs);
+                                            let hm = 1.0 - smooth(0.019, 0.024, sd);
+                                            let rm = 1.0 - smooth(0.026, 0.033, sd);
+                                            let pr = (-((sd - 0.025) / 0.0035).powi(2)).exp() * (dvy / sd.max(1e-4)).max(0.0) * 0.15;
+                                            let sl = ((1.0 - smooth(0.0024, 0.0044, rdy.abs())) * (1.0 - smooth(0.012, 0.016, rdx.abs())))
+                                                .max((1.0 - smooth(0.0024, 0.0044, rdx.abs())) * (1.0 - smooth(0.012, 0.016, rdy.abs())));
+                                            let hv = 0.42 * (1.0 - sl * 0.86);
+                                            for ch in 0..3 {
+                                                let sc_v = (0.04 + pr) * (1.0 - hm) + hv * hm;
+                                                col[ch] = col[ch] * (1.0 - rm) + sc_v * rm;
+                                            }
+                                        }
+                                    }
+                                }
+                                let doff = px * 4;
+                                let (pr, pg, pb) = ((col[0].clamp(0.0, 1.0) * 255.0).round() as u32, (col[1].clamp(0.0, 1.0) * 255.0).round() as u32, (col[2].clamp(0.0, 1.0) * 255.0).round() as u32);
+                                let a = (alpha_f * 255.0).round() as u32;
+                                if a >= 255 {
+                                    dst_row[doff] = pr as u8; dst_row[doff + 1] = pg as u8; dst_row[doff + 2] = pb as u8; dst_row[doff + 3] = 255;
+                                } else {
+                                    let ia = 255 - a;
+                                    dst_row[doff] = ((pr * a + dst_row[doff] as u32 * ia) / 255) as u8;
+                                    dst_row[doff + 1] = ((pg * a + dst_row[doff + 1] as u32 * ia) / 255) as u8;
+                                    dst_row[doff + 2] = ((pb * a + dst_row[doff + 2] as u32 * ia) / 255) as u8;
+                                    dst_row[doff + 3] = 255;
+                                }
+                            }
+                        }
+                    });
+                }
+            });
         }
     }
 
-    // Circular album art dust cap (clipped cleanly to circle r_dc).
+    // Recessed circular album art dust cap (aligned to dc_cy).
     if let Some(src) = art_img {
         let d = (r_dc * 2.0).ceil().max(4.0) as u32;
-        let cap = imageops::resize(src, d, d, imageops::FilterType::Lanczos3);
+        let cap = imageops::resize(src, d, d, imageops::FilterType::Triangle);
         let ox = (cx - r_dc).round() as i32;
-        let oy = (cy - r_dc).round() as i32;
+        let oy = (dc_cy - r_dc).round() as i32;
         for sy in 0..d {
             let py = oy + sy as i32;
             if py < 0 || py >= STORY_HEIGHT as i32 { continue; }
@@ -1962,11 +2049,11 @@ fn render_speaker_story_base(
             }
         }
     } else {
-        draw_aa_disc(&mut bg, cx, cy, r_dc, Rgba([24, 25, 30, 255]));
+        draw_aa_disc(&mut bg, cx, dc_cy, r_dc, Rgba([22, 23, 28, 255]));
     }
-    draw_aa_ring(&mut bg, cx, cy, r_dc, 5.0, Rgba([16, 17, 22, 255]));
+    draw_aa_ring(&mut bg, cx, dc_cy, r_dc, 5.0, Rgba([14, 15, 20, 255]));
 
-    // Subtle rim-blended unplayed 280° circular track groove (r = 0.8857 * half_q, outside r_lock).
+    // Subtle rim-blended unplayed 280° circular track groove (analytical ring raster).
     let r_arc = half_q * 0.8857;
     let unplayed_col = Rgba([
         ((req.accent_rgb[0] as u16 + 150) / 2).min(255) as u8,
@@ -1974,22 +2061,29 @@ fn render_speaker_story_base(
         ((req.accent_rgb[2] as u16 + 160) / 2).min(255) as u8,
         56,
     ]);
-    let mut prev_bg = (
-        cx + 130.0f32.to_radians().cos() * r_arc,
-        cy + 130.0f32.to_radians().sin() * r_arc,
-    );
-    for i in 1..=120 {
-        let a = (130.0 + 280.0 * (i as f32 / 120.0)).to_radians();
-        let next_bg = (cx + a.cos() * r_arc, cy + a.sin() * r_arc);
-        draw_aa_segment(&mut bg, prev_bg.0, prev_bg.1, next_bg.0, next_bg.1, 7.0, Rgba([8, 10, 14, 108]));
-        draw_aa_segment(&mut bg, prev_bg.0, prev_bg.1, next_bg.0, next_bg.1, 4.2, unplayed_col);
-        prev_bg = next_bg;
+    let amin_x = ((cx - r_arc - 6.0).floor() as i32).max(0);
+    let amax_x = ((cx + r_arc + 6.0).ceil() as i32).min(STORY_WIDTH as i32 - 1);
+    let amin_y = ((cy - r_arc - 6.0).floor() as i32).max(0);
+    let amax_y = ((cy + r_arc + 6.0).ceil() as i32).min(STORY_HEIGHT as i32 - 1);
+    for py in amin_y..=amax_y {
+        let dy = py as f32 + 0.5 - cy;
+        for px in amin_x..=amax_x {
+            let dx = px as f32 + 0.5 - cx;
+            let d_rad = (dx.hypot(dy) - r_arc).abs();
+            if d_rad > 4.2 { continue; }
+            let mut deg_cw = dy.atan2(dx).to_degrees();
+            if deg_cw < 90.0 { deg_cw += 360.0; }
+            if !(130.0..=410.0).contains(&deg_cw) { continue; }
+            let bg_cov = (4.0 - d_rad).clamp(0.0, 1.0);
+            if bg_cov > 0.0 { blend_px(&mut bg, px, py, Rgba([8, 10, 14, (108.0 * bg_cov) as u8])); }
+            let fg_cov = (2.6 - d_rad).clamp(0.0, 1.0);
+            if fg_cov > 0.0 { blend_px(&mut bg, px, py, Rgba([unplayed_col[0], unplayed_col[1], unplayed_col[2], (unplayed_col[3] as f32 * fg_cov) as u8])); }
+        }
     }
 
     (bg, quad_d, cx, cy)
 }
 
-/// Draws the track-adaptive elapsed outer-ring arc and leading white scrubber bead at `progress_01`.
 fn draw_speaker_story_progress_arc(
     canvas: &mut RgbaImage,
     cx: f32,
@@ -2003,11 +2097,6 @@ fn draw_speaker_story_progress_arc(
     let end_deg = 130.0 + p_clamped * 280.0;
     let (ac_r, ac_g, ac_b) = (accent_rgb[0], accent_rgb[1], accent_rgb[2]);
     if p_clamped > 0.004 {
-        let steps = ((p_clamped * 120.0).ceil() as usize).max(4);
-        let mut prev_pt = (
-            cx + 130.0f32.to_radians().cos() * r_arc,
-            cy + 130.0f32.to_radians().sin() * r_arc,
-        );
         let halo_col = Rgba([
             ((ac_r as u16 * 82 + 46 * 18) / 100).min(255) as u8,
             ((ac_g as u16 * 82 + 46 * 18) / 100).min(255) as u8,
@@ -2020,12 +2109,24 @@ fn draw_speaker_story_progress_arc(
             (ac_b as u16 * 65 / 100 + 92).min(255) as u8,
             215,
         ]);
-        for i in 1..=steps {
-            let a = (130.0 + (end_deg - 130.0) * (i as f32 / steps as f32)).to_radians();
-            let next_pt = (cx + a.cos() * r_arc, cy + a.sin() * r_arc);
-            draw_aa_segment(canvas, prev_pt.0, prev_pt.1, next_pt.0, next_pt.1, 12.0, halo_col);
-            draw_aa_segment(canvas, prev_pt.0, prev_pt.1, next_pt.0, next_pt.1, 5.0, core_col);
-            prev_pt = next_pt;
+        let amin_x = ((cx - r_arc - 8.0).floor() as i32).max(0);
+        let amax_x = ((cx + r_arc + 8.0).ceil() as i32).min(STORY_WIDTH as i32 - 1);
+        let amin_y = ((cy - r_arc - 8.0).floor() as i32).max(0);
+        let amax_y = ((cy + r_arc + 8.0).ceil() as i32).min(STORY_HEIGHT as i32 - 1);
+        for py in amin_y..=amax_y {
+            let dy = py as f32 + 0.5 - cy;
+            for px in amin_x..=amax_x {
+                let dx = px as f32 + 0.5 - cx;
+                let d_rad = (dx.hypot(dy) - r_arc).abs();
+                if d_rad > 6.8 { continue; }
+                let mut deg_cw = dy.atan2(dx).to_degrees();
+                if deg_cw < 90.0 { deg_cw += 360.0; }
+                if deg_cw < 130.0 || deg_cw > end_deg { continue; }
+                let h_cov = (6.5 - d_rad).clamp(0.0, 1.0);
+                if h_cov > 0.0 { blend_px(canvas, px, py, Rgba([halo_col[0], halo_col[1], halo_col[2], (halo_col[3] as f32 * h_cov) as u8])); }
+                let c_cov = (3.0 - d_rad).clamp(0.0, 1.0);
+                if c_cov > 0.0 { blend_px(canvas, px, py, Rgba([core_col[0], core_col[1], core_col[2], (core_col[3] as f32 * c_cov) as u8])); }
+            }
         }
     }
     let ea = end_deg.to_radians();
@@ -2035,286 +2136,6 @@ fn draw_speaker_story_progress_arc(
     draw_aa_disc(canvas, bx, by, br, Rgba([248, 246, 255, 255]));
     draw_aa_ring(canvas, bx, by, br, 2.5, Rgba([ac_r, ac_g, ac_b, 200]));
 }
-
-struct SpeakerFlexPx {
-    dst_off: usize,
-    dx: f32,
-    dy: f32,
-    r_norm: f32,
-    flex_w: f32,
-    rclip: f32,
-}
-
-struct SparseFgPx {
-    dst_off: usize,
-    r: u8,
-    g: u8,
-    b: u8,
-    a: u8,
-}
-
-/// Streams real-time 30 FPS animated Speaker Story frames directly to FFmpeg's stdin
-/// (`-f rawvideo -pixel_format rgba`), reproducing live playback cone excursion,
-/// expanding white boom circles synced to the clip's real bass & BPM beats, and
-/// advancing circular outer-ring status arc.
-#[allow(clippy::too_many_arguments)]
-fn export_animated_speaker_story_mp4(
-    req: &SnippetExportRequest,
-    art_img: Option<&RgbaImage>,
-    audio_in: &Path,
-    clamped_start: f64,
-    dur: u32,
-    start_arg: &str,
-    dur_arg: &str,
-    af_filter: &str,
-    out_path: &Path,
-) -> bool {
-    let (speaker_rest_bg, quad_d, cx, cy) = render_speaker_story_base(req, art_img);
-    let mut fg = RgbaImage::from_pixel(STORY_WIDTH, STORY_HEIGHT, Rgba([0, 0, 0, 0]));
-    draw_player_chrome_and_text(&mut fg, req);
-
-    let mut base_frame = speaker_rest_bg.clone();
-    imageops::overlay(&mut base_frame, &fg, 0, 0);
-
-    let half_q = quad_d * 0.5;
-    let w_usize = STORY_WIDTH as usize;
-    let h_usize = STORY_HEIGHT as usize;
-    let max_r_px = half_q * 0.915;
-    let min_x = ((cx - max_r_px).floor() as i32).max(0) as usize;
-    let max_x = ((cx + max_r_px).ceil() as i32).min(STORY_WIDTH as i32 - 1) as usize;
-    let min_y = ((cy - max_r_px).floor() as i32).max(0) as usize;
-    let max_y = ((cy + max_r_px).ceil() as i32).min(STORY_HEIGHT as i32 - 1) as usize;
-
-    let mut flex_lut: Vec<SpeakerFlexPx> = Vec::with_capacity(700_000);
-    let mut fg_over_flex: Vec<SparseFgPx> = Vec::new();
-    let fg_raw = fg.as_raw();
-
-    for py in min_y..=max_y {
-        let dy = py as f32 + 0.5 - cy;
-        for px in min_x..=max_x {
-            let dx = px as f32 + 0.5 - cx;
-            let r_norm = dx.hypot(dy) / half_q;
-            if r_norm > 0.912 {
-                continue;
-            }
-            let tf = ((0.876 - r_norm) / (0.876 - 0.714)).clamp(0.0, 1.0);
-            let flex_w = tf * tf * (3.0 - 2.0 * tf);
-            let tc = ((0.912 - r_norm) / (0.912 - 0.882)).clamp(0.0, 1.0);
-            let rclip = tc * tc * (3.0 - 2.0 * tc);
-            let dst_off = (py * w_usize + px) * 4;
-            flex_lut.push(SpeakerFlexPx { dst_off, dx, dy, r_norm, flex_w, rclip });
-            let fa = fg_raw[dst_off + 3];
-            if fa > 0 {
-                fg_over_flex.push(SparseFgPx {
-                    dst_off,
-                    r: fg_raw[dst_off],
-                    g: fg_raw[dst_off + 1],
-                    b: fg_raw[dst_off + 2],
-                    a: fa,
-                });
-            }
-        }
-    }
-
-    // Analyze real audio beats on the track file being shared (matches live Speaker physics!).
-    let beat_profile = if audio_in.is_file() {
-        crate::audio::beat_tracker::analyze_track_beats(req.track.id.clone(), audio_in)
-    } else {
-        None
-    };
-
-    let size_arg = format!("{}x{}", STORY_WIDTH, STORY_HEIGHT);
-    let mut child = match hidden_command("ffmpeg")
-        .args([
-            "-y", "-hide_banner", "-loglevel", "error",
-            "-f", "rawvideo", "-pixel_format", "rgba",
-            "-video_size", &size_arg, "-framerate", "30",
-            "-i", "pipe:0",
-            "-ss", start_arg, "-t", dur_arg, "-i", &audio_in.to_string_lossy(),
-            "-map", "0:v:0", "-map", "1:a:0",
-            "-c:v", "libx264", "-preset", "veryfast", "-pix_fmt", "yuv420p", "-r", "30",
-            "-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-af", af_filter,
-            "-movflags", "+faststart", "-shortest",
-            &out_path.to_string_lossy(),
-        ])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-    {
-        Ok(c) => c,
-        Err(_) => return false,
-    };
-
-    let Some(stdin) = child.stdin.take() else {
-        let _ = child.kill();
-        let _ = child.wait();
-        return false;
-    };
-    let mut writer = BufWriter::with_capacity(w_usize * h_usize * 4, stdin);
-
-    let rest_raw = speaker_rest_bg.as_raw();
-    let base_raw = base_frame.as_raw();
-    let mut frame_img = RgbaImage::from_pixel(STORY_WIDTH, STORY_HEIGHT, Rgba([0, 0, 0, 255]));
-    let max_sx = (STORY_WIDTH - 2) as i32;
-    let max_sy = (STORY_HEIGHT - 2) as i32;
-
-    let fps = 30u32;
-    let total_frames = dur * fps;
-    let dt = 1.0_f32 / fps as f32;
-    let mut bass_env = 0.0_f32;
-    let mut write_ok = true;
-
-    for f_idx in 0..total_frames {
-        let t_clip = f_idx as f32 * dt;
-        let pos_secs = clamped_start as f32 + t_clip;
-
-        // Compute live excursion & boom wave identical to `SpeakerEngine::update_physics_with_audio`.
-        let (boom_p, boom_s) = if let Some(ref bt) = beat_profile {
-            let raw_bass = bt.sample_bass(pos_secs);
-            let shaped_bass = if raw_bass < 0.07 {
-                0.0
-            } else {
-                ((raw_bass - 0.07) / 0.93).powf(1.25).clamp(0.0, 1.0)
-            };
-            let beat_info = bt.recent_beat_age(pos_secs).or_else(|| {
-                let p = (60.0 / bt.bpm.clamp(70.0, 172.0)).clamp(0.35, 0.85);
-                Some((pos_secs % p, p))
-            });
-            if let Some((age, period)) = beat_info {
-                let wave_dur = (period * 0.82).clamp(0.28, 0.56);
-                let kick_attack = if age < 0.055 {
-                    (age / 0.055).powf(0.6)
-                } else {
-                    (-((age - 0.055) / (period * 0.42).max(0.14)) * 2.8).exp()
-                };
-                let target_exc = (shaped_bass * 0.65 + kick_attack * (0.35 + 0.35 * shaped_bass)).clamp(0.0, 1.0);
-                let rate = if target_exc > bass_env { 30.0 } else { 12.0 };
-                bass_env += (target_exc - bass_env) * (dt * rate).min(1.0);
-                if age <= wave_dur {
-                    let wp = (age / wave_dur).clamp(0.0, 1.0);
-                    let fade_in = (wp / 0.10).min(1.0);
-                    let fade_out = (1.0 - ((wp - 0.24) / 0.76).max(0.0)).powf(1.35);
-                    (wp, (fade_in * fade_out * (0.55 + 0.45 * shaped_bass)).clamp(0.0, 1.0))
-                } else {
-                    (-1.0_f32, 0.0_f32)
-                }
-            } else {
-                let rate = if shaped_bass > bass_env { 24.0 } else { 10.0 };
-                bass_env += (shaped_bass * 0.75 - bass_env) * (dt * rate).min(1.0);
-                (-1.0_f32, 0.0_f32)
-            }
-        } else {
-            let period = 0.50_f32;
-            let beat_t = (t_clip % period) / period;
-            let target = if beat_t < 0.20 {
-                (beat_t / 0.20).powf(0.65)
-            } else if beat_t < 0.76 {
-                (-((beat_t - 0.20) / 0.56) * 2.8).exp()
-            } else {
-                0.0
-            };
-            let rate = if target > bass_env { 22.0 } else { 10.0 };
-            bass_env += (target * 0.78 - bass_env) * (dt * rate).min(1.0);
-            if beat_t <= 0.80 {
-                let wp = (beat_t / 0.80).clamp(0.0, 1.0);
-                let fade_in = (wp / 0.10).min(1.0);
-                let fade_out = (1.0 - ((wp - 0.24) / 0.76).max(0.0)).powf(1.35);
-                (wp, (fade_in * fade_out * 0.65).clamp(0.0, 1.0))
-            } else {
-                (-1.0_f32, 0.0_f32)
-            }
-        };
-
-        let boom_active = (0.0..=1.0).contains(&boom_p) && boom_s > 0.002;
-        let (wr, inv_sig_core, inv_sig_halo) = if boom_active {
-            let ease = 1.0 - (1.0 - boom_p).powf(1.65);
-            let wr = 0.319 * 0.98 + ease * (0.876 * 1.01 - 0.319 * 0.98);
-            let sig = 0.021 + ease * 0.030;
-            (wr, 1.0 / (sig * 0.45), 1.0 / (sig * 1.35))
-        } else {
-            (0.0, 1.0, 1.0)
-        };
-        let exc_pos = bass_env.max(0.0);
-
-        let dst_raw = frame_img.as_mut();
-        dst_raw.copy_from_slice(base_raw);
-
-        for p in &flex_lut {
-            let scale_cone = (1.0 + 0.115 * bass_env * p.flex_w).max(0.78);
-            let inv_sc = 1.0 / scale_cone;
-            let sx = cx + p.dx * inv_sc - 0.5;
-            let sy = cy + p.dy * inv_sc - 0.5;
-            let x0 = (sx.floor() as i32).clamp(0, max_sx) as usize;
-            let y0 = (sy.floor() as i32).clamp(0, max_sy) as usize;
-            let fx = (sx - x0 as f32).clamp(0.0, 1.0);
-            let fy = (sy - y0 as f32).clamp(0.0, 1.0);
-            let o00 = (y0 * w_usize + x0) * 4;
-            let o10 = o00 + 4;
-            let o01 = o00 + w_usize * 4;
-            let o11 = o01 + 4;
-            let w00 = (1.0 - fx) * (1.0 - fy);
-            let w10 = fx * (1.0 - fy);
-            let w01 = (1.0 - fx) * fy;
-            let w11 = fx * fy;
-
-            let lift = 1.0 + 0.06 * exc_pos * p.flex_w;
-            let mut r_f = (rest_raw[o00] as f32 * w00 + rest_raw[o10] as f32 * w10 + rest_raw[o01] as f32 * w01 + rest_raw[o11] as f32 * w11) * lift;
-            let mut g_f = (rest_raw[o00 + 1] as f32 * w00 + rest_raw[o10 + 1] as f32 * w10 + rest_raw[o01 + 1] as f32 * w01 + rest_raw[o11 + 1] as f32 * w11) * lift;
-            let mut b_f = (rest_raw[o00 + 2] as f32 * w00 + rest_raw[o10 + 2] as f32 * w10 + rest_raw[o01 + 2] as f32 * w01 + rest_raw[o11 + 2] as f32 * w11) * lift;
-
-            if boom_active {
-                let d_w = p.r_norm - wr;
-                let core = (-(d_w * inv_sig_core).powi(2)).exp();
-                let halo = (-(d_w * inv_sig_halo).powi(2)).exp() * 0.45;
-                let wa = ((core * 0.82 + halo * 0.42) * boom_s * p.rclip).clamp(0.0, 0.88);
-                if wa > 0.002 {
-                    r_f = r_f * (1.0 - wa) + 255.0 * wa;
-                    g_f = g_f * (1.0 - wa) + 255.0 * wa;
-                    b_f = b_f * (1.0 - wa) + 255.0 * wa;
-                }
-            }
-
-            dst_raw[p.dst_off] = r_f.clamp(0.0, 255.0) as u8;
-            dst_raw[p.dst_off + 1] = g_f.clamp(0.0, 255.0) as u8;
-            dst_raw[p.dst_off + 2] = b_f.clamp(0.0, 255.0) as u8;
-            dst_raw[p.dst_off + 3] = 255;
-        }
-
-        // Re-overlay any sparse foreground UI chrome pixels inside the flexing region.
-        for fp in &fg_over_flex {
-            let sa = fp.a as f32 / 255.0;
-            let inv = 1.0 - sa;
-            let o = fp.dst_off;
-            dst_raw[o] = (fp.r as f32 * sa + dst_raw[o] as f32 * inv).clamp(0.0, 255.0) as u8;
-            dst_raw[o + 1] = (fp.g as f32 * sa + dst_raw[o + 1] as f32 * inv).clamp(0.0, 255.0) as u8;
-            dst_raw[o + 2] = (fp.b as f32 * sa + dst_raw[o + 2] as f32 * inv).clamp(0.0, 255.0) as u8;
-        }
-
-        // Draw advancing circular outer-ring status bar + white bead for this frame!
-        let progress_t = if req.track.duration_secs > 1.0 {
-            (pos_secs / req.track.duration_secs as f32).clamp(0.0, 1.0)
-        } else {
-            (req.progress_01 + t_clip / 180.0).clamp(0.0, 1.0)
-        };
-        draw_speaker_story_progress_arc(&mut frame_img, cx, cy, half_q, progress_t, req.accent_rgb);
-
-        if writer.write_all(frame_img.as_raw()).is_err() {
-            write_ok = false;
-            break;
-        }
-    }
-
-    let flush_ok = writer.flush().is_ok();
-    drop(writer);
-    let status_ok = child.wait().map(|s| s.success()).unwrap_or(false);
-    write_ok
-        && flush_ok
-        && status_ok
-        && out_path.is_file()
-        && out_path.metadata().map(|m| m.len() > 10_000).unwrap_or(false)
-}
-
 pub fn compose_story_card_rgba(
     title: &str,
     artist: &str,
@@ -2489,7 +2310,7 @@ fn prepare_dsd_wav_slice_if_needed(
         crate::audio::dsd::DsdLowPassCutoff::Hz30k,
         crate::audio::dsd::DsdGainDb::Db6,
     );
-    let step_bytes = ((reader.info.bit_rate_hz / out_hz.max(1)) / 8).max(1) as usize;
+    let step_bytes = dec.step_bytes_per_out_frame().max(1);
     let align_step = (step_bytes * 16).max(32);
     let target_pcm_samples = (out_hz as usize) * (dur_secs as usize) * ch;
     let mut pcm_i16: Vec<i16> = Vec::with_capacity(target_pcm_samples.min(4_000_000));
@@ -2532,27 +2353,34 @@ fn prepare_dsd_wav_slice_if_needed(
     Some(wav_path.to_path_buf())
 }
 
+#[derive(Clone, Copy)]
+struct FastArcYPx {
+    off: usize,
+    deg_cw: f32,
+    y: u8,
+}
+
+#[derive(Clone, Copy)]
+struct FastArcUvPx {
+    off: usize,
+    deg_cw: f32,
+    u: u8,
+    v: u8,
+}
+
 #[allow(clippy::too_many_arguments)]
 fn export_fast_animated_speaker_story_mp4(
     req: &SnippetExportRequest,
     art_img: Option<&RgbaImage>,
     audio_in: &Path,
+    effective_audio: &Path,
+    audio_is_presliced: bool,
     clamped_start: f64,
     dur: u32,
     dur_arg: &str,
     af_filter: &str,
     out_path: &Path,
 ) -> bool {
-    let temp_wav_opt = {
-        let p = std::env::temp_dir().join(format!(
-            "rechord_dsd_clip_{}_{}.wav",
-            std::process::id(),
-            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(1)
-        ));
-        prepare_dsd_wav_slice_if_needed(audio_in, clamped_start, dur, &p)
-    };
-    let effective_audio: &Path = temp_wav_opt.as_deref().unwrap_or(audio_in);
-
     let (speaker_rest_bg, quad_d, cx, cy, fg, beat_profile, enc_kind) = std::thread::scope(|scope| {
         let h_beat = scope.spawn(|| {
             if let Some(ref bp) = req.beat_profile {
@@ -2587,6 +2415,7 @@ fn export_fast_animated_speaker_story_mp4(
     let half_q = quad_d * 0.5;
 
     let mut rest_rgb = vec![0u8; w_usize * h_usize * 3];
+    let mut base_rgb = vec![0u8; w_usize * h_usize * 3];
     let mut base_yuv = vec![0u8; yuv_len];
     let rest_raw = speaker_rest_bg.as_raw();
     let base_raw = base_frame.as_raw();
@@ -2597,10 +2426,11 @@ fn export_fast_animated_speaker_story_mp4(
         let pair_rows = h_usize / 2;
         let pairs_per_chunk = (pair_rows + n_t - 1) / n_t;
         std::thread::scope(|scope| {
-            for (ci, (((yc, uc), vc), rc)) in y_pl.chunks_mut(pairs_per_chunk * 2 * w_usize)
+            for (ci, ((((yc, uc), vc), rc), bc)) in y_pl.chunks_mut(pairs_per_chunk * 2 * w_usize)
                 .zip(u_pl.chunks_mut(pairs_per_chunk * (w_usize / 2)))
                 .zip(v_pl.chunks_mut(pairs_per_chunk * (w_usize / 2)))
                 .zip(rest_rgb.chunks_mut(pairs_per_chunk * 2 * w_usize * 3))
+                .zip(base_rgb.chunks_mut(pairs_per_chunk * 2 * w_usize * 3))
                 .enumerate()
             {
                 let y0_p = ci * pairs_per_chunk;
@@ -2619,18 +2449,18 @@ fn export_fast_animated_speaker_story_mp4(
                         for hx in 0..(w_usize / 2) {
                             let px0 = hx * 2;
                             let px1 = px0 + 1;
-                            let o00 = r0 + px0 * 4;
-                            let o10 = r0 + px1 * 4;
-                            let o01 = r1 + px0 * 4;
-                            let o11 = r1 + px1 * 4;
-                            let d00 = rg0 + px0 * 3;
-                            let d10 = rg0 + px1 * 3;
-                            let d01 = rg1 + px0 * 3;
-                            let d11 = rg1 + px1 * 3;
+                            let o00 = r0 + px0 * 4; let o10 = r0 + px1 * 4;
+                            let o01 = r1 + px0 * 4; let o11 = r1 + px1 * 4;
+                            let d00 = rg0 + px0 * 3; let d10 = rg0 + px1 * 3;
+                            let d01 = rg1 + px0 * 3; let d11 = rg1 + px1 * 3;
                             rc[d00..d00 + 3].copy_from_slice(&rest_raw[o00..o00 + 3]);
                             rc[d10..d10 + 3].copy_from_slice(&rest_raw[o10..o10 + 3]);
                             rc[d01..d01 + 3].copy_from_slice(&rest_raw[o01..o01 + 3]);
                             rc[d11..d11 + 3].copy_from_slice(&rest_raw[o11..o11 + 3]);
+                            bc[d00..d00 + 3].copy_from_slice(&base_raw[o00..o00 + 3]);
+                            bc[d10..d10 + 3].copy_from_slice(&base_raw[o10..o10 + 3]);
+                            bc[d01..d01 + 3].copy_from_slice(&base_raw[o01..o01 + 3]);
+                            bc[d11..d11 + 3].copy_from_slice(&base_raw[o11..o11 + 3]);
                             let (r00, g00, b00) = (base_raw[o00] as i32, base_raw[o00 + 1] as i32, base_raw[o00 + 2] as i32);
                             let (r10, g10, b10) = (base_raw[o10] as i32, base_raw[o10 + 1] as i32, base_raw[o10 + 2] as i32);
                             let (r01, g01, b01) = (base_raw[o01] as i32, base_raw[o01 + 1] as i32, base_raw[o01 + 2] as i32);
@@ -2649,8 +2479,8 @@ fn export_fast_animated_speaker_story_mp4(
         });
     }
 
-    // Pre-bake 16 quantized cone excursion sprites (28x fewer warps than 450 per-frame warps!)
-    let max_r_px = half_q * 0.90;
+    // Pre-bake 16 quantized cone excursion sprites + compact radial index map (`r_idx_map`) for 0-transcendental boom overlay!
+    let max_r_px = half_q * 0.905;
     let bx0 = ((((cx - max_r_px).floor() as i32).max(0) as usize) & !1).min(w_usize - 2);
     let bx1 = ((((cx + max_r_px).ceil() as i32).min(STORY_WIDTH as i32 - 1) as usize + 2) & !1).min(w_usize);
     let by0 = ((((cy - max_r_px).floor() as i32).max(0) as usize) & !1).min(h_usize - 2);
@@ -2660,10 +2490,32 @@ fn export_fast_animated_speaker_story_mp4(
     let bank_levels = 16usize;
     let sprite_bytes = bw * bh * 3;
     let mut bank_rgb = vec![0u8; bank_levels * sprite_bytes];
+    let mut r_idx_map = vec![u16::MAX; bw * bh];
+    const RAD_LUT_N: usize = 1024;
+    const MAX_RN: f32 = 0.905;
+    let r_scale = (RAD_LUT_N - 1) as f32 / MAX_RN;
+    for ly in 0..bh {
+        let dy = (by0 + ly) as f32 + 0.5 - cy;
+        for lx in 0..bw {
+            let dx = (bx0 + lx) as f32 + 0.5 - cx;
+            let rn = dx.hypot(dy) / half_q;
+            if rn <= MAX_RN {
+                r_idx_map[ly * bw + lx] = (rn * r_scale).round().clamp(0.0, (RAD_LUT_N - 1) as f32) as u16;
+            }
+        }
+    }
+    let mut r_norm_lut = [0.0f32; RAD_LUT_N];
+    let mut rclip_lut = [0.0f32; RAD_LUT_N];
+    for i in 0..RAD_LUT_N {
+        let rn = (i as f32 / (RAD_LUT_N - 1) as f32) * MAX_RN;
+        r_norm_lut[i] = rn;
+        let tc = ((0.902 - rn) / (0.902 - 0.876)).clamp(0.0, 1.0);
+        rclip_lut[i] = tc * tc * (3.0 - 2.0 * tc);
+    }
+
     let max_sx = (STORY_WIDTH - 2) as i32;
     let max_sy = (STORY_HEIGHT - 2) as i32;
     let fg_raw = fg.as_raw();
-
     std::thread::scope(|scope| {
         for (lvl, sp_chunk) in bank_rgb.chunks_mut(sprite_bytes).enumerate() {
             let exc = lvl as f32 / (bank_levels - 1) as f32;
@@ -2695,7 +2547,7 @@ fn export_fast_animated_speaker_story_mp4(
                         let o10 = o00 + 3;
                         let o01 = o00 + w_usize * 3;
                         let o11 = o01 + 3;
-                        let lift_q8 = ((1.0 + 0.06 * exc * fw) * 256.0).round() as i32;
+                        let lift_q8 = ((1.0 + 0.075 * exc * fw) * 256.0).round() as i32;
                         let mut r = ((rest_ref[o00] as i32 * w00 + rest_ref[o10] as i32 * w10 + rest_ref[o01] as i32 * w01 + rest_ref[o11] as i32 * w11) >> 16) * lift_q8 >> 8;
                         let mut g = ((rest_ref[o00 + 1] as i32 * w00 + rest_ref[o10 + 1] as i32 * w10 + rest_ref[o01 + 1] as i32 * w01 + rest_ref[o11 + 1] as i32 * w11) >> 16) * lift_q8 >> 8;
                         let mut b = ((rest_ref[o00 + 2] as i32 * w00 + rest_ref[o10 + 2] as i32 * w10 + rest_ref[o01 + 2] as i32 * w01 + rest_ref[o11 + 2] as i32 * w11) >> 16) * lift_q8 >> 8;
@@ -2717,7 +2569,71 @@ fn export_fast_animated_speaker_story_mp4(
         }
     });
 
-    // 24 FPS keeps 15s Story crisp while cutting frame count by 20% (360 frames).
+    // Precompute sorted 280° glowing elapsed outer-ring arc (`arc_y_lut` + `arc_uv_lut` + `arc_full_rgb`) ONCE!
+    let r_arc = half_q * 0.8857;
+    let (ac_r, ac_g, ac_b) = (req.accent_rgb[0], req.accent_rgb[1], req.accent_rgb[2]);
+    let halo_col = [((ac_r as u16 * 82 + 46 * 18) / 100).min(255) as f32, ((ac_g as u16 * 82 + 46 * 18) / 100).min(255) as f32, ((ac_b as u16 * 82 + 54 * 18) / 100).min(255) as f32];
+    let core_col = [(ac_r as u16 * 65 / 100 + 92).min(255) as f32, (ac_g as u16 * 65 / 100 + 92).min(255) as f32, (ac_b as u16 * 65 / 100 + 92).min(255) as f32];
+    let mut arc_full_rgb = base_rgb.clone();
+    let mut arc_y_lut: Vec<FastArcYPx> = Vec::with_capacity(48_000);
+    let mut arc_uv_lut: Vec<FastArcUvPx> = Vec::with_capacity(14_000);
+    let amin_x = ((((cx - r_arc - 8.0).floor() as i32).max(0) as usize) & !1).min(w_usize - 2);
+    let amax_x = ((((cx + r_arc + 8.0).ceil() as i32).min(STORY_WIDTH as i32 - 1) as usize + 2) & !1).min(w_usize);
+    let amin_y = ((((cy - r_arc - 8.0).floor() as i32).max(0) as usize) & !1).min(h_usize - 2);
+    let amax_y = ((((cy + r_arc + 8.0).ceil() as i32).min(STORY_HEIGHT as i32 - 1) as usize + 2) & !1).min(h_usize);
+    for py in amin_y..amax_y {
+        let dy = py as f32 + 0.5 - cy;
+        for px in amin_x..amax_x {
+            let dx = px as f32 + 0.5 - cx;
+            let d_rad = (dx.hypot(dy) - r_arc).abs();
+            if d_rad > 6.8 { continue; }
+            let mut deg_cw = dy.atan2(dx).to_degrees();
+            if deg_cw < 90.0 { deg_cw += 360.0; }
+            if !(130.0..=410.0).contains(&deg_cw) { continue; }
+            let o = (py * w_usize + px) * 3;
+            let (mut rf, mut gf, mut bf) = (base_rgb[o] as f32, base_rgb[o + 1] as f32, base_rgb[o + 2] as f32);
+            let h_cov = (6.5 - d_rad).clamp(0.0, 1.0);
+            if h_cov > 0.0 {
+                let ha = (92.0 / 255.0) * h_cov;
+                rf = rf * (1.0 - ha) + halo_col[0] * ha;
+                gf = gf * (1.0 - ha) + halo_col[1] * ha;
+                bf = bf * (1.0 - ha) + halo_col[2] * ha;
+            }
+            let c_cov = (3.0 - d_rad).clamp(0.0, 1.0);
+            if c_cov > 0.0 {
+                let ca = (215.0 / 255.0) * c_cov;
+                rf = rf * (1.0 - ca) + core_col[0] * ca;
+                gf = gf * (1.0 - ca) + core_col[1] * ca;
+                bf = bf * (1.0 - ca) + core_col[2] * ca;
+            }
+            let (ri, gi, bi) = (rf.round().clamp(0.0, 255.0) as u8, gf.round().clamp(0.0, 255.0) as u8, bf.round().clamp(0.0, 255.0) as u8);
+            arc_full_rgb[o] = ri; arc_full_rgb[o + 1] = gi; arc_full_rgb[o + 2] = bi;
+            arc_y_lut.push(FastArcYPx { off: py * w_usize + px, deg_cw, y: rgb_to_y_u8(ri as i32, gi as i32, bi as i32) });
+        }
+    }
+    for py in (amin_y..amax_y).step_by(2) {
+        let dy = py as f32 + 1.0 - cy;
+        for px in (amin_x..amax_x).step_by(2) {
+            let dx = px as f32 + 1.0 - cx;
+            if (dx.hypot(dy) - r_arc).abs() > 7.8 { continue; }
+            let mut deg_cw = dy.atan2(dx).to_degrees();
+            if deg_cw < 90.0 { deg_cw += 360.0; }
+            if !(130.0..=410.0).contains(&deg_cw) { continue; }
+            let o00 = (py * w_usize + px) * 3;
+            let o10 = o00 + 3;
+            let o01 = ((py + 1) * w_usize + px) * 3;
+            let o11 = o01 + 3;
+            let (u, v) = rgb_to_uv_u8(
+                (arc_full_rgb[o00] as i32 + arc_full_rgb[o10] as i32 + arc_full_rgb[o01] as i32 + arc_full_rgb[o11] as i32) >> 2,
+                (arc_full_rgb[o00 + 1] as i32 + arc_full_rgb[o10 + 1] as i32 + arc_full_rgb[o01 + 1] as i32 + arc_full_rgb[o11 + 1] as i32) >> 2,
+                (arc_full_rgb[o00 + 2] as i32 + arc_full_rgb[o10 + 2] as i32 + arc_full_rgb[o01 + 2] as i32 + arc_full_rgb[o11 + 2] as i32) >> 2,
+            );
+            arc_uv_lut.push(FastArcUvPx { off: (py / 2) * (w_usize / 2) + (px / 2), deg_cw, u, v });
+        }
+    }
+    arc_y_lut.sort_unstable_by(|a, b| a.deg_cw.total_cmp(&b.deg_cw));
+    arc_uv_lut.sort_unstable_by(|a, b| a.deg_cw.total_cmp(&b.deg_cw));
+
     let fps = 24u32;
     let total_frames = (dur * fps) as usize;
     let dt = 1.0_f32 / fps as f32;
@@ -2753,12 +2669,125 @@ fn export_fast_animated_speaker_story_mp4(
         states.push((bass_env, boom_p, boom_s, prog));
     }
 
+    let accent_rgb = req.accent_rgb;
+    let render_one = |(exc, bp, bs, prog): (f32, f32, f32, f32), yuv: &mut [u8]| {
+        yuv.copy_from_slice(&base_yuv);
+        let (y_pl, uv_pl) = yuv.split_at_mut(y_len);
+        let (u_pl, v_pl) = uv_pl.split_at_mut(uv_len);
+        let lvl = (exc.clamp(0.0, 1.0) * (bank_levels - 1) as f32).round() as usize;
+        let sp = &bank_rgb[lvl * sprite_bytes..(lvl + 1) * sprite_bytes];
+
+        let boom_on = (0.0..=1.0).contains(&bp) && bs > 0.002;
+        let mut boom_q8 = [0i32; RAD_LUT_N];
+        if boom_on {
+            let ease = 1.0 - (1.0 - bp).powf(1.65);
+            let wr = 0.318 * 0.98 + ease * (0.868 * 1.01 - 0.318 * 0.98);
+            let sig = 0.021 + ease * 0.030;
+            let inv_c = 1.0 / (sig * 0.45);
+            let inv_h = 1.0 / (sig * 1.35);
+            for i in 0..RAD_LUT_N {
+                let dw = r_norm_lut[i] - wr;
+                let wa = (((-(dw * inv_c).powi(2)).exp() * 0.82 + (-(dw * inv_h).powi(2)).exp() * 0.19) * bs * rclip_lut[i]).clamp(0.0, 0.86);
+                boom_q8[i] = (wa * 256.0).round() as i32;
+            }
+        }
+
+        for ly in (0..bh).step_by(2) {
+            let py = by0 + ly;
+            let yo0 = py * w_usize;
+            let yo1 = (py + 1) * w_usize;
+            let uvo = (py / 2) * (w_usize / 2);
+            let r0 = ly * bw;
+            let r1 = (ly + 1) * bw;
+            for lx in (0..bw).step_by(2) {
+                let px = bx0 + lx;
+                let (i00, i10, i01, i11) = (r0 + lx, r0 + lx + 1, r1 + lx, r1 + lx + 1);
+                let mut p = [
+                    (sp[i00 * 3] as i32, sp[i00 * 3 + 1] as i32, sp[i00 * 3 + 2] as i32),
+                    (sp[i10 * 3] as i32, sp[i10 * 3 + 1] as i32, sp[i10 * 3 + 2] as i32),
+                    (sp[i01 * 3] as i32, sp[i01 * 3 + 1] as i32, sp[i01 * 3 + 2] as i32),
+                    (sp[i11 * 3] as i32, sp[i11 * 3 + 1] as i32, sp[i11 * 3 + 2] as i32),
+                ];
+                if boom_on {
+                    for (k, idx) in [(0usize, i00), (1, i10), (2, i01), (3, i11)] {
+                        let ri = r_idx_map[idx];
+                        if ri != u16::MAX {
+                            let wa = boom_q8[ri as usize];
+                            if wa > 0 {
+                                let iw = 256 - wa;
+                                p[k].0 = (p[k].0 * iw + 255 * wa) >> 8;
+                                p[k].1 = (p[k].1 * iw + 255 * wa) >> 8;
+                                p[k].2 = (p[k].2 * iw + 255 * wa) >> 8;
+                            }
+                        }
+                    }
+                }
+                y_pl[yo0 + px] = rgb_to_y_u8(p[0].0, p[0].1, p[0].2);
+                y_pl[yo0 + px + 1] = rgb_to_y_u8(p[1].0, p[1].1, p[1].2);
+                y_pl[yo1 + px] = rgb_to_y_u8(p[2].0, p[2].1, p[2].2);
+                y_pl[yo1 + px + 1] = rgb_to_y_u8(p[3].0, p[3].1, p[3].2);
+                let (uv_u, uv_v) = rgb_to_uv_u8((p[0].0 + p[1].0 + p[2].0 + p[3].0) >> 2, (p[0].1 + p[1].1 + p[2].1 + p[3].1) >> 2, (p[0].2 + p[1].2 + p[2].2 + p[3].2) >> 2);
+                u_pl[uvo + px / 2] = uv_u;
+                v_pl[uvo + px / 2] = uv_v;
+            }
+        }
+
+        // Apply precomputed glowing 280° outer-ring arc (~0.015 ms) + AA scrubber bead!
+        let end_deg = 130.0 + prog.clamp(0.0, 1.0) * 280.0;
+        if prog > 0.004 {
+            let y_cnt = arc_y_lut.partition_point(|p| p.deg_cw <= end_deg);
+            for p in &arc_y_lut[..y_cnt] { y_pl[p.off] = p.y; }
+            let uv_cnt = arc_uv_lut.partition_point(|p| p.deg_cw <= end_deg);
+            for p in &arc_uv_lut[..uv_cnt] { u_pl[p.off] = p.u; v_pl[p.off] = p.v; }
+        }
+        let ea = end_deg.to_radians();
+        let (bx, by) = (cx + ea.cos() * r_arc, cy + ea.sin() * r_arc);
+        let br = (half_q * 0.028).max(12.0);
+        let pad = br * 1.15 + 4.5;
+        let kmin_x = ((((bx - pad).floor() as i32).max(0) as usize) & !1).min(w_usize - 2);
+        let kmax_x = ((((bx + pad).ceil() as i32).min(STORY_WIDTH as i32 - 1) as usize + 2) & !1).min(w_usize);
+        let kmin_y = ((((by - pad).floor() as i32).max(0) as usize) & !1).min(h_usize - 2);
+        let kmax_y = ((((by + pad).ceil() as i32).min(STORY_HEIGHT as i32 - 1) as usize + 2) & !1).min(h_usize);
+        let eval_bead = |px: usize, py: usize| -> (i32, i32, i32) {
+            let mut deg_cw = (py as f32 + 0.5 - cy).atan2(px as f32 + 0.5 - cx).to_degrees();
+            if deg_cw < 90.0 { deg_cw += 360.0; }
+            let o = (py * w_usize + px) * 3;
+            let src_bg = if deg_cw <= end_deg { &arc_full_rgb } else { &base_rgb };
+            let (mut rf, mut gf, mut bf) = (src_bg[o] as f32, src_bg[o + 1] as f32, src_bg[o + 2] as f32);
+            let sh_cov = (br * 1.15 + 0.5 - (px as f32 - bx).hypot(py as f32 - (by + 2.5))).clamp(0.0, 1.0);
+            if sh_cov > 0.0 { let sa = (145.0 / 255.0) * sh_cov; rf *= 1.0 - sa; gf *= 1.0 - sa; bf *= 1.0 - sa; }
+            let d_b = (px as f32 - bx).hypot(py as f32 - by);
+            let b_cov = (br + 0.5 - d_b).clamp(0.0, 1.0);
+            if b_cov > 0.0 { rf = rf * (1.0 - b_cov) + 248.0 * b_cov; gf = gf * (1.0 - b_cov) + 246.0 * b_cov; bf = bf * (1.0 - b_cov) + 255.0 * b_cov; }
+            let r_cov = (1.75 - (d_b - br).abs()).clamp(0.0, 1.0);
+            if r_cov > 0.0 { let ra = (200.0 / 255.0) * r_cov; rf = rf * (1.0 - ra) + accent_rgb[0] as f32 * ra; gf = gf * (1.0 - ra) + accent_rgb[1] as f32 * ra; bf = bf * (1.0 - ra) + accent_rgb[2] as f32 * ra; }
+            (rf.round().clamp(0.0, 255.0) as i32, gf.round().clamp(0.0, 255.0) as i32, bf.round().clamp(0.0, 255.0) as i32)
+        };
+        for py in (kmin_y..kmax_y).step_by(2) {
+            let (yo0, yo1, uvo) = (py * w_usize, (py + 1) * w_usize, (py / 2) * (w_usize / 2));
+            for px in (kmin_x..kmax_x).step_by(2) {
+                let (r00, g00, b00) = eval_bead(px, py);
+                let (r10, g10, b10) = eval_bead(px + 1, py);
+                let (r01, g01, b01) = eval_bead(px, py + 1);
+                let (r11, g11, b11) = eval_bead(px + 1, py + 1);
+                y_pl[yo0 + px] = rgb_to_y_u8(r00, g00, b00);
+                y_pl[yo0 + px + 1] = rgb_to_y_u8(r10, g10, b10);
+                y_pl[yo1 + px] = rgb_to_y_u8(r01, g01, b01);
+                y_pl[yo1 + px + 1] = rgb_to_y_u8(r11, g11, b11);
+                let (uv_u, uv_v) = rgb_to_uv_u8((r00 + r10 + r01 + r11) >> 2, (g00 + g10 + g01 + g11) >> 2, (b00 + b10 + b01 + b11) >> 2);
+                u_pl[uvo + px / 2] = uv_u;
+                v_pl[uvo + px / 2] = uv_v;
+            }
+        }
+    };
+
+    let n_workers = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4).clamp(2, 6);
     let size_arg = format!("{}x{}", STORY_WIDTH, STORY_HEIGHT);
     let fps_arg = format!("{fps}");
     let run_enc = |kind: VideoEncoderKind| -> bool {
         let mut cmd = hidden_command("ffmpeg");
         cmd.args(["-y", "-hide_banner", "-loglevel", "error", "-f", "rawvideo", "-pixel_format", "yuv420p", "-video_size", &size_arg, "-framerate", &fps_arg, "-i", "pipe:0"]);
-        if temp_wav_opt.is_none() {
+        if !audio_is_presliced {
             cmd.args(["-ss", &format!("{clamped_start:.3}")]);
         }
         cmd.args(["-t", dur_arg, "-i", &effective_audio.to_string_lossy(), "-map", "0:v:0", "-map", "1:a:0"]);
@@ -2767,71 +2796,48 @@ fn export_fast_animated_speaker_story_mp4(
         let Ok(mut child) = cmd.stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).spawn() else { return false; };
         let Some(stdin) = child.stdin.take() else { let _ = child.kill(); let _ = child.wait(); return false; };
         let mut writer = BufWriter::with_capacity(yuv_len * 2, stdin);
-        let mut yuv = base_yuv.clone();
+        let mut render_bufs: Vec<Vec<u8>> = (0..n_workers).map(|_| vec![0u8; yuv_len]).collect();
+        let mut write_bufs: Vec<Vec<u8>> = (0..n_workers).map(|_| vec![0u8; yuv_len]).collect();
+        let mut pending = 0usize;
         let mut write_ok = true;
-        let r_arc = half_q * 0.8857;
-        for &(exc, bp, bs, prog) in &states {
-            let lvl = (exc.clamp(0.0, 1.0) * (bank_levels - 1) as f32).round() as usize;
-            let sp = &bank_rgb[lvl * sprite_bytes..(lvl + 1) * sprite_bytes];
-            let (y_pl, uv_pl) = yuv.split_at_mut(y_len);
-            let (u_pl, v_pl) = uv_pl.split_at_mut(uv_len);
-            let boom_on = (0.0..=1.0).contains(&bp) && bs > 0.002;
-            let ease = if boom_on { 1.0 - (1.0 - bp).powf(1.65) } else { 0.0 };
-            let wr = 0.318 * 0.98 + ease * (0.868 * 1.01 - 0.318 * 0.98);
-            let sig = 0.021 + ease * 0.030;
-            for ly in (0..bh).step_by(2) {
-                let py = by0 + ly;
-                let yo0 = py * w_usize;
-                let yo1 = (py + 1) * w_usize;
-                let uvo = (py / 2) * (w_usize / 2);
-                for lx in (0..bw).step_by(2) {
-                    let px = bx0 + lx;
-                    let mut p = [
-                        (sp[(ly * bw + lx) * 3] as i32, sp[(ly * bw + lx) * 3 + 1] as i32, sp[(ly * bw + lx) * 3 + 2] as i32),
-                        (sp[(ly * bw + lx + 1) * 3] as i32, sp[(ly * bw + lx + 1) * 3 + 1] as i32, sp[(ly * bw + lx + 1) * 3 + 2] as i32),
-                        (sp[((ly + 1) * bw + lx) * 3] as i32, sp[((ly + 1) * bw + lx) * 3 + 1] as i32, sp[((ly + 1) * bw + lx) * 3 + 2] as i32),
-                        (sp[((ly + 1) * bw + lx + 1) * 3] as i32, sp[((ly + 1) * bw + lx + 1) * 3 + 1] as i32, sp[((ly + 1) * bw + lx + 1) * 3 + 2] as i32),
-                    ];
-                    if boom_on {
-                        for (k, (dx_o, dy_o)) in [(0usize, (0usize, 0usize)), (1, (1, 0)), (2, (0, 1)), (3, (1, 1))] {
-                            let rn = ((px + dx_o) as f32 + 0.5 - cx).hypot((py + dy_o) as f32 + 0.5 - cy) / half_q;
-                            let wa = (((-((rn - wr) / (sig * 0.45)).powi(2)).exp() * 0.82 + (-((rn - wr) / (sig * 1.35)).powi(2)).exp() * 0.20) * bs).clamp(0.0, 0.85);
-                            p[k].0 = (p[k].0 as f32 * (1.0 - wa) + 255.0 * wa) as i32;
-                            p[k].1 = (p[k].1 as f32 * (1.0 - wa) + 255.0 * wa) as i32;
-                            p[k].2 = (p[k].2 as f32 * (1.0 - wa) + 255.0 * wa) as i32;
-                        }
-                    }
-                    y_pl[yo0 + px] = rgb_to_y_u8(p[0].0, p[0].1, p[0].2);
-                    y_pl[yo0 + px + 1] = rgb_to_y_u8(p[1].0, p[1].1, p[1].2);
-                    y_pl[yo1 + px] = rgb_to_y_u8(p[2].0, p[2].1, p[2].2);
-                    y_pl[yo1 + px + 1] = rgb_to_y_u8(p[3].0, p[3].1, p[3].2);
-                    let (uv_u, uv_v) = rgb_to_uv_u8((p[0].0 + p[1].0 + p[2].0 + p[3].0) >> 2, (p[0].1 + p[1].1 + p[2].1 + p[3].1) >> 2, (p[0].2 + p[1].2 + p[2].2 + p[3].2) >> 2);
-                    u_pl[uvo + px / 2] = uv_u;
-                    v_pl[uvo + px / 2] = uv_v;
+        let mut cursor = 0usize;
+        while cursor < total_frames && write_ok {
+            let cnt = (total_frames - cursor).min(n_workers);
+            let w_sl = &write_bufs[..pending];
+            let r_sl = &mut render_bufs[..cnt];
+            let st_sl = &states[cursor..cursor + cnt];
+            let render_ref = &render_one;
+            let batch_ok = std::thread::scope(|scope| {
+                let wh = scope.spawn(|| {
+                    for b in w_sl { if writer.write_all(b).is_err() { return false; } }
+                    true
+                });
+                for (&st, buf) in st_sl.iter().zip(r_sl.iter_mut()) {
+                    scope.spawn(move || render_ref(st, buf.as_mut_slice()));
                 }
-            }
-            // Progress bead indicator on outer ring
-            let ea = (130.0 + prog * 280.0).to_radians();
-            let bxi = ((cx + ea.cos() * r_arc).round() as i32).clamp(4, STORY_WIDTH as i32 - 5) as usize;
-            let byi = ((cy + ea.sin() * r_arc).round() as i32).clamp(4, STORY_HEIGHT as i32 - 5) as usize;
-            for oy in (byi - 4)..=(byi + 4) {
-                for ox in (bxi - 4)..=(bxi + 4) {
-                    if ((ox as i32 - bxi as i32).pow(2) + (oy as i32 - byi as i32).pow(2)) <= 16 {
-                        y_pl[oy * w_usize + ox] = 235;
-                    }
-                }
-            }
-            if writer.write_all(&yuv).is_err() { write_ok = false; break; }
+                wh.join().unwrap_or(false)
+            });
+            if !batch_ok { write_ok = false; break; }
+            std::mem::swap(&mut render_bufs, &mut write_bufs);
+            pending = cnt;
+            cursor += cnt;
+        }
+        if write_ok {
+            for b in &write_bufs[..pending] { if writer.write_all(b).is_err() { write_ok = false; break; } }
         }
         let fl = writer.flush().is_ok();
         drop(writer);
         let st = child.wait().map(|s| s.success()).unwrap_or(false);
-        write_ok && fl && st && out_path.is_file()
+        write_ok && fl && st && out_path.is_file() && out_path.metadata().map(|m| m.len() > 10_000).unwrap_or(false)
     };
 
-    let ok = if run_enc(enc_kind) { true } else if enc_kind != VideoEncoderKind::Libx264 { run_enc(VideoEncoderKind::Libx264) } else { false };
-    if let Some(wp) = temp_wav_opt { let _ = std::fs::remove_file(wp); }
-    ok
+    if run_enc(enc_kind) {
+        true
+    } else if enc_kind != VideoEncoderKind::Libx264 {
+        run_enc(VideoEncoderKind::Libx264)
+    } else {
+        false
+    }
 }
 
 pub fn export_story_snippet_mp4(req: SnippetExportRequest) -> Result<SnippetExportResult, String> {
@@ -2870,54 +2876,12 @@ pub fn export_story_snippet_mp4(req: SnippetExportRequest) -> Result<SnippetExpo
     let fade_out_start = (dur as f64 - 0.5).max(0.0);
     let af_filter = format!("afade=t=in:st=0:d=0.35,afade=t=out:st={fade_out_start:.3}:d=0.5");
 
-    // True 30 FPS animated Speaker Story export (live beat-synced cone excursion + white boom circles + advancing rim arc).
-    if req.frame_style == SnippetFrameStyle::Speaker
-        && export_animated_speaker_story_mp4(
-            &req,
-            art_img.as_ref(),
-            &audio_in,
-            clamped_start,
-            dur,
-            &start_arg,
-            &dur_arg,
-            &af_filter,
-            &out_path,
-        )
-    {
-        return Ok(SnippetExportResult {
-            output_path: out_path,
-            duration_secs: dur,
-        });
-    }
-
-    let clamped_start_pre = if req.track.duration_secs > 1.0 {
-        req.start_secs.max(0.0).min((req.track.duration_secs - dur as f64).max(0.0))
-    } else {
-        req.start_secs.max(0.0)
-    };
-    let dur_arg_pre = format!("{dur}");
-    let fade_out_pre = (dur as f64 - 0.5).max(0.0);
-    let af_pre = format!("afade=t=in:st=0:d=0.35,afade=t=out:st={fade_out_pre:.3}:d=0.5");
-    if req.frame_style == SnippetFrameStyle::Speaker {
-        let base_name_pre = format!("{} - {} ({}s Story)", safe_slug(&req.track.artist), safe_slug(&req.track.title), dur);
-        let mut out_pre = req.output_dir.join(format!("{base_name_pre}.mp4"));
-        if out_pre.exists() {
-            let ts = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(1);
-            out_pre = req.output_dir.join(format!("{base_name_pre}_{ts}.mp4"));
-        }
-        if export_fast_animated_speaker_story_mp4(&req, art_img.as_ref(), &audio_in, clamped_start_pre, dur, &dur_arg_pre, &af_pre, &out_pre) {
-            return Ok(SnippetExportResult { output_path: out_pre, duration_secs: dur });
-        }
-    }
-    let (bg_img, wheels_opt, fg_img, full_img) = build_story_layers(&req, art_img.as_ref());
-
     let pid = std::process::id();
     let tmp_dir = std::env::temp_dir();
-    let bg_png = tmp_dir.join(format!("rechord_story_{pid}_{stamp}_bg.png"));
-    let wh1_png = tmp_dir.join(format!("rechord_story_{pid}_{stamp}_wh1.png"));
-    let wh2_png = tmp_dir.join(format!("rechord_story_{pid}_{stamp}_wh2.png"));
-    let fg_png = tmp_dir.join(format!("rechord_story_{pid}_{stamp}_fg.png"));
-    let full_png = tmp_dir.join(format!("rechord_story_{pid}_{stamp}_full.png"));
+    let dsd_wav = tmp_dir.join(format!("rechord_story_{pid}_{stamp}_dsd.wav"));
+    let temp_wav_opt = prepare_dsd_wav_slice_if_needed(&audio_in, clamped_start, dur, &dsd_wav);
+    let effective_audio: &Path = temp_wav_opt.as_deref().unwrap_or(&audio_in);
+    let audio_is_presliced = temp_wav_opt.is_some();
 
     let cleanup = |paths: &[&Path]| {
         for p in paths {
@@ -2925,13 +2889,48 @@ pub fn export_story_snippet_mp4(req: SnippetExportRequest) -> Result<SnippetExpo
         }
     };
 
-    full_img
-        .save(&full_png)
-        .map_err(|e| format!("Failed to write story PNG: {e}"))?;
+    if req.frame_style == SnippetFrameStyle::Speaker
+        && export_fast_animated_speaker_story_mp4(
+            &req,
+            art_img.as_ref(),
+            &audio_in,
+            effective_audio,
+            audio_is_presliced,
+            clamped_start,
+            dur,
+            &dur_arg,
+            &af_filter,
+            &out_path,
+        )
+    {
+        cleanup(&[&dsd_wav]);
+        return Ok(SnippetExportResult {
+            output_path: out_path,
+            duration_secs: dur,
+        });
+    }
+
+    let (bg_img, wheels_opt, fg_img, full_img) = build_story_layers(&req, art_img.as_ref());
+    let bg_png = tmp_dir.join(format!("rechord_story_{pid}_{stamp}_bg.png"));
+    let wh1_png = tmp_dir.join(format!("rechord_story_{pid}_{stamp}_wh1.png"));
+    let wh2_png = tmp_dir.join(format!("rechord_story_{pid}_{stamp}_wh2.png"));
+    let fg_png = tmp_dir.join(format!("rechord_story_{pid}_{stamp}_fg.png"));
+    let full_png = tmp_dir.join(format!("rechord_story_{pid}_{stamp}_full.png"));
+
+    let enc_kind = probe_best_video_encoder();
+    let enc_attempts = [enc_kind, VideoEncoderKind::Libx264];
+    let enc_list: &[VideoEncoderKind] = if enc_kind == VideoEncoderKind::Libx264 { &enc_attempts[..1] } else { &enc_attempts[..] };
 
     let mut animated_ok = false;
     if let Some((ref w1, ref w2_opt)) = wheels_opt {
-        if bg_img.save(&bg_png).is_ok() && w1.save(&wh1_png).is_ok() && fg_img.save(&fg_png).is_ok() {
+        let saved_ok = std::thread::scope(|scope| {
+            let h_bg = scope.spawn(|| save_png_fast(&bg_img, &bg_png).is_ok());
+            let h_w1 = scope.spawn(|| save_png_fast(w1, &wh1_png).is_ok());
+            let h_fg = scope.spawn(|| save_png_fast(&fg_img, &fg_png).is_ok());
+            let h_w2 = scope.spawn(|| match w2_opt { Some(ref w2) => save_png_fast(w2, &wh2_png).is_ok(), None => true });
+            h_bg.join().unwrap_or(false) && h_w1.join().unwrap_or(false) && h_fg.join().unwrap_or(false) && h_w2.join().unwrap_or(false)
+        });
+        if saved_ok {
             let half = w1.width() as i32 / 2;
             match (req.frame_style, w2_opt) {
                 (SnippetFrameStyle::Vinyl, _) => {
@@ -2942,56 +2941,48 @@ pub fn export_story_snippet_mp4(req: SnippetExportRequest) -> Result<SnippetExpo
                          [0:v][w]overlay={ox}:{oy}:format=auto[t1];\
                          [t1][2:v]overlay=0:0:format=auto,format=yuv420p[vout]"
                     );
-                    if let Ok(st) = hidden_command("ffmpeg")
-                        .args([
+                    for &try_enc in enc_list {
+                        let mut cmd = hidden_command("ffmpeg");
+                        cmd.args([
                             "-y", "-hide_banner", "-loglevel", "error",
                             "-loop", "1", "-framerate", "30", "-t", &dur_arg, "-i", &bg_png.to_string_lossy(),
                             "-loop", "1", "-framerate", "30", "-t", &dur_arg, "-i", &wh1_png.to_string_lossy(),
                             "-loop", "1", "-framerate", "30", "-t", &dur_arg, "-i", &fg_png.to_string_lossy(),
-                            "-ss", &start_arg, "-t", &dur_arg, "-i", &audio_in.to_string_lossy(),
-                            "-filter_complex", &fg_graph,
-                            "-map", "[vout]", "-map", "3:a:0",
-                            "-c:v", "libx264", "-preset", "veryfast", "-pix_fmt", "yuv420p", "-r", "30",
-                            "-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-af", &af_filter,
-                            "-movflags", "+faststart", "-shortest",
-                            &out_path.to_string_lossy(),
-                        ])
-                        .status()
-                    {
-                        animated_ok = st.success() && out_path.is_file();
+                        ]);
+                        if !audio_is_presliced { cmd.args(["-ss", &start_arg]); }
+                        cmd.args(["-t", &dur_arg, "-i", &effective_audio.to_string_lossy(), "-filter_complex", &fg_graph, "-map", "[vout]", "-map", "3:a:0"]);
+                        cmd.args(encoder_ffmpeg_args(try_enc));
+                        cmd.args(["-r", "30", "-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-af", &af_filter, "-movflags", "+faststart", "-shortest", &out_path.to_string_lossy()]);
+                        if let Ok(st) = cmd.status() {
+                            if st.success() && out_path.is_file() { animated_ok = true; break; }
+                        }
                     }
                 }
-                (SnippetFrameStyle::Cassette, Some(ref w2)) => {
-                    if w2.save(&wh2_png).is_ok() {
-                        let ox1 = CASSETTE_TAKEUP_CX - half;
-                        let oy1 = CASSETTE_TAKEUP_CY - half;
-                        let ox2 = CASSETTE_SUPPLY_CX - half;
-                        let oy2 = CASSETTE_SUPPLY_CY - half;
-                        let fg_graph = format!(
-                            "[1:v]format=rgba,rotate=PI*t/3.2:fillcolor=0x00000000[w1];\
-                             [2:v]format=rgba,rotate=PI*t/3.2:fillcolor=0x00000000[w2];\
-                             [0:v][w1]overlay={ox1}:{oy1}:format=auto[t1];\
-                             [t1][w2]overlay={ox2}:{oy2}:format=auto[t2];\
-                             [t2][3:v]overlay=0:0:format=auto,format=yuv420p[vout]"
-                        );
-                        if let Ok(st) = hidden_command("ffmpeg")
-                            .args([
-                                "-y", "-hide_banner", "-loglevel", "error",
-                                "-loop", "1", "-framerate", "30", "-t", &dur_arg, "-i", &bg_png.to_string_lossy(),
-                                "-loop", "1", "-framerate", "30", "-t", &dur_arg, "-i", &wh1_png.to_string_lossy(),
-                                "-loop", "1", "-framerate", "30", "-t", &dur_arg, "-i", &wh2_png.to_string_lossy(),
-                                "-loop", "1", "-framerate", "30", "-t", &dur_arg, "-i", &fg_png.to_string_lossy(),
-                                "-ss", &start_arg, "-t", &dur_arg, "-i", &audio_in.to_string_lossy(),
-                                "-filter_complex", &fg_graph,
-                                "-map", "[vout]", "-map", "4:a:0",
-                                "-c:v", "libx264", "-preset", "veryfast", "-pix_fmt", "yuv420p", "-r", "30",
-                                "-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-af", &af_filter,
-                                "-movflags", "+faststart", "-shortest",
-                                &out_path.to_string_lossy(),
-                            ])
-                            .status()
-                        {
-                            animated_ok = st.success() && out_path.is_file();
+                (SnippetFrameStyle::Cassette, Some(_)) => {
+                    let ox1 = CASSETTE_TAKEUP_CX - half; let oy1 = CASSETTE_TAKEUP_CY - half;
+                    let ox2 = CASSETTE_SUPPLY_CX - half; let oy2 = CASSETTE_SUPPLY_CY - half;
+                    let fg_graph = format!(
+                        "[1:v]format=rgba,rotate=PI*t/3.2:fillcolor=0x00000000[w1];\
+                         [2:v]format=rgba,rotate=PI*t/3.2:fillcolor=0x00000000[w2];\
+                         [0:v][w1]overlay={ox1}:{oy1}:format=auto[t1];\
+                         [t1][w2]overlay={ox2}:{oy2}:format=auto[t2];\
+                         [t2][3:v]overlay=0:0:format=auto,format=yuv420p[vout]"
+                    );
+                    for &try_enc in enc_list {
+                        let mut cmd = hidden_command("ffmpeg");
+                        cmd.args([
+                            "-y", "-hide_banner", "-loglevel", "error",
+                            "-loop", "1", "-framerate", "30", "-t", &dur_arg, "-i", &bg_png.to_string_lossy(),
+                            "-loop", "1", "-framerate", "30", "-t", &dur_arg, "-i", &wh1_png.to_string_lossy(),
+                            "-loop", "1", "-framerate", "30", "-t", &dur_arg, "-i", &wh2_png.to_string_lossy(),
+                            "-loop", "1", "-framerate", "30", "-t", &dur_arg, "-i", &fg_png.to_string_lossy(),
+                        ]);
+                        if !audio_is_presliced { cmd.args(["-ss", &start_arg]); }
+                        cmd.args(["-t", &dur_arg, "-i", &effective_audio.to_string_lossy(), "-filter_complex", &fg_graph, "-map", "[vout]", "-map", "4:a:0"]);
+                        cmd.args(encoder_ffmpeg_args(try_enc));
+                        cmd.args(["-r", "30", "-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-af", &af_filter, "-movflags", "+faststart", "-shortest", &out_path.to_string_lossy()]);
+                        if let Ok(st) = cmd.status() {
+                            if st.success() && out_path.is_file() { animated_ok = true; break; }
                         }
                     }
                 }
@@ -3001,31 +2992,30 @@ pub fn export_story_snippet_mp4(req: SnippetExportRequest) -> Result<SnippetExpo
     }
 
     if !animated_ok {
-        let status = hidden_command("ffmpeg")
-            .args([
-                "-y", "-hide_banner", "-loglevel", "error",
-                "-loop", "1", "-framerate", "30", "-i", &full_png.to_string_lossy(),
-                "-ss", &start_arg, "-t", &dur_arg, "-i", &audio_in.to_string_lossy(),
-                "-map", "0:v:0", "-map", "1:a:0",
-                "-c:v", "libx264", "-preset", "veryfast", "-tune", "stillimage",
-                "-pix_fmt", "yuv420p", "-r", "30",
-                "-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-af", &af_filter,
-                "-movflags", "+faststart", "-shortest",
-                &out_path.to_string_lossy(),
-            ])
-            .status()
-            .map_err(|e| {
-                cleanup(&[&bg_png, &wh1_png, &wh2_png, &fg_png, &full_png]);
-                format!("Could not launch ffmpeg ({e}).")
-            })?;
-
+        save_png_fast(&full_img, &full_png)?;
+        let mut cmd = hidden_command("ffmpeg");
+        cmd.args(["-y", "-hide_banner", "-loglevel", "error", "-loop", "1", "-framerate", "30", "-i", &full_png.to_string_lossy()]);
+        if !audio_is_presliced { cmd.args(["-ss", &start_arg]); }
+        cmd.args([
+            "-t", &dur_arg, "-i", &effective_audio.to_string_lossy(),
+            "-map", "0:v:0", "-map", "1:a:0",
+            "-c:v", "libx264", "-preset", "ultrafast", "-crf", "21", "-tune", "stillimage", "-threads", "0",
+            "-pix_fmt", "yuv420p", "-r", "30",
+            "-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-af", &af_filter,
+            "-movflags", "+faststart", "-shortest",
+            &out_path.to_string_lossy(),
+        ]);
+        let status = cmd.status().map_err(|e| {
+            cleanup(&[&bg_png, &wh1_png, &wh2_png, &fg_png, &full_png, &dsd_wav]);
+            format!("Could not launch ffmpeg ({e}).")
+        })?;
         if !status.success() || !out_path.is_file() {
-            cleanup(&[&bg_png, &wh1_png, &wh2_png, &fg_png, &full_png]);
+            cleanup(&[&bg_png, &wh1_png, &wh2_png, &fg_png, &full_png, &dsd_wav]);
             return Err("ffmpeg failed to render the 9:16 Story MP4 snippet.".into());
         }
     }
 
-    cleanup(&[&bg_png, &wh1_png, &wh2_png, &fg_png, &full_png]);
+    cleanup(&[&bg_png, &wh1_png, &wh2_png, &fg_png, &full_png, &dsd_wav]);
     Ok(SnippetExportResult {
         output_path: out_path,
         duration_secs: dur,

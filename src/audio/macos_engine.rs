@@ -25,6 +25,7 @@ use symphonia::core::probe::Hint;
 use symphonia::core::units::Time;
 
 use crate::audio::dac_detector::{classify_audio_device, format_display_label};
+use crate::audio::dsd::{DsdBlockReader, DsdDecimator, DsdPlaybackConfig, is_dsd_path};
 use crate::audio::peq::{ParametricEqProcessor, SharedPeqConfig, TpdfDither};
 use crate::audio::telemetry::{OutputBackend, PeqDspMode, PipelineSnapshot, SharedTelemetry};
 use crate::audio::wasapi_engine::StreamControlMsg;
@@ -114,8 +115,8 @@ pub fn play_file_macos_coreaudio_controlled(
     source_label: &str,
     device_id: Option<&str>,
     prefer_exclusive: bool,
-    _release_exclusive_on_pause: bool,
-    _lead_in_silence_ms: u32,
+    release_exclusive_on_pause: bool,
+    lead_in_silence_ms: u32,
     shared_peq: SharedPeqConfig,
     telemetry: SharedTelemetry,
     volume_bits: Arc<AtomicU32>,
@@ -124,6 +125,34 @@ pub fn play_file_macos_coreaudio_controlled(
     ctrl_rx: &Receiver<StreamControlMsg>,
     stop_flag: &Arc<AtomicBool>,
 ) -> Result<bool, Box<dyn std::error::Error + Send + Sync>> {
+    play_file_macos_coreaudio_controlled_with_dsd(
+        path, source_label, device_id, prefer_exclusive, release_exclusive_on_pause, lead_in_silence_ms,
+        DsdPlaybackConfig::default(), shared_peq, telemetry, volume_bits, played_ms_out, duration_ms_out, ctrl_rx, stop_flag,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn play_file_macos_coreaudio_controlled_with_dsd(
+    path: &Path,
+    source_label: &str,
+    device_id: Option<&str>,
+    prefer_exclusive: bool,
+    _release_exclusive_on_pause: bool,
+    _lead_in_silence_ms: u32,
+    dsd_cfg: DsdPlaybackConfig,
+    shared_peq: SharedPeqConfig,
+    telemetry: SharedTelemetry,
+    volume_bits: Arc<AtomicU32>,
+    played_ms_out: Arc<AtomicU64>,
+    duration_ms_out: Arc<AtomicU64>,
+    ctrl_rx: &Receiver<StreamControlMsg>,
+    stop_flag: &Arc<AtomicBool>,
+) -> Result<bool, Box<dyn std::error::Error + Send + Sync>> {
+    if is_dsd_path(path) {
+        return play_dsd_macos_coreaudio_controlled(
+            path, source_label, device_id, prefer_exclusive, dsd_cfg, shared_peq, telemetry, volume_bits, played_ms_out, duration_ms_out, ctrl_rx, stop_flag,
+        );
+    }
     let file = File::open(path)?;
     let file_size_bytes = file.metadata().map(|m| m.len()).unwrap_or(0);
     let mss = MediaSourceStream::new(Box::new(file), Default::default());
@@ -300,7 +329,7 @@ pub fn play_file_macos_coreaudio_controlled(
         };
     }
 
-    let mut dither = TpdfDither::new();
+    let _dither = TpdfDither::new();
     let mut f64_buf: Vec<f64> = Vec::new();
     let mut src_buf: Vec<f64> = Vec::new();
     let mut resample_phase = 0.0_f64;
@@ -385,6 +414,15 @@ pub fn play_file_macos_coreaudio_controlled(
                         }
                         n
                     }
+                    AudioBufferRef::S24(buf) => {
+                        let n = buf.frames();
+                        for f in 0..n {
+                            for ch in 0..channels {
+                                f64_buf.push(buf.chan(ch % buf.spec().channels.count())[f].inner() as f64 / 8_388_608.0);
+                            }
+                        }
+                        n
+                    }
                     AudioBufferRef::S32(buf) => {
                         let n = buf.frames();
                         for f in 0..n {
@@ -400,7 +438,7 @@ pub fn play_file_macos_coreaudio_controlled(
                     continue;
                 }
                 peq_proc.sync_from_shared(&shared_peq);
-                peq_proc.process_interleaved_f64(&mut f64_buf, &mut dither);
+                peq_proc.process_interleaved(&mut f64_buf, 1.0);
 
                 linear_resample_interleaved(
                     &f64_buf,
@@ -434,6 +472,205 @@ pub fn play_file_macos_coreaudio_controlled(
             Err(_) => {
                 reached_eof = true;
             }
+        }
+    }
+}
+
+
+#[allow(clippy::too_many_arguments)]
+fn play_dsd_macos_coreaudio_controlled(
+    path: &Path,
+    source_label: &str,
+    device_id: Option<&str>,
+    prefer_exclusive: bool,
+    dsd_cfg: DsdPlaybackConfig,
+    shared_peq: SharedPeqConfig,
+    telemetry: SharedTelemetry,
+    volume_bits: Arc<AtomicU32>,
+    played_ms_out: Arc<AtomicU64>,
+    duration_ms_out: Arc<AtomicU64>,
+    ctrl_rx: &Receiver<StreamControlMsg>,
+    stop_flag: &Arc<AtomicBool>,
+) -> Result<bool, Box<dyn std::error::Error + Send + Sync>> {
+    let mut reader = DsdBlockReader::open(path).map_err(|e| -> Box<dyn std::error::Error + Send + Sync> { e.into() })?;
+    let info = reader.info.clone();
+    let channels = info.channels.max(1);
+    duration_ms_out.store((info.duration_secs * 1000.0) as u64, Ordering::Relaxed);
+    played_ms_out.store(0, Ordering::Relaxed);
+
+    let host = cpal::default_host();
+    let device = select_cpal_device(&host, device_id).ok_or("No macOS CoreAudio output device")?;
+    let raw_dev_name = device.name().unwrap_or_else(|_| "MacBook Audio".into());
+    let (brand, model, is_usb_dac) = classify_audio_device(&raw_dev_name, &raw_dev_name);
+    let display_name = format_display_label(&brand, &model, is_usb_dac);
+
+    let supported_cfg = device
+        .default_output_config()
+        .map_err(|e| format!("CoreAudio output config failed: {e}"))?;
+    let out_rate = supported_cfg.sample_rate().0.max(44_100);
+    let out_channels = supported_cfg.channels().max(1) as usize;
+    let dec_rate = info.choose_pcm_target_hz(&[out_rate, 176_400, 192_000, 88_200, 96_000, 44_100, 48_000]);
+
+    let mut decimator = DsdDecimator::new(channels, info.bit_rate_hz, dec_rate, dsd_cfg.cutoff, dsd_cfg.gain);
+    let mut peq_proc = ParametricEqProcessor::new(dec_rate, channels);
+    peq_proc.sync_from_shared(&shared_peq);
+
+    let ring_samples: Arc<Mutex<VecDeque<f32>>> =
+        Arc::new(Mutex::new(VecDeque::with_capacity(out_rate as usize * out_channels * 2)));
+    let paused_flag = Arc::new(AtomicBool::new(false));
+    let stream_vol = Arc::clone(&volume_bits);
+    let stream_ring = Arc::clone(&ring_samples);
+    let stream_paused = Arc::clone(&paused_flag);
+
+    let stream_cfg = cpal::StreamConfig {
+        channels: out_channels as u16,
+        sample_rate: cpal::SampleRate(out_rate),
+        buffer_size: cpal::BufferSize::Default,
+    };
+    let err_fn = |err| eprintln!("ReChord macOS DSD CoreAudio stream error: {err}");
+    let stream = match supported_cfg.sample_format() {
+        cpal::SampleFormat::F32 => device.build_output_stream(
+            &stream_cfg,
+            move |data: &mut [f32], _| {
+                if stream_paused.load(Ordering::Relaxed) {
+                    data.fill(0.0);
+                    return;
+                }
+                let vol = f32::from_bits(stream_vol.load(Ordering::Relaxed)).clamp(0.0, 1.0);
+                if let Ok(mut q) = stream_ring.lock() {
+                    for slot in data.iter_mut() {
+                        *slot = q.pop_front().unwrap_or(0.0) * vol;
+                    }
+                } else {
+                    data.fill(0.0);
+                }
+            },
+            err_fn,
+            None,
+        )?,
+        cpal::SampleFormat::I16 => device.build_output_stream(
+            &stream_cfg,
+            move |data: &mut [i16], _| {
+                if stream_paused.load(Ordering::Relaxed) {
+                    data.fill(0);
+                    return;
+                }
+                let vol = f32::from_bits(stream_vol.load(Ordering::Relaxed)).clamp(0.0, 1.0);
+                if let Ok(mut q) = stream_ring.lock() {
+                    for slot in data.iter_mut() {
+                        let s = (q.pop_front().unwrap_or(0.0) * vol).clamp(-1.0, 1.0);
+                        *slot = (s * 32767.0) as i16;
+                    }
+                } else {
+                    data.fill(0);
+                }
+            },
+            err_fn,
+            None,
+        )?,
+        _ => return Err("Unsupported CoreAudio output format".into()),
+    };
+    stream.play()?;
+
+    if let Ok(mut snap) = telemetry.write() {
+        let vol_f = f32::from_bits(volume_bits.load(Ordering::Relaxed)).clamp(0.0, 1.0);
+        *snap = PipelineSnapshot {
+            source_label: source_label.to_string(),
+            container_format: info.rate.label().to_string(),
+            source_bit_depth: Some(1),
+            source_sample_rate: info.bit_rate_hz,
+            compressed_bitrate_kbps: ((info.bit_rate_hz as u64 * channels as u64) / 1000) as u32,
+            channels: channels as u8,
+            is_lossless_source: true,
+            decoder_name: format!("rechord::dsd ({} → {:.1} kHz 64-bit FIR)", info.rate.label(), dec_rate as f32 / 1000.0),
+            decoded_bit_depth: 32,
+            peq_active: peq_proc.is_any_eq_active(),
+            peq_dsp_mode: if !peq_proc.is_any_eq_active() { PeqDspMode::Bypassed } else { PeqDspMode::Software64BitDirect },
+            peq_active_bands: peq_proc.active_bands,
+            peq_preamp_db: peq_proc.effective_preamp_db,
+            digital_volume_db: if vol_f >= 0.995 { 0.0 } else { 20.0 * vol_f.max(0.0001).log10() },
+            resampler_active: true,
+            resampler_name: Some(format!("64-bit Polyphase DSD→PCM ({} LPF)", dsd_cfg.cutoff.label())),
+            output_sample_rate: out_rate,
+            backend: if prefer_exclusive && is_usb_dac { OutputBackend::CoreAudioHog } else { OutputBackend::SharedOsMixer },
+            device_brand: brand,
+            device_name: display_name,
+            is_external_usb_dac: is_usb_dac,
+            exclusive_lock_held: false,
+            output_container_bits: 32,
+            output_valid_bits: 24,
+            hardware_volume_used: false,
+        };
+    }
+
+    let mut planar_msb: Vec<Vec<u8>> = Vec::new();
+    let mut f64_buf: Vec<f64> = Vec::new();
+    let mut src_buf: Vec<f64> = Vec::new();
+    let mut resample_phase = 0.0_f64;
+    let mut reached_eof = false;
+    let mut played_frames = 0_u64;
+    let align_step = decimator.step_bytes_per_out_frame().max(2);
+
+    loop {
+        if stop_flag.load(Ordering::Relaxed) {
+            return Ok(false);
+        }
+        while let Ok(msg) = ctrl_rx.try_recv() {
+            match msg {
+                StreamControlMsg::Stop => return Ok(false),
+                StreamControlMsg::SetPaused(p) => paused_flag.store(p, Ordering::Relaxed),
+                StreamControlMsg::SeekSecs(target_secs) => {
+                    if let Ok(actual_ms) = reader.seek_secs(target_secs) {
+                        decimator.reset();
+                        peq_proc.reset_states();
+                        if let Ok(mut q) = ring_samples.lock() { q.clear(); }
+                        played_frames = (actual_ms * dec_rate as u64) / 1000;
+                        played_ms_out.store(actual_ms, Ordering::Relaxed);
+                        reached_eof = false;
+                    }
+                }
+            }
+        }
+        if paused_flag.load(Ordering::Relaxed) {
+            thread::sleep(Duration::from_millis(20));
+            continue;
+        }
+        let buffered = ring_samples.lock().map(|q| q.len()).unwrap_or(0);
+        if buffered > (out_rate as usize * out_channels) / 3 {
+            thread::sleep(Duration::from_millis(8));
+            continue;
+        }
+        if reached_eof {
+            if buffered == 0 {
+                return Ok(true);
+            }
+            thread::sleep(Duration::from_millis(15));
+            continue;
+        }
+        match reader.read_next_planar_msb(&mut planar_msb, align_step) {
+            Ok(0) => reached_eof = true,
+            Ok(n_ch_bytes) => {
+                decimator.decimate_planar_msb(&planar_msb, n_ch_bytes, &mut f64_buf);
+                if dsd_cfg.headroom_3db {
+                    for s in &mut f64_buf { *s *= 0.7079457844; }
+                }
+                let frames_in = f64_buf.len() / channels;
+                peq_proc.sync_from_shared(&shared_peq);
+                peq_proc.process_interleaved(&mut f64_buf, 1.0);
+                linear_resample_interleaved(&f64_buf, dec_rate, out_rate, channels, &mut resample_phase, &mut src_buf);
+                if let Ok(mut q) = ring_samples.lock() {
+                    let out_frames = src_buf.len() / channels;
+                    for f in 0..out_frames {
+                        for oc in 0..out_channels {
+                            let s = src_buf[f * channels + (oc % channels)].clamp(-1.0, 1.0) as f32;
+                            q.push_back(s);
+                        }
+                    }
+                }
+                played_frames += frames_in as u64;
+                played_ms_out.store((played_frames * 1000) / dec_rate.max(1) as u64, Ordering::Relaxed);
+            }
+            Err(e) => return Err(e.into()),
         }
     }
 }
