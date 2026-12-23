@@ -137,12 +137,29 @@ impl SpeakerEngine {
                 }
             }
         } else {
-            // While an uncached remote stream has no local beat profile yet, keep cone calm
-            // (never fake-pump at an unrelated BPM).
-            let decay = (dt * 10.0).min(1.0);
-            self.bass_env += (0.0 - self.bass_env) * decay;
-            self.boom_wave_strength = 0.0;
-            self.boom_wave_prog = -1.0;
+            // Fallback for streams without a local beat profile: rhythmic 120 BPM pulse
+            // matching vinyl/tape-reel playback motion (0.50s/beat).
+            let period = 0.50_f32;
+            let beat_t = (self.phase_secs % period) / period;
+            let target = if beat_t < 0.20 {
+                (beat_t / 0.20).powf(0.65)
+            } else if beat_t < 0.76 {
+                (-((beat_t - 0.20) / 0.56) * 2.8).exp()
+            } else {
+                0.0
+            };
+            let rate = if target > self.bass_env { 22.0 } else { 10.0 };
+            self.bass_env += (target * 0.78 - self.bass_env) * (dt * rate).min(1.0);
+            if beat_t <= 0.80 {
+                let wp = (beat_t / 0.80).clamp(0.0, 1.0);
+                let fade_in = (wp / 0.10).min(1.0);
+                let fade_out = (1.0 - ((wp - 0.24) / 0.76).max(0.0)).powf(1.35);
+                self.boom_wave_prog = wp;
+                self.boom_wave_strength = (fade_in * fade_out * 0.65).clamp(0.0, 1.0);
+            } else {
+                self.boom_wave_prog = -1.0;
+                self.boom_wave_strength = 0.0;
+            }
         }
     }
 

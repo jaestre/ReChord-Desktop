@@ -1653,7 +1653,7 @@ fn build_story_layers(
             } else {
                 // Reduced close-up woofer (`right_rim = 853 px`) leaving +90 px horizontal
                 // and +193 px radial breathing room clear of all 8 right-rail buttons.
-                (1360.0f32, 195.0f32, 555.0f32)
+                (1500.0f32, 185.0f32, 565.0f32)
             };
             let half_q = quad_d * 0.5;
             let r_rim = half_q * 0.968;
