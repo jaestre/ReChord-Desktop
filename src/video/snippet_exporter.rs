@@ -2509,16 +2509,24 @@ fn export_fast_animated_speaker_story_mp4(
     for i in 0..RAD_LUT_N {
         let rn = (i as f32 / (RAD_LUT_N - 1) as f32) * MAX_RN;
         r_norm_lut[i] = rn;
-        let tc = ((0.902 - rn) / (0.902 - 0.876)).clamp(0.0, 1.0);
-        rclip_lut[i] = tc * tc * (3.0 - 2.0 * tc);
+        let ti = ((rn - 0.320) / 0.020).clamp(0.0, 1.0);
+        let to = ((0.610 - rn) / (0.610 - 0.530)).clamp(0.0, 1.0);
+        rclip_lut[i] = (ti * ti * (3.0 - 2.0 * ti)) * (to * to * (3.0 - 2.0 * to));
     }
 
     let max_sx = (STORY_WIDTH - 2) as i32;
     let max_sy = (STORY_HEIGHT - 2) as i32;
     let fg_raw = fg.as_raw();
+    // Piecewise-continuous 4-zone elastic-surround sprite bank (matches speaker_renderer.rs FRAG_SRC 1:1).
+    // Guarantees `r_src == rn` for all `rn >= 0.868` so outer bezel, screws, and cropped edges NEVER shear!
     std::thread::scope(|scope| {
         for (lvl, sp_chunk) in bank_rgb.chunks_mut(sprite_bytes).enumerate() {
             let exc = lvl as f32 / (bank_levels - 1) as f32;
+            let disp = exc.clamp(0.0, 1.0);
+            let cone_scale = 1.0 + 0.145 * (disp * 1.15).tanh();
+            let cap_scale = 1.0 + 0.140 * (disp * 1.15).tanh();
+            let r_cone_now = (0.708 * cone_scale).clamp(0.318 + 0.22, 0.868 - 0.044);
+            let r_dc_now = 0.318 * cap_scale;
             let rest_ref = &rest_rgb;
             let base_ref = base_raw;
             scope.spawn(move || {
@@ -2529,28 +2537,43 @@ fn export_fast_animated_speaker_story_mp4(
                         let px = bx0 + lx;
                         let dx = px as f32 + 0.5 - cx;
                         let rn = dx.hypot(dy) / half_q;
-                        let tf = ((0.868 - rn) / (0.868 - 0.708)).clamp(0.0, 1.0);
-                        let fw = tf * tf * (3.0 - 2.0 * tf);
-                        let sc = if exc >= 0.0 { 1.0 + 0.145 * exc.tanh() } else { 1.0 + 0.082 * exc.tanh() };
-                        let inv_sc = 1.0 / sc;
-                        let sx = cx + dx * inv_sc - 0.5;
-                        let sy = cy + dy * inv_sc - 0.5;
-                        let x0 = (sx.floor() as i32).clamp(0, max_sx) as usize;
-                        let y0 = (sy.floor() as i32).clamp(0, max_sy) as usize;
-                        let fx = ((sx - x0 as f32).clamp(0.0, 1.0) * 256.0) as i32;
-                        let fy = ((sy - y0 as f32).clamp(0.0, 1.0) * 256.0) as i32;
-                        let w00 = (256 - fx) * (256 - fy);
-                        let w10 = fx * (256 - fy);
-                        let w01 = (256 - fx) * fy;
-                        let w11 = fx * fy;
-                        let o00 = (y0 * w_usize + x0) * 3;
-                        let o10 = o00 + 3;
-                        let o01 = o00 + w_usize * 3;
-                        let o11 = o01 + 3;
-                        let lift_q8 = ((1.0 + 0.075 * exc * fw) * 256.0).round() as i32;
-                        let mut r = ((rest_ref[o00] as i32 * w00 + rest_ref[o10] as i32 * w10 + rest_ref[o01] as i32 * w01 + rest_ref[o11] as i32 * w11) >> 16) * lift_q8 >> 8;
-                        let mut g = ((rest_ref[o00 + 1] as i32 * w00 + rest_ref[o10 + 1] as i32 * w10 + rest_ref[o01 + 1] as i32 * w01 + rest_ref[o11 + 1] as i32 * w11) >> 16) * lift_q8 >> 8;
-                        let mut b = ((rest_ref[o00 + 2] as i32 * w00 + rest_ref[o10 + 2] as i32 * w10 + rest_ref[o01 + 2] as i32 * w01 + rest_ref[o11 + 2] as i32 * w11) >> 16) * lift_q8 >> 8;
+                        let (mut r, mut g, mut b) = if rn >= 0.868 {
+                            // Zone 4: 100% static outer groove, screws & flange (zero distortion / zero seam!)
+                            let o = (py * w_usize + px) * 3;
+                            (rest_ref[o] as i32, rest_ref[o + 1] as i32, rest_ref[o + 2] as i32)
+                        } else {
+                            let r_src = if rn <= r_dc_now {
+                                rn / cap_scale
+                            } else if rn <= r_cone_now {
+                                let t = ((rn - r_dc_now) / (r_cone_now - r_dc_now).max(1e-4)).clamp(0.0, 1.0);
+                                0.318 + t * (0.708 - 0.318)
+                            } else {
+                                let t = ((rn - r_cone_now) / (0.868 - r_cone_now).max(1e-4)).clamp(0.0, 1.0);
+                                0.708 + t * (0.868 - 0.708)
+                            };
+                            let ratio = if rn > 1e-5 { r_src / rn } else { 1.0 / cap_scale };
+                            let sx = cx + dx * ratio - 0.5;
+                            let sy = cy + dy * ratio - 0.5;
+                            let x0 = (sx.floor() as i32).clamp(0, max_sx) as usize;
+                            let y0 = (sy.floor() as i32).clamp(0, max_sy) as usize;
+                            let fx = ((sx - x0 as f32).clamp(0.0, 1.0) * 256.0) as i32;
+                            let fy = ((sy - y0 as f32).clamp(0.0, 1.0) * 256.0) as i32;
+                            let w00 = (256 - fx) * (256 - fy);
+                            let w10 = fx * (256 - fy);
+                            let w01 = (256 - fx) * fy;
+                            let w11 = fx * fy;
+                            let o00 = (y0 * w_usize + x0) * 3;
+                            let o10 = o00 + 3;
+                            let o01 = o00 + w_usize * 3;
+                            let o11 = o01 + 3;
+                            let cone_m = 1.0 - ((rn - (r_cone_now - 0.015)) / 0.030).clamp(0.0, 1.0);
+                            let lift_q8 = ((1.0 + 0.070 * disp * cone_m) * 256.0).round() as i32;
+                            (
+                                ((rest_ref[o00] as i32 * w00 + rest_ref[o10] as i32 * w10 + rest_ref[o01] as i32 * w01 + rest_ref[o11] as i32 * w11) >> 16) * lift_q8 >> 8,
+                                ((rest_ref[o00 + 1] as i32 * w00 + rest_ref[o10 + 1] as i32 * w10 + rest_ref[o01 + 1] as i32 * w01 + rest_ref[o11 + 1] as i32 * w11) >> 16) * lift_q8 >> 8,
+                                ((rest_ref[o00 + 2] as i32 * w00 + rest_ref[o10 + 2] as i32 * w10 + rest_ref[o01 + 2] as i32 * w01 + rest_ref[o11 + 2] as i32 * w11) >> 16) * lift_q8 >> 8,
+                            )
+                        };
                         let fo = (py * w_usize + px) * 4;
                         let fa = fg_raw[fo + 3] as i32;
                         if fa > 0 {
