@@ -1,4 +1,5 @@
 pub mod beat_tracker;
+pub mod dsd;
 pub mod dac_detector;
 pub mod peq;
 pub mod player_controller;

@@ -95,9 +95,9 @@ fn load_window_icon() -> std::sync::Arc<egui::IconData> {
 }
 
 #[cfg(feature = "tts")]
-const BUILD_TITLE: &str = "ReChord PC v1.15";
+const BUILD_TITLE: &str = "ReChord PC v1.16";
 #[cfg(not(feature = "tts"))]
-const BUILD_TITLE: &str = "ReChord PC v1.15";
+const BUILD_TITLE: &str = "ReChord PC v1.16";
 
 fn install_gl_debug_guard(gl: &glow::Context) {
     use eframe::glow::HasContext;
@@ -1887,7 +1887,6 @@ impl ReChordApp {
             speaker_color_mode: self.speaker.color_mode as usize,
             speaker_custom_color: self.speaker.custom_color,
             speaker_whole_view: self.speaker.whole_view,
-            beat_profile: self.active_beat_profile.clone(),
             is_playing: self.player.is_playing,
             is_liked: track.favorite,
             accent_rgb: [
