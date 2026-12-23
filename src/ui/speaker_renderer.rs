@@ -107,7 +107,11 @@ impl SpeakerEngine {
             };
 
             // Add punchy transient kick lift & launch expanding white boom circle on real detected beats!
-            if let Some((age, period)) = bt.recent_beat_age(pos_secs) {
+            let beat_info = bt.recent_beat_age(pos_secs).or_else(|| {
+                let p = (60.0 / bt.bpm.clamp(70.0, 172.0)).clamp(0.35, 0.85);
+                Some((pos_secs % p, p))
+            });
+            if let Some((age, period)) = beat_info {
                 let wave_dur = (period * 0.82).clamp(0.28, 0.56);
                 let kick_attack = if age < 0.055 {
                     (age / 0.055).powf(0.6)
@@ -367,7 +371,7 @@ void main() {
     float r_dc = 0.319;
 
     float flex_w = smoothstep(r_lock, r_cone_out, r_base);
-    vec2 uv_s = v_uv / max(1.0 + 0.075 * u_excursion * flex_w, 0.80);
+    vec2 uv_s = v_uv / max(1.0 + 0.115 * u_excursion * flex_w, 0.78);
     float r = length(uv_s);
 
     vec3 col = vec3(0.0);
