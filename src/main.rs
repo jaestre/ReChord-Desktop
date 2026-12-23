@@ -3532,7 +3532,7 @@ BgTaskResult::HostTrackResolved {
  let _ = tx.send(BgTaskResult::YtmAvatar(bytes));
  });
  }
- self.navigate_to(AppTab::Settings);
+ // Stay on the user's current view while background YTM sync continues.
  }
  Err(e) => {
  let msg = format!(
