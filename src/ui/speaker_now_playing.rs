@@ -25,38 +25,41 @@ pub fn show_speaker_now_playing(
     let cw = canvas.width().max(320.0);
     let ch = canvas.height().max(360.0);
     let pad_x = 22.0 * s;
-    let top_pad = 8.0 * s;
-    let bot_pad = 10.0 * s;
-    let hero_gap = 16.0 * s;
-    let lower_h = 205.0 * s;
+    let top_pad = 10.0 * s;
+    let bot_pad = 12.0 * s;
+    let hero_gap = 22.0 * s;
+    let lower_h = 188.0 * s;
     let btn_diam = 46.0 * s;
     let btn_gap = 10.0 * s;
-    // ~15mm (~57px at 96 DPI) clearance between speaker rim and topmost side button.
     let min_side_gap = (48.0 * s).clamp(36.0, 92.0);
     let rail_gap = min_side_gap;
     let total_rail_h = 8.0 * btn_diam + 7.0 * btn_gap;
-    let hero_avail_h = (ch - top_pad - bot_pad - lower_h - hero_gap).max(160.0);
+    let hero_avail_h = (ch - top_pad - bot_pad - lower_h - hero_gap).max(140.0);
     let cx = canvas.center().x;
 
     let album_cols = [palette.vinyl_primary, palette.vinyl_secondary, palette.vinyl_highlight];
 
+    // Strictly cap speaker diameter <= hero_avail_h so neither single nor dual woofers
+    // (nor their drop shadow) ever interfere with the title card below.
     let (centers, spk_r, hero_top, hero_right) = if !speaker.dual_output {
-        let max_w = (cw - pad_x * 2.0 - rail_gap - btn_diam).max(160.0);
-        let d = (hero_avail_h * 1.12).min(max_w + 36.0 * s).max(150.0);
+        let max_w = (cw - pad_x * 2.0 - rail_gap - btn_diam).max(150.0);
+        let d = (hero_avail_h * 0.94).min(max_w).max(130.0);
         let right_reach = d * 0.5 + rail_gap + btn_diam;
         let overflow = ((cx + right_reach) - (canvas.right() - pad_x)).max(0.0);
         let spk_cx = (cx - overflow).max(canvas.left() + pad_x + d * 0.5);
-        let ht = (canvas.top() + top_pad).max(canvas.center().y - (d + hero_gap + lower_h) * 0.5);
+        let ensemble_h = d + hero_gap + lower_h;
+        let ht = (canvas.top() + top_pad).max(canvas.center().y - ensemble_h * 0.5);
         (vec![spk_cx], d * 0.5, ht, spk_cx + d * 0.5)
     } else {
-        let max_pair_w = (cw - pad_x * 2.0 - rail_gap - btn_diam).max(240.0);
-        let d = (hero_avail_h * 1.04).min(max_pair_w / 2.04).max(140.0);
-        let pair_gap = d * 0.10;
+        let max_pair_w = (cw - pad_x * 2.0 - rail_gap - btn_diam).max(220.0);
+        let d = (hero_avail_h * 0.88).min(max_pair_w / 2.12).max(120.0);
+        let pair_gap = d * 0.12;
         let pair_half_w = d + pair_gap * 0.5;
         let right_reach = pair_half_w + rail_gap + btn_diam;
         let overflow = ((cx + right_reach) - (canvas.right() - pad_x)).max(0.0);
         let spk_cx = (cx - overflow).max(canvas.left() + pad_x + pair_half_w);
-        let ht = (canvas.top() + top_pad).max(canvas.center().y - (d + hero_gap + lower_h) * 0.5);
+        let ensemble_h = d + hero_gap + lower_h;
+        let ht = (canvas.top() + top_pad).max(canvas.center().y - ensemble_h * 0.5);
         let off = d * 0.5 + pair_gap * 0.5;
         let c_right = spk_cx + off;
         (vec![spk_cx - off, c_right], d * 0.5, ht, c_right + d * 0.5)
@@ -93,7 +96,7 @@ pub fn show_speaker_now_playing(
     }
 
     let rail_x = (hero_right + rail_gap + btn_diam * 0.5).min(canvas.right() - pad_x - btn_diam * 0.5);
-    let rail_top = (spk_cy - total_rail_h * 0.5 + 16.0 * s).min(meta_top - total_rail_h - 6.0 * s).max(canvas.top() + top_pad);
+    let rail_top = (spk_cy - total_rail_h * 0.5).min(meta_top - total_rail_h - 6.0 * s).max(canvas.top() + top_pad);
     let rail_buttons = [
         (IconKind::LayoutSwitch, "Switch Layout"), (IconKind::MoreDots, "More Options"),
         (if meta.is_liked { IconKind::HeartFilled } else { IconKind::HeartOutline }, "Favorite"),
