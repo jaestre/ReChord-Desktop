@@ -1,9 +1,11 @@
 use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::sync::OnceLock;
 
 use ab_glyph::{point, Font, FontRef, PxScale, ScaleFont};
-use image::{imageops, Rgba, RgbaImage};
+use image::codecs::png::{CompressionType, FilterType as PngFilterType, PngEncoder};
+use image::{imageops, ImageEncoder, Rgba, RgbaImage};
 
 use crate::library::{extract_cover_art_bytes, upgrade_artwork_url, TrackEntry};
 use crate::platform::process_utils::hidden_command;
@@ -63,6 +65,7 @@ pub struct SnippetExportRequest {
     pub speaker_custom_color: [f32; 3],
     /// Share framing: true = centered whole speaker; false = zoomed side close-up. Always Single speaker.
     pub speaker_whole_view: bool,
+    pub beat_profile: Option<crate::audio::beat_tracker::BeatTrackProfile>,
     pub is_playing: bool,
     pub is_liked: bool,
     pub accent_rgb: [u8; 3],
@@ -93,32 +96,102 @@ fn safe_slug(input: &str) -> String {
     }
 }
 
-fn load_system_cjk_fallback_bytes() -> Option<Vec<u8>> {
-    #[cfg(windows)]
-    {
-        let dir = std::env::var("WINDIR")
-            .map(PathBuf::from)
-            .unwrap_or_else(|_| PathBuf::from(r"C:\Windows"))
-            .join("Fonts");
-        for cand in ["YuGothM.ttc", "msyh.ttc", "malgun.ttf", "msgothic.ttc", "tahoma.ttf"] {
-            if let Ok(b) = std::fs::read(dir.join(cand)) {
-                return Some(b);
+static CACHED_CJK_FONT_BYTES: OnceLock<Option<Vec<u8>>> = OnceLock::new();
+
+fn load_system_cjk_fallback_bytes() -> Option<&'static [u8]> {
+    CACHED_CJK_FONT_BYTES
+        .get_or_init(|| {
+            #[cfg(windows)]
+            {
+                let dir = std::env::var("WINDIR")
+                    .map(PathBuf::from)
+                    .unwrap_or_else(|_| PathBuf::from(r"C:\Windows"))
+                    .join("Fonts");
+                for cand in ["YuGothM.ttc", "msyh.ttc", "malgun.ttf", "msgothic.ttc", "tahoma.ttf"] {
+                    if let Ok(b) = std::fs::read(dir.join(cand)) {
+                        return Some(b);
+                    }
+                }
+            }
+            #[cfg(target_os = "macos")]
+            {
+                for cand in [
+                    "/System/Library/Fonts/ヒラギノ角ゴシック W3.ttc",
+                    "/System/Library/Fonts/PingFang.ttc",
+                    "/System/Library/Fonts/AppleSDGothicNeo.ttc",
+                ] {
+                    if let Ok(b) = std::fs::read(cand) {
+                        return Some(b);
+                    }
+                }
+            }
+            None
+        })
+        .as_deref()
+}
+
+static CACHED_SPEAKER_PHOTO_PAPER: OnceLock<Option<RgbaImage>> = OnceLock::new();
+static CACHED_SPEAKER_PHOTO_WOVEN: OnceLock<Option<RgbaImage>> = OnceLock::new();
+static CACHED_SPEAKER_PHOTO_ALU: OnceLock<Option<RgbaImage>> = OnceLock::new();
+
+fn cached_speaker_photo_master(finish: usize) -> Option<&'static RgbaImage> {
+    let (slot, raw) = match finish {
+        1 => (&CACHED_SPEAKER_PHOTO_WOVEN, SPEAKER_PHOTO_WOVEN_PNG),
+        2 => (&CACHED_SPEAKER_PHOTO_ALU, SPEAKER_PHOTO_ALU_PNG),
+        _ => (&CACHED_SPEAKER_PHOTO_PAPER, SPEAKER_PHOTO_PAPER_PNG),
+    };
+    slot.get_or_init(|| image::load_from_memory(raw).ok().map(|im| im.to_rgba8()))
+        .as_ref()
+}
+
+fn save_png_fast(img: &RgbaImage, path: &Path) -> Result<(), String> {
+    let file = std::fs::File::create(path).map_err(|e| format!("Failed to create temp PNG: {e}"))?;
+    let bw = BufWriter::with_capacity(256 * 1024, file);
+    let enc = PngEncoder::new_with_quality(bw, CompressionType::Fast, PngFilterType::NoFilter);
+    enc.write_image(img.as_raw(), img.width(), img.height(), image::ColorType::Rgba8.into())
+        .map_err(|e| format!("Failed to encode temp PNG: {e}"))
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum VideoEncoderKind {
+    Nvenc,
+    Amf,
+    Qsv,
+    VideoToolbox,
+    Libx264,
+}
+
+static CACHED_VIDEO_ENCODER: OnceLock<VideoEncoderKind> = OnceLock::new();
+
+fn encoder_ffmpeg_args(kind: VideoEncoderKind) -> &'static [&'static str] {
+    match kind {
+        VideoEncoderKind::Nvenc => &["-c:v", "h264_nvenc", "-preset", "p1", "-cq", "23", "-pix_fmt", "yuv420p"],
+        VideoEncoderKind::Amf => &["-c:v", "h264_amf", "-quality", "speed", "-rc", "cqp", "-qp_i", "22", "-qp_p", "22", "-pix_fmt", "yuv420p"],
+        VideoEncoderKind::Qsv => &["-c:v", "h264_qsv", "-preset", "veryfast", "-global_quality", "23", "-pix_fmt", "yuv420p"],
+        VideoEncoderKind::VideoToolbox => &["-c:v", "h264_videotoolbox", "-q:v", "65", "-pix_fmt", "yuv420p"],
+        VideoEncoderKind::Libx264 => &["-c:v", "libx264", "-preset", "ultrafast", "-crf", "21", "-threads", "0", "-pix_fmt", "yuv420p"],
+    }
+}
+
+fn probe_best_video_encoder() -> VideoEncoderKind {
+    *CACHED_VIDEO_ENCODER.get_or_init(|| {
+        #[cfg(windows)]
+        let candidates = [VideoEncoderKind::Nvenc, VideoEncoderKind::Amf, VideoEncoderKind::Qsv];
+        #[cfg(target_os = "macos")]
+        let candidates = [VideoEncoderKind::VideoToolbox];
+        #[cfg(all(not(windows), not(target_os = "macos")))]
+        let candidates: [VideoEncoderKind; 0] = [];
+        for &kind in &candidates {
+            let mut cmd = hidden_command("ffmpeg");
+            cmd.args(["-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i", "color=c=black:s=1080x1920:d=0.04", "-frames:v", "1"]);
+            cmd.args(encoder_ffmpeg_args(kind));
+            cmd.args(["-f", "null", "-"]);
+            if cmd.stdout(Stdio::null()).stderr(Stdio::null()).status().map(|s| s.success()).unwrap_or(false) {
+                return kind;
             }
         }
-    }
-    #[cfg(target_os = "macos")]
-    {
-        for cand in [
-            "/System/Library/Fonts/ヒラギノ角ゴシック W3.ttc",
-            "/System/Library/Fonts/PingFang.ttc",
-            "/System/Library/Fonts/AppleSDGothicNeo.ttc",
-        ] {
-            if let Ok(b) = std::fs::read(cand) {
-                return Some(b);
-            }
-        }
-    }
-    None
+        VideoEncoderKind::Libx264
+    })
 }
 
 #[inline]
@@ -1323,10 +1396,7 @@ fn draw_photorealistic_cassette_feeder_on_bg(
 //      ReChord brand (y=1838), and 8 coral-red right-rail buttons (x=986, y=972..1630).
 // ==============================================================================
 fn draw_player_chrome_and_text(fg: &mut RgbaImage, req: &SnippetExportRequest) {
-    let cjk_bytes = load_system_cjk_fallback_bytes();
-    let cjk_font = cjk_bytes
-        .as_deref()
-        .and_then(|b| FontRef::try_from_slice_and_index(b, 0).ok());
+    let cjk_font = load_system_cjk_fallback_bytes().and_then(|b| FontRef::try_from_slice_and_index(b, 0).ok());
     let dev_font = FontRef::try_from_slice(FONT_DEVANAGARI).ok();
     let bold_ref = FontRef::try_from_slice(FONT_BOLD).expect("Inter-ExtraBold");
     let semi_ref = FontRef::try_from_slice(FONT_SEMIBOLD).expect("Inter-SemiBold");
@@ -2315,6 +2385,7 @@ pub fn compose_story_card_rgba(
         speaker_color_mode: 1,
         speaker_custom_color: [0.48, 0.52, 0.71],
         speaker_whole_view: true,
+        beat_profile: None,
         is_playing: true,
         is_liked: false,
         accent_rgb: [226, 98, 92],
@@ -2385,6 +2456,384 @@ fn find_audio_input(track: &TrackEntry) -> Result<PathBuf, String> {
     Err("No local or cached audio source available for this track.".into())
 }
 
+
+#[inline(always)]
+fn rgb_to_y_u8(r: i32, g: i32, b: i32) -> u8 {
+    (((66 * r + 129 * g + 25 * b + 128) >> 8) + 16).clamp(16, 235) as u8
+}
+
+#[inline(always)]
+fn rgb_to_uv_u8(r: i32, g: i32, b: i32) -> (u8, u8) {
+    let u = (((-38 * r - 74 * g + 112 * b + 128) >> 8) + 128).clamp(16, 240) as u8;
+    let v = (((112 * r - 94 * g - 18 * b + 128) >> 8) + 128).clamp(16, 240) as u8;
+    (u, v)
+}
+
+fn prepare_dsd_wav_slice_if_needed(
+    audio_in: &Path,
+    start_secs: f64,
+    dur_secs: u32,
+    wav_path: &Path,
+) -> Option<PathBuf> {
+    if !crate::audio::dsd::is_dsd_path(audio_in) {
+        return None;
+    }
+    let mut reader = crate::audio::dsd::DsdBlockReader::open(audio_in).ok()?;
+    let _ = reader.seek_secs(start_secs);
+    let ch = reader.info.channels.clamp(1, 2);
+    let out_hz = if reader.info.is_48k_family() { 96_000u32 } else { 88_200u32 };
+    let mut dec = crate::audio::dsd::DsdDecimator::new(
+        ch,
+        reader.info.bit_rate_hz,
+        out_hz,
+        crate::audio::dsd::DsdLowPassCutoff::Hz30k,
+        crate::audio::dsd::DsdGainDb::Db6,
+    );
+    let step_bytes = ((reader.info.bit_rate_hz / out_hz.max(1)) / 8).max(1) as usize;
+    let align_step = (step_bytes * 16).max(32);
+    let target_pcm_samples = (out_hz as usize) * (dur_secs as usize) * ch;
+    let mut pcm_i16: Vec<i16> = Vec::with_capacity(target_pcm_samples.min(4_000_000));
+    let mut planar: Vec<Vec<u8>> = Vec::new();
+    let mut f64_buf: Vec<f64> = Vec::new();
+    while pcm_i16.len() < target_pcm_samples {
+        let n_ch_bytes = match reader.read_next_planar_msb(&mut planar, align_step) {
+            Ok(n) if n > 0 => n,
+            _ => break,
+        };
+        let usable = (n_ch_bytes / step_bytes) * step_bytes;
+        if usable == 0 { break; }
+        dec.decimate_planar_msb(&planar, usable, &mut f64_buf);
+        for &s in &f64_buf {
+            pcm_i16.push((s.clamp(-1.0, 1.0) * 32767.0).round() as i16);
+        }
+    }
+    if pcm_i16.is_empty() { return None; }
+    let data_bytes = (pcm_i16.len() * 2) as u32;
+    let byte_rate = out_hz * (ch as u32) * 2;
+    let block_align = (ch as u16) * 2;
+    let mut f = std::fs::File::create(wav_path).ok()?;
+    let mut bw = BufWriter::with_capacity(256 * 1024, &mut f);
+    bw.write_all(b"RIFF").ok()?;
+    bw.write_all(&(36 + data_bytes).to_le_bytes()).ok()?;
+    bw.write_all(b"WAVEfmt ").ok()?;
+    bw.write_all(&16u32.to_le_bytes()).ok()?;
+    bw.write_all(&1u16.to_le_bytes()).ok()?;
+    bw.write_all(&(ch as u16).to_le_bytes()).ok()?;
+    bw.write_all(&out_hz.to_le_bytes()).ok()?;
+    bw.write_all(&byte_rate.to_le_bytes()).ok()?;
+    bw.write_all(&block_align.to_le_bytes()).ok()?;
+    bw.write_all(&16u16.to_le_bytes()).ok()?;
+    bw.write_all(b"data").ok()?;
+    bw.write_all(&data_bytes.to_le_bytes()).ok()?;
+    for &s in &pcm_i16 {
+        bw.write_all(&s.to_le_bytes()).ok()?;
+    }
+    bw.flush().ok()?;
+    Some(wav_path.to_path_buf())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn export_fast_animated_speaker_story_mp4(
+    req: &SnippetExportRequest,
+    art_img: Option<&RgbaImage>,
+    audio_in: &Path,
+    clamped_start: f64,
+    dur: u32,
+    dur_arg: &str,
+    af_filter: &str,
+    out_path: &Path,
+) -> bool {
+    let temp_wav_opt = {
+        let p = std::env::temp_dir().join(format!(
+            "rechord_dsd_clip_{}_{}.wav",
+            std::process::id(),
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(1)
+        ));
+        prepare_dsd_wav_slice_if_needed(audio_in, clamped_start, dur, &p)
+    };
+    let effective_audio: &Path = temp_wav_opt.as_deref().unwrap_or(audio_in);
+
+    let (speaker_rest_bg, quad_d, cx, cy, fg, beat_profile, enc_kind) = std::thread::scope(|scope| {
+        let h_beat = scope.spawn(|| {
+            if let Some(ref bp) = req.beat_profile {
+                Some(bp.clone())
+            } else if audio_in.is_file() {
+                crate::audio::beat_tracker::analyze_track_beats(req.track.id.clone(), audio_in)
+            } else {
+                None
+            }
+        });
+        let h_fg = scope.spawn(|| {
+            let mut fg_img = RgbaImage::from_pixel(STORY_WIDTH, STORY_HEIGHT, Rgba([0, 0, 0, 0]));
+            draw_player_chrome_and_text(&mut fg_img, req);
+            fg_img
+        });
+        let h_enc = scope.spawn(probe_best_video_encoder);
+        let (rest_bg, qd, cx_, cy_) = render_speaker_story_base(req, art_img);
+        let fg_img = h_fg.join().unwrap_or_else(|_| RgbaImage::from_pixel(STORY_WIDTH, STORY_HEIGHT, Rgba([0, 0, 0, 0])));
+        let bp = h_beat.join().ok().flatten();
+        let ek = h_enc.join().unwrap_or(VideoEncoderKind::Libx264);
+        (rest_bg, qd, cx_, cy_, fg_img, bp, ek)
+    });
+
+    let mut base_frame = speaker_rest_bg.clone();
+    imageops::overlay(&mut base_frame, &fg, 0, 0);
+
+    let w_usize = STORY_WIDTH as usize;
+    let h_usize = STORY_HEIGHT as usize;
+    let y_len = w_usize * h_usize;
+    let uv_len = (w_usize / 2) * (h_usize / 2);
+    let yuv_len = y_len + uv_len * 2;
+    let half_q = quad_d * 0.5;
+
+    let mut rest_rgb = vec![0u8; w_usize * h_usize * 3];
+    let mut base_yuv = vec![0u8; yuv_len];
+    let rest_raw = speaker_rest_bg.as_raw();
+    let base_raw = base_frame.as_raw();
+    {
+        let (y_pl, uv_pl) = base_yuv.split_at_mut(y_len);
+        let (u_pl, v_pl) = uv_pl.split_at_mut(uv_len);
+        let n_t = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4).clamp(1, 8);
+        let pair_rows = h_usize / 2;
+        let pairs_per_chunk = (pair_rows + n_t - 1) / n_t;
+        std::thread::scope(|scope| {
+            for (ci, (((yc, uc), vc), rc)) in y_pl.chunks_mut(pairs_per_chunk * 2 * w_usize)
+                .zip(u_pl.chunks_mut(pairs_per_chunk * (w_usize / 2)))
+                .zip(v_pl.chunks_mut(pairs_per_chunk * (w_usize / 2)))
+                .zip(rest_rgb.chunks_mut(pairs_per_chunk * 2 * w_usize * 3))
+                .enumerate()
+            {
+                let y0_p = ci * pairs_per_chunk;
+                scope.spawn(move || {
+                    let n_p = uc.len() / (w_usize / 2);
+                    for lp in 0..n_p {
+                        let py0 = (y0_p + lp) * 2;
+                        let py1 = py0 + 1;
+                        let r0 = py0 * w_usize * 4;
+                        let r1 = py1 * w_usize * 4;
+                        let y0_d = lp * 2 * w_usize;
+                        let y1_d = y0_d + w_usize;
+                        let uv_d = lp * (w_usize / 2);
+                        let rg0 = lp * 2 * w_usize * 3;
+                        let rg1 = rg0 + w_usize * 3;
+                        for hx in 0..(w_usize / 2) {
+                            let px0 = hx * 2;
+                            let px1 = px0 + 1;
+                            let o00 = r0 + px0 * 4;
+                            let o10 = r0 + px1 * 4;
+                            let o01 = r1 + px0 * 4;
+                            let o11 = r1 + px1 * 4;
+                            let d00 = rg0 + px0 * 3;
+                            let d10 = rg0 + px1 * 3;
+                            let d01 = rg1 + px0 * 3;
+                            let d11 = rg1 + px1 * 3;
+                            rc[d00..d00 + 3].copy_from_slice(&rest_raw[o00..o00 + 3]);
+                            rc[d10..d10 + 3].copy_from_slice(&rest_raw[o10..o10 + 3]);
+                            rc[d01..d01 + 3].copy_from_slice(&rest_raw[o01..o01 + 3]);
+                            rc[d11..d11 + 3].copy_from_slice(&rest_raw[o11..o11 + 3]);
+                            let (r00, g00, b00) = (base_raw[o00] as i32, base_raw[o00 + 1] as i32, base_raw[o00 + 2] as i32);
+                            let (r10, g10, b10) = (base_raw[o10] as i32, base_raw[o10 + 1] as i32, base_raw[o10 + 2] as i32);
+                            let (r01, g01, b01) = (base_raw[o01] as i32, base_raw[o01 + 1] as i32, base_raw[o01 + 2] as i32);
+                            let (r11, g11, b11) = (base_raw[o11] as i32, base_raw[o11 + 1] as i32, base_raw[o11 + 2] as i32);
+                            yc[y0_d + px0] = rgb_to_y_u8(r00, g00, b00);
+                            yc[y0_d + px1] = rgb_to_y_u8(r10, g10, b10);
+                            yc[y1_d + px0] = rgb_to_y_u8(r01, g01, b01);
+                            yc[y1_d + px1] = rgb_to_y_u8(r11, g11, b11);
+                            let (uv_u, uv_v) = rgb_to_uv_u8((r00 + r10 + r01 + r11) >> 2, (g00 + g10 + g01 + g11) >> 2, (b00 + b10 + b01 + b11) >> 2);
+                            uc[uv_d + hx] = uv_u;
+                            vc[uv_d + hx] = uv_v;
+                        }
+                    }
+                });
+            }
+        });
+    }
+
+    // Pre-bake 16 quantized cone excursion sprites (28x fewer warps than 450 per-frame warps!)
+    let max_r_px = half_q * 0.90;
+    let bx0 = ((((cx - max_r_px).floor() as i32).max(0) as usize) & !1).min(w_usize - 2);
+    let bx1 = ((((cx + max_r_px).ceil() as i32).min(STORY_WIDTH as i32 - 1) as usize + 2) & !1).min(w_usize);
+    let by0 = ((((cy - max_r_px).floor() as i32).max(0) as usize) & !1).min(h_usize - 2);
+    let by1 = ((((cy + max_r_px).ceil() as i32).min(STORY_HEIGHT as i32 - 1) as usize + 2) & !1).min(h_usize);
+    let bw = bx1 - bx0;
+    let bh = by1 - by0;
+    let bank_levels = 16usize;
+    let sprite_bytes = bw * bh * 3;
+    let mut bank_rgb = vec![0u8; bank_levels * sprite_bytes];
+    let max_sx = (STORY_WIDTH - 2) as i32;
+    let max_sy = (STORY_HEIGHT - 2) as i32;
+    let fg_raw = fg.as_raw();
+
+    std::thread::scope(|scope| {
+        for (lvl, sp_chunk) in bank_rgb.chunks_mut(sprite_bytes).enumerate() {
+            let exc = lvl as f32 / (bank_levels - 1) as f32;
+            let rest_ref = &rest_rgb;
+            let base_ref = base_raw;
+            scope.spawn(move || {
+                for ly in 0..bh {
+                    let py = by0 + ly;
+                    let dy = py as f32 + 0.5 - cy;
+                    for lx in 0..bw {
+                        let px = bx0 + lx;
+                        let dx = px as f32 + 0.5 - cx;
+                        let rn = dx.hypot(dy) / half_q;
+                        let tf = ((0.868 - rn) / (0.868 - 0.708)).clamp(0.0, 1.0);
+                        let fw = tf * tf * (3.0 - 2.0 * tf);
+                        let sc = (1.0 + 0.115 * exc * fw).max(0.78);
+                        let inv_sc = 1.0 / sc;
+                        let sx = cx + dx * inv_sc - 0.5;
+                        let sy = cy + dy * inv_sc - 0.5;
+                        let x0 = (sx.floor() as i32).clamp(0, max_sx) as usize;
+                        let y0 = (sy.floor() as i32).clamp(0, max_sy) as usize;
+                        let fx = ((sx - x0 as f32).clamp(0.0, 1.0) * 256.0) as i32;
+                        let fy = ((sy - y0 as f32).clamp(0.0, 1.0) * 256.0) as i32;
+                        let w00 = (256 - fx) * (256 - fy);
+                        let w10 = fx * (256 - fy);
+                        let w01 = (256 - fx) * fy;
+                        let w11 = fx * fy;
+                        let o00 = (y0 * w_usize + x0) * 3;
+                        let o10 = o00 + 3;
+                        let o01 = o00 + w_usize * 3;
+                        let o11 = o01 + 3;
+                        let lift_q8 = ((1.0 + 0.06 * exc * fw) * 256.0).round() as i32;
+                        let mut r = ((rest_ref[o00] as i32 * w00 + rest_ref[o10] as i32 * w10 + rest_ref[o01] as i32 * w01 + rest_ref[o11] as i32 * w11) >> 16) * lift_q8 >> 8;
+                        let mut g = ((rest_ref[o00 + 1] as i32 * w00 + rest_ref[o10 + 1] as i32 * w10 + rest_ref[o01 + 1] as i32 * w01 + rest_ref[o11 + 1] as i32 * w11) >> 16) * lift_q8 >> 8;
+                        let mut b = ((rest_ref[o00 + 2] as i32 * w00 + rest_ref[o10 + 2] as i32 * w10 + rest_ref[o01 + 2] as i32 * w01 + rest_ref[o11 + 2] as i32 * w11) >> 16) * lift_q8 >> 8;
+                        let fo = (py * w_usize + px) * 4;
+                        let fa = fg_raw[fo + 3] as i32;
+                        if fa > 0 {
+                            let ia = 255 - fa;
+                            r = (base_ref[fo] as i32 * fa + r * ia) / 255;
+                            g = (base_ref[fo + 1] as i32 * fa + g * ia) / 255;
+                            b = (base_ref[fo + 2] as i32 * fa + b * ia) / 255;
+                        }
+                        let doff = (ly * bw + lx) * 3;
+                        sp_chunk[doff] = r.clamp(0, 255) as u8;
+                        sp_chunk[doff + 1] = g.clamp(0, 255) as u8;
+                        sp_chunk[doff + 2] = b.clamp(0, 255) as u8;
+                    }
+                }
+            });
+        }
+    });
+
+    // 24 FPS keeps 15s Story crisp while cutting frame count by 20% (360 frames).
+    let fps = 24u32;
+    let total_frames = (dur * fps) as usize;
+    let dt = 1.0_f32 / fps as f32;
+    let mut bass_env = 0.0_f32;
+    let mut states = Vec::with_capacity(total_frames);
+    for f_idx in 0..total_frames {
+        let t_clip = f_idx as f32 * dt;
+        let pos_secs = clamped_start as f32 + t_clip;
+        let (boom_p, boom_s) = if let Some(ref bt) = beat_profile {
+            let raw_bass = bt.sample_bass(pos_secs);
+            let shaped = if raw_bass < 0.07 { 0.0 } else { ((raw_bass - 0.07) / 0.93).powf(1.25).clamp(0.0, 1.0) };
+            let (age, period) = bt.recent_beat_age(pos_secs).unwrap_or_else(|| {
+                let p = (60.0 / bt.bpm.clamp(70.0, 172.0)).clamp(0.35, 0.85);
+                (pos_secs % p, p)
+            });
+            let wave_dur = (period * 0.82).clamp(0.28, 0.56);
+            let kick = if age < 0.055 { (age / 0.055).powf(0.6) } else { (-((age - 0.055) / (period * 0.42).max(0.14)) * 2.8).exp() };
+            let target = (shaped * 0.65 + kick * (0.35 + 0.35 * shaped)).clamp(0.0, 1.0);
+            let rate = if target > bass_env { 30.0 } else { 12.0 };
+            bass_env += (target - bass_env) * (dt * rate).min(1.0);
+            if age <= wave_dur {
+                let wp = (age / wave_dur).clamp(0.0, 1.0);
+                (wp, ((wp / 0.10).min(1.0) * (1.0 - ((wp - 0.24) / 0.76).max(0.0)).powf(1.35) * (0.55 + 0.45 * shaped)).clamp(0.0, 1.0))
+            } else { (-1.0, 0.0) }
+        } else {
+            let period = 0.50_f32;
+            let bt = (t_clip % period) / period;
+            let target = if bt < 0.20 { (bt / 0.20).powf(0.65) } else if bt < 0.76 { (-((bt - 0.20) / 0.56) * 2.8).exp() } else { 0.0 };
+            bass_env += (target * 0.78 - bass_env) * (dt * if target > bass_env { 22.0 } else { 10.0 }).min(1.0);
+            if bt <= 0.80 { let wp = bt / 0.80; (wp, ((wp / 0.10).min(1.0) * (1.0 - ((wp - 0.24) / 0.76).max(0.0)).powf(1.35) * 0.65).clamp(0.0, 1.0)) } else { (-1.0, 0.0) }
+        };
+        let prog = if req.track.duration_secs > 1.0 { (pos_secs / req.track.duration_secs as f32).clamp(0.0, 1.0) } else { (req.progress_01 + t_clip / 180.0).clamp(0.0, 1.0) };
+        states.push((bass_env, boom_p, boom_s, prog));
+    }
+
+    let size_arg = format!("{}x{}", STORY_WIDTH, STORY_HEIGHT);
+    let fps_arg = format!("{fps}");
+    let run_enc = |kind: VideoEncoderKind| -> bool {
+        let mut cmd = hidden_command("ffmpeg");
+        cmd.args(["-y", "-hide_banner", "-loglevel", "error", "-f", "rawvideo", "-pixel_format", "yuv420p", "-video_size", &size_arg, "-framerate", &fps_arg, "-i", "pipe:0"]);
+        if temp_wav_opt.is_none() {
+            cmd.args(["-ss", &format!("{clamped_start:.3}")]);
+        }
+        cmd.args(["-t", dur_arg, "-i", &effective_audio.to_string_lossy(), "-map", "0:v:0", "-map", "1:a:0"]);
+        cmd.args(encoder_ffmpeg_args(kind));
+        cmd.args(["-r", &fps_arg, "-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-af", af_filter, "-movflags", "+faststart", "-shortest", &out_path.to_string_lossy()]);
+        let Ok(mut child) = cmd.stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).spawn() else { return false; };
+        let Some(stdin) = child.stdin.take() else { let _ = child.kill(); let _ = child.wait(); return false; };
+        let mut writer = BufWriter::with_capacity(yuv_len * 2, stdin);
+        let mut yuv = base_yuv.clone();
+        let mut write_ok = true;
+        let r_arc = half_q * 0.8857;
+        for &(exc, bp, bs, prog) in &states {
+            let lvl = (exc.clamp(0.0, 1.0) * (bank_levels - 1) as f32).round() as usize;
+            let sp = &bank_rgb[lvl * sprite_bytes..(lvl + 1) * sprite_bytes];
+            let (y_pl, uv_pl) = yuv.split_at_mut(y_len);
+            let (u_pl, v_pl) = uv_pl.split_at_mut(uv_len);
+            let boom_on = (0.0..=1.0).contains(&bp) && bs > 0.002;
+            let ease = if boom_on { 1.0 - (1.0 - bp).powf(1.65) } else { 0.0 };
+            let wr = 0.318 * 0.98 + ease * (0.868 * 1.01 - 0.318 * 0.98);
+            let sig = 0.021 + ease * 0.030;
+            for ly in (0..bh).step_by(2) {
+                let py = by0 + ly;
+                let yo0 = py * w_usize;
+                let yo1 = (py + 1) * w_usize;
+                let uvo = (py / 2) * (w_usize / 2);
+                for lx in (0..bw).step_by(2) {
+                    let px = bx0 + lx;
+                    let mut p = [
+                        (sp[(ly * bw + lx) * 3] as i32, sp[(ly * bw + lx) * 3 + 1] as i32, sp[(ly * bw + lx) * 3 + 2] as i32),
+                        (sp[(ly * bw + lx + 1) * 3] as i32, sp[(ly * bw + lx + 1) * 3 + 1] as i32, sp[(ly * bw + lx + 1) * 3 + 2] as i32),
+                        (sp[((ly + 1) * bw + lx) * 3] as i32, sp[((ly + 1) * bw + lx) * 3 + 1] as i32, sp[((ly + 1) * bw + lx) * 3 + 2] as i32),
+                        (sp[((ly + 1) * bw + lx + 1) * 3] as i32, sp[((ly + 1) * bw + lx + 1) * 3 + 1] as i32, sp[((ly + 1) * bw + lx + 1) * 3 + 2] as i32),
+                    ];
+                    if boom_on {
+                        for (k, (dx_o, dy_o)) in [(0usize, (0usize, 0usize)), (1, (1, 0)), (2, (0, 1)), (3, (1, 1))] {
+                            let rn = ((px + dx_o) as f32 + 0.5 - cx).hypot((py + dy_o) as f32 + 0.5 - cy) / half_q;
+                            let wa = (((-((rn - wr) / (sig * 0.45)).powi(2)).exp() * 0.82 + (-((rn - wr) / (sig * 1.35)).powi(2)).exp() * 0.20) * bs).clamp(0.0, 0.85);
+                            p[k].0 = (p[k].0 as f32 * (1.0 - wa) + 255.0 * wa) as i32;
+                            p[k].1 = (p[k].1 as f32 * (1.0 - wa) + 255.0 * wa) as i32;
+                            p[k].2 = (p[k].2 as f32 * (1.0 - wa) + 255.0 * wa) as i32;
+                        }
+                    }
+                    y_pl[yo0 + px] = rgb_to_y_u8(p[0].0, p[0].1, p[0].2);
+                    y_pl[yo0 + px + 1] = rgb_to_y_u8(p[1].0, p[1].1, p[1].2);
+                    y_pl[yo1 + px] = rgb_to_y_u8(p[2].0, p[2].1, p[2].2);
+                    y_pl[yo1 + px + 1] = rgb_to_y_u8(p[3].0, p[3].1, p[3].2);
+                    let (uv_u, uv_v) = rgb_to_uv_u8((p[0].0 + p[1].0 + p[2].0 + p[3].0) >> 2, (p[0].1 + p[1].1 + p[2].1 + p[3].1) >> 2, (p[0].2 + p[1].2 + p[2].2 + p[3].2) >> 2);
+                    u_pl[uvo + px / 2] = uv_u;
+                    v_pl[uvo + px / 2] = uv_v;
+                }
+            }
+            // Progress bead indicator on outer ring
+            let ea = (130.0 + prog * 280.0).to_radians();
+            let bxi = ((cx + ea.cos() * r_arc).round() as i32).clamp(4, STORY_WIDTH as i32 - 5) as usize;
+            let byi = ((cy + ea.sin() * r_arc).round() as i32).clamp(4, STORY_HEIGHT as i32 - 5) as usize;
+            for oy in (byi - 4)..=(byi + 4) {
+                for ox in (bxi - 4)..=(bxi + 4) {
+                    if ((ox as i32 - bxi as i32).pow(2) + (oy as i32 - byi as i32).pow(2)) <= 16 {
+                        y_pl[oy * w_usize + ox] = 235;
+                    }
+                }
+            }
+            if writer.write_all(&yuv).is_err() { write_ok = false; break; }
+        }
+        let fl = writer.flush().is_ok();
+        drop(writer);
+        let st = child.wait().map(|s| s.success()).unwrap_or(false);
+        write_ok && fl && st && out_path.is_file()
+    };
+
+    let ok = if run_enc(enc_kind) { true } else if enc_kind != VideoEncoderKind::Libx264 { run_enc(VideoEncoderKind::Libx264) } else { false };
+    if let Some(wp) = temp_wav_opt { let _ = std::fs::remove_file(wp); }
+    ok
+}
+
 pub fn export_story_snippet_mp4(req: SnippetExportRequest) -> Result<SnippetExportResult, String> {
     let dur = req.duration_secs.clamp(5, 60);
     std::fs::create_dir_all(&req.output_dir)
@@ -2441,6 +2890,25 @@ pub fn export_story_snippet_mp4(req: SnippetExportRequest) -> Result<SnippetExpo
         });
     }
 
+    let clamped_start_pre = if req.track.duration_secs > 1.0 {
+        req.start_secs.max(0.0).min((req.track.duration_secs - dur as f64).max(0.0))
+    } else {
+        req.start_secs.max(0.0)
+    };
+    let dur_arg_pre = format!("{dur}");
+    let fade_out_pre = (dur as f64 - 0.5).max(0.0);
+    let af_pre = format!("afade=t=in:st=0:d=0.35,afade=t=out:st={fade_out_pre:.3}:d=0.5");
+    if req.frame_style == SnippetFrameStyle::Speaker {
+        let base_name_pre = format!("{} - {} ({}s Story)", safe_slug(&req.track.artist), safe_slug(&req.track.title), dur);
+        let mut out_pre = req.output_dir.join(format!("{base_name_pre}.mp4"));
+        if out_pre.exists() {
+            let ts = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(1);
+            out_pre = req.output_dir.join(format!("{base_name_pre}_{ts}.mp4"));
+        }
+        if export_fast_animated_speaker_story_mp4(&req, art_img.as_ref(), &audio_in, clamped_start_pre, dur, &dur_arg_pre, &af_pre, &out_pre) {
+            return Ok(SnippetExportResult { output_path: out_pre, duration_secs: dur });
+        }
+    }
     let (bg_img, wheels_opt, fg_img, full_img) = build_story_layers(&req, art_img.as_ref());
 
     let pid = std::process::id();

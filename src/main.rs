@@ -467,6 +467,10 @@ impl ReChordApp {
  player.prefer_exclusive = config.prefer_exclusive_usb;
  player.release_exclusive_on_pause = config.release_exclusive_on_pause;
  player.lead_in_silence_ms = config.dac_lead_in_silence_ms;
+    player.dsd_transition_mode = config.dsd_transition_mode;
+    player.dsd_lpf_cutoff = config.dsd_lpf_cutoff;
+    player.dsd_gain_db = config.dsd_gain_db;
+    player.dsp_intersample_headroom_3db = config.dsp_intersample_headroom_3db;
 
  let devices = enumerate_output_devices();
  let chosen_dev = config
@@ -1887,6 +1891,7 @@ impl ReChordApp {
             speaker_color_mode: self.speaker.color_mode as usize,
             speaker_custom_color: self.speaker.custom_color,
             speaker_whole_view: self.speaker.whole_view,
+            beat_profile: self.active_beat_profile.clone(),
             is_playing: self.player.is_playing,
             is_liked: track.favorite,
             accent_rgb: [
@@ -3195,6 +3200,11 @@ BgTaskResult::HostTrackResolved {
                     if let Ok(mut snap) = self.player.telemetry.write() {
                         snap.exclusive_lock_held = false;
                         snap.decoder_name = "Playback Failed".into();
+                        snap.source_sample_rate = 0;
+                        snap.output_sample_rate = 0;
+                        snap.decoded_bit_depth = 0;
+                        snap.output_valid_bits = 0;
+                        snap.compressed_bitrate_kbps = 0;
                     }
  self.player.is_playing = false;
  self.search_ui.status_text = format!("Playback error: {err}");
@@ -5891,6 +5901,10 @@ impl eframe::App for ReChordApp {
  self.player.release_exclusive_on_pause =
  self.config.release_exclusive_on_pause;
  self.player.lead_in_silence_ms = self.config.dac_lead_in_silence_ms;
+        self.player.dsd_transition_mode = self.config.dsd_transition_mode;
+        self.player.dsd_lpf_cutoff = self.config.dsd_lpf_cutoff;
+        self.player.dsd_gain_db = self.config.dsd_gain_db;
+        self.player.dsp_intersample_headroom_3db = self.config.dsp_intersample_headroom_3db;
  self.vinyl.photorealistic = self.config.photorealistic_playback;
  self.vinyl.cassette_full_art = self.config.cassette_full_art;
  self.vinyl.cassette_tape_brown = self.config.cassette_tape_brown;

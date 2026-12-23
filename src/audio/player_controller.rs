@@ -90,9 +90,9 @@ pub struct PlayerController {
     pub queue: Vec<TrackEntry>, pub current_index: Option<usize>, pub is_playing: bool, pub shuffle: bool, pub repeat: RepeatMode,
     pub recent_shuffle_history: Vec<String>, pub pre_shuffle_queue: Option<Vec<TrackEntry>>, smart_shuffle_order: bool,
     pub volume_01: f32, pub active_device_id: Option<String>, pub prefer_exclusive: bool, pub release_exclusive_on_pause: bool,
-    pub lead_in_silence_ms: u32, pub last_error: Option<String>, pub telemetry: SharedTelemetry, pub shared_peq: SharedPeqConfig,
+    pub lead_in_silence_ms: u32, pub dsd_transition_mode: crate::audio::dsd::DsdTransitionMode, pub dsd_lpf_cutoff: crate::audio::dsd::DsdLowPassCutoff, pub dsd_gain_db: crate::audio::dsd::DsdGainDb, pub dsp_intersample_headroom_3db: bool, pub last_error: Option<String>, pub telemetry: SharedTelemetry, pub shared_peq: SharedPeqConfig,
     volume_bits: Arc<AtomicU32>, played_ms: Arc<AtomicU64>, duration_ms: Arc<AtomicU64>, track_finished_flag: Arc<AtomicBool>, stop_flag: Arc<AtomicBool>,
-    #[cfg(windows)] stream_ctrl_tx: Option<Sender<crate::audio::wasapi_engine::StreamControlMsg>>,
+    stream_ctrl_tx: Option<Sender<crate::audio::wasapi_engine::StreamControlMsg>>,
     #[cfg(not(windows))] sim_last_tick: Instant,
     worker_handle: Option<thread::JoinHandle<()>>,
     pub events_rx: Receiver<PlaybackEvent>, events_tx: Sender<PlaybackEvent>,
@@ -104,11 +104,11 @@ impl PlayerController {
         Self {
             queue: Vec::new(), current_index: None, is_playing: false, shuffle: false, repeat: RepeatMode::Off, volume_01: 0.70,
             recent_shuffle_history: Vec::new(), pre_shuffle_queue: None, smart_shuffle_order: false,
-            active_device_id: None, prefer_exclusive: true, release_exclusive_on_pause: true, lead_in_silence_ms: 400, last_error: None,
+            active_device_id: None, prefer_exclusive: true, release_exclusive_on_pause: true, lead_in_silence_ms: 400, dsd_transition_mode: crate::audio::dsd::DsdTransitionMode::HybridSmart, dsd_lpf_cutoff: crate::audio::dsd::DsdLowPassCutoff::Hz30k, dsd_gain_db: crate::audio::dsd::DsdGainDb::Db6, dsp_intersample_headroom_3db: false, last_error: None,
             telemetry: Arc::new(RwLock::new(PipelineSnapshot::default())), shared_peq,
             volume_bits: Arc::new(AtomicU32::new(0.70_f32.to_bits())), played_ms: Arc::new(AtomicU64::new(0)), duration_ms: Arc::new(AtomicU64::new(0)),
             track_finished_flag: Arc::new(AtomicBool::new(false)), stop_flag: Arc::new(AtomicBool::new(false)),
-            #[cfg(windows)] stream_ctrl_tx: None,
+            stream_ctrl_tx: None,
             #[cfg(not(windows))] sim_last_tick: Instant::now(),
             worker_handle: None, events_rx, events_tx,
         }
@@ -234,7 +234,7 @@ impl PlayerController {
     pub fn seek_to_ms(&mut self, target_ms: u64) {
         let dur_ms = self.duration_ms(); let clamped_ms = if dur_ms > 0 { target_ms.min(dur_ms) } else { target_ms };
         self.played_ms.store(clamped_ms, Ordering::Relaxed);
-        #[cfg(windows)] if let Some(ref tx) = self.stream_ctrl_tx { let _ = tx.send(crate::audio::wasapi_engine::StreamControlMsg::SeekSecs(clamped_ms as f64 / 1000.0)); }
+        if let Some(ref tx) = self.stream_ctrl_tx { let _ = tx.send(crate::audio::wasapi_engine::StreamControlMsg::SeekSecs(clamped_ms as f64 / 1000.0)); }
     }
     pub fn poll_frame(&mut self) {
         #[cfg(not(windows))] {
@@ -253,7 +253,7 @@ impl PlayerController {
     }
     fn stop_worker(&mut self) {
         self.stop_flag.store(true, Ordering::Relaxed);
-        #[cfg(windows)] if let Some(tx) = self.stream_ctrl_tx.take() { let _ = tx.send(crate::audio::wasapi_engine::StreamControlMsg::Stop); }
+        if let Some(tx) = self.stream_ctrl_tx.take() { let _ = tx.send(crate::audio::wasapi_engine::StreamControlMsg::Stop); }
         if let Some(h) = self.worker_handle.take() { let _ = h.join(); }
         self.stop_flag.store(false, Ordering::Relaxed);
     }

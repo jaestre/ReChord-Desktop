@@ -286,7 +286,7 @@ pub fn play_file_macos_coreaudio_controlled(
             },
             output_sample_rate: out_rate,
             backend: if prefer_exclusive && is_usb_dac {
-                OutputBackend::WasapiExclusivePolled
+                OutputBackend::CoreAudioHog
             } else {
                 OutputBackend::SharedOsMixer
             },
