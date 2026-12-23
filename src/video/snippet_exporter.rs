@@ -165,11 +165,11 @@ static CACHED_VIDEO_ENCODER: OnceLock<VideoEncoderKind> = OnceLock::new();
 
 fn encoder_ffmpeg_args(kind: VideoEncoderKind) -> &'static [&'static str] {
     match kind {
-        VideoEncoderKind::Nvenc => &["-c:v", "h264_nvenc", "-preset", "p1", "-cq", "23", "-pix_fmt", "yuv420p"],
-        VideoEncoderKind::Amf => &["-c:v", "h264_amf", "-quality", "speed", "-rc", "cqp", "-qp_i", "22", "-qp_p", "22", "-pix_fmt", "yuv420p"],
-        VideoEncoderKind::Qsv => &["-c:v", "h264_qsv", "-preset", "veryfast", "-global_quality", "23", "-pix_fmt", "yuv420p"],
-        VideoEncoderKind::VideoToolbox => &["-c:v", "h264_videotoolbox", "-q:v", "65", "-pix_fmt", "yuv420p"],
-        VideoEncoderKind::Libx264 => &["-c:v", "libx264", "-preset", "ultrafast", "-crf", "21", "-threads", "0", "-pix_fmt", "yuv420p"],
+        VideoEncoderKind::Nvenc => &["-c:v", "h264_nvenc", "-preset", "p4", "-cq", "20", "-pix_fmt", "yuv420p"],
+        VideoEncoderKind::Amf => &["-c:v", "h264_amf", "-quality", "balanced", "-rc", "cqp", "-qp_i", "20", "-qp_p", "20", "-pix_fmt", "yuv420p"],
+        VideoEncoderKind::Qsv => &["-c:v", "h264_qsv", "-preset", "fast", "-global_quality", "20", "-pix_fmt", "yuv420p"],
+        VideoEncoderKind::VideoToolbox => &["-c:v", "h264_videotoolbox", "-q:v", "80", "-pix_fmt", "yuv420p"],
+        VideoEncoderKind::Libx264 => &["-c:v", "libx264", "-preset", "veryfast", "-crf", "19", "-threads", "0", "-pix_fmt", "yuv420p"],
     }
 }
 
@@ -2536,7 +2536,13 @@ fn export_fast_animated_speaker_story_mp4(
     let by1 = ((((cy + max_r_px).ceil() as i32).min(STORY_HEIGHT as i32 - 1) as usize + 2) & !1).min(h_usize);
     let bw = bx1 - bx0;
     let bh = by1 - by0;
-    let bank_levels = 16usize;
+    // Bidirectional excursion range: the cone recoils inward on negative half-cycles
+    // (speaker_renderer.rs handles disp < 0 with smaller scale factors), so the bank
+    // covers [-0.55, 1.0] instead of freezing at rest.
+    let bank_levels = 24usize;
+    const BANK_MIN_DISP: f32 = -0.55;
+    const BANK_MAX_DISP: f32 = 1.0;
+    const BANK_SPAN: f32 = BANK_MAX_DISP - BANK_MIN_DISP;
     let sprite_bytes = bw * bh * 3;
     let mut bank_rgb = vec![0u8; bank_levels * sprite_bytes];
     let mut r_idx_map = vec![u16::MAX; bw * bh];
@@ -2565,10 +2571,9 @@ fn export_fast_animated_speaker_story_mp4(
     // Guarantees `r_src == rn` for all `rn >= 0.868` so outer bezel, screws, and cropped edges NEVER shear!
     std::thread::scope(|scope| {
         for (lvl, sp_chunk) in bank_rgb.chunks_mut(sprite_bytes).enumerate() {
-            let exc = lvl as f32 / (bank_levels - 1) as f32;
-            let disp = exc.clamp(0.0, 1.0);
-            let cone_scale = 1.0 + 0.145 * (disp * 1.15).tanh();
-            let cap_scale = 1.0 + 0.140 * (disp * 1.15).tanh();
+            let disp = BANK_MIN_DISP + (lvl as f32 / (bank_levels - 1) as f32) * BANK_SPAN;
+            let cone_scale = if disp >= 0.0 { 1.0 + 0.145 * (disp * 1.15).tanh() } else { 1.0 + 0.082 * (disp * 1.15).tanh() };
+            let cap_scale = if disp >= 0.0 { 1.0 + 0.140 * (disp * 1.15).tanh() } else { 1.0 + 0.078 * (disp * 1.15).tanh() };
             let r_cone_now = (0.708 * cone_scale).clamp(0.318 + 0.22, 0.868 - 0.044);
             let r_dc_now = 0.318 * cap_scale;
             let rest_ref = &rest_rgb;
@@ -2611,7 +2616,7 @@ fn export_fast_animated_speaker_story_mp4(
                             let o01 = o00 + w_usize * 3;
                             let o11 = o01 + 3;
                             let cone_m = 1.0 - ((rn - (r_cone_now - 0.015)) / 0.030).clamp(0.0, 1.0);
-                            let lift_q8 = ((1.0 + 0.070 * disp * cone_m) * 256.0).round() as i32;
+                            let lift_q8 = ((1.0 + 0.070 * disp.max(0.0) * cone_m) * 256.0).round() as i32;
                             (
                                 ((rest_ref[o00] as i32 * w00 + rest_ref[o10] as i32 * w10 + rest_ref[o01] as i32 * w01 + rest_ref[o11] as i32 * w11) >> 16) * lift_q8 >> 8,
                                 ((rest_ref[o00 + 1] as i32 * w00 + rest_ref[o10 + 1] as i32 * w10 + rest_ref[o01 + 1] as i32 * w01 + rest_ref[o11 + 1] as i32 * w11) >> 16) * lift_q8 >> 8,
@@ -2806,13 +2811,13 @@ fn export_fast_animated_speaker_story_mp4(
         yuv.copy_from_slice(&base_yuv);
         let (y_pl, uv_pl) = yuv.split_at_mut(y_len);
         let (u_pl, v_pl) = uv_pl.split_at_mut(uv_len);
-        let lvl = (exc.clamp(0.0, 1.0) * (bank_levels - 1) as f32).round() as usize;
+        let lvl = (((exc.clamp(BANK_MIN_DISP, BANK_MAX_DISP) - BANK_MIN_DISP) / BANK_SPAN) * (bank_levels - 1) as f32).round() as usize;
         let sp = &bank_rgb[lvl * sprite_bytes..(lvl + 1) * sprite_bytes];
         // Live radii from the same quantized excursion the sprite was baked with,
         // so the white boom ring always hugs the moving cone and dust cap.
-        let disp_q = lvl as f32 / (bank_levels - 1) as f32;
-        let cone_scale_q = 1.0 + 0.145 * (disp_q * 1.15).tanh();
-        let cap_scale_q = 1.0 + 0.140 * (disp_q * 1.15).tanh();
+        let disp_q = BANK_MIN_DISP + (lvl as f32 / (bank_levels - 1) as f32) * BANK_SPAN;
+        let cone_scale_q = if disp_q >= 0.0 { 1.0 + 0.145 * (disp_q * 1.15).tanh() } else { 1.0 + 0.082 * (disp_q * 1.15).tanh() };
+        let cap_scale_q = if disp_q >= 0.0 { 1.0 + 0.140 * (disp_q * 1.15).tanh() } else { 1.0 + 0.078 * (disp_q * 1.15).tanh() };
         let r_cone_now_q = (0.708 * cone_scale_q).clamp(0.318 + 0.22, 0.868 - 0.044);
         let r_dc_now_q = 0.318 * cap_scale_q;
 
