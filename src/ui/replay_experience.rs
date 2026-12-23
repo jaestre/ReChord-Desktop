@@ -938,81 +938,10 @@ fn paint_replay_wallet_card(
         Color32::from_rgba_unmultiplied(card_accent.r(), card_accent.g(), card_accent.b(), aura_alpha),
     );
 
-    // 3. Recessed footer geometry & upper-body-only clip rect (so motifs NEVER overlap the footer or leak past rounded edges!).
+    // 3. Recessed footer geometry (clean uncluttered glass wallet surface — zero wireframe vector patterns).
+    let _ = motif_kind;
     let foot_h = 48.0_f32.min(rect.height() * 0.30);
     let foot = Rect::from_min_max(Pos2::new(rect.left(), rect.bottom() - foot_h), rect.max);
-    let upper_clip = Rect::from_min_max(
-        Pos2::new(rect.left() + 4.0, rect.top() + 4.0),
-        Pos2::new(rect.right() - 4.0, foot.top() - 1.0),
-    );
-    let motif_p = p.with_clip_rect(upper_clip);
-    let motif_col = Color32::from_rgba_unmultiplied(
-        card_accent.r(),
-        card_accent.g(),
-        card_accent.b(),
-        if theme_t.is_light { 58 } else if is_amoled { 48 } else { 64 },
-    );
-    let motif_soft = Color32::from_rgba_unmultiplied(
-        card_accent.r(),
-        card_accent.g(),
-        card_accent.b(),
-        if theme_t.is_light { 26 } else { 24 },
-    );
-    match motif_kind {
-        0 => {
-            // 01 · LISTENING TIME: rising acoustic EQ spectrum bars.
-            let bars = [0.22_f32, 0.38, 0.62, 0.45, 0.78, 0.92, 0.58, 0.72, 0.42, 0.65, 0.32, 0.48];
-            let base_y = foot.top() - 7.0;
-            let bar_w = 4.2_f32;
-            let step = 8.4_f32;
-            let start_x = rect.right() - 16.0 - bars.len() as f32 * step;
-            for (i, hf) in bars.iter().enumerate() {
-                let bx = start_x + i as f32 * step;
-                let bh = (rect.height() * 0.40) * hf;
-                let fade = 0.25 + 0.75 * (i as f32 / (bars.len() - 1) as f32);
-                let col = Color32::from_rgba_unmultiplied(
-                    motif_col.r(),
-                    motif_col.g(),
-                    motif_col.b(),
-                    (motif_col.a() as f32 * fade) as u8,
-                );
-                motif_p.rect_filled(
-                    Rect::from_min_max(Pos2::new(bx, base_y - bh), Pos2::new(bx + bar_w, base_y)),
-                    CornerRadius::same(2),
-                    col,
-                );
-            }
-        }
-        1 => {
-            // 02 · TOP SONG: cropped vinyl grooves + minimal tonearm line.
-            let vc = Pos2::new(rect.right() - 10.0, rect.top() + (foot.top() - rect.top()) * 0.56);
-            for (rr, hi) in [(16.0_f32, true), (34.0, true), (48.0, false), (62.0, false), (76.0, true)] {
-                motif_p.circle_stroke(vc, rr, Stroke::new(if hi { 1.4 } else { 1.0 }, if hi { motif_col } else { motif_soft }));
-            }
-            let tip = Pos2::new(rect.right() - 42.0, rect.top() + 86.0);
-            motif_p.line_segment([Pos2::new(rect.right() - 20.0, rect.top() + 26.0), tip], Stroke::new(1.5, motif_col));
-            motif_p.circle_filled(tip, 2.2, motif_col);
-        }
-        2 => {
-            // 03 · TOP ARTIST: twin interlocking tape-reel spools.
-            for (ox, oy, rr) in [(-20.0_f32, -16.0, 42.0), (-68.0, 22.0, 36.0)] {
-                let rc = Pos2::new(rect.right() + ox, rect.top() + (foot.top() - rect.top()) * 0.52 + oy);
-                motif_p.circle_stroke(rc, rr, Stroke::new(1.4, motif_col));
-                motif_p.circle_stroke(rc, rr * 0.68, Stroke::new(1.0, motif_soft));
-                motif_p.circle_stroke(rc, rr * 0.22, Stroke::new(1.3, motif_col));
-            }
-        }
-        _ => {
-            // 04 · TOP ALBUM: minimalist album sleeve with peeking vinyl disc.
-            let sz = (rect.height() * 0.36).clamp(48.0, 66.0);
-            let sr = Rect::from_min_size(Pos2::new(rect.right() - sz - 28.0, rect.top() + 44.0), Vec2::splat(sz));
-            let dc = Pos2::new(sr.right() - sz * 0.06, sr.center().y);
-            motif_p.circle_stroke(dc, sz * 0.44, Stroke::new(1.4, motif_col));
-            motif_p.circle_stroke(dc, sz * 0.26, Stroke::new(1.0, motif_soft));
-            motif_p.rect_filled(sr, CornerRadius::same(7), Color32::from_rgba_unmultiplied(motif_soft.r(), motif_soft.g(), motif_soft.b(), 14));
-            motif_p.rect_stroke(sr, CornerRadius::same(7), Stroke::new(1.4, motif_col), egui::StrokeKind::Inside);
-        }
-    }
 
     // 4. Clean subtle recessed footer band + crisp divider hairline.
     let foot_fill = if theme_t.is_light {
