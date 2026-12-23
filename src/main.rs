@@ -26,7 +26,7 @@ use rechord_pc::integrations::youtube_music::{
  cache_track_audio_locally, download_video_mp4, fetch_image_bytes, fetch_ytm_avatar_url, fetch_recommendation_items, fetch_video_recommendation_items, fetch_ytm_home_sections, prebuffer_video_stream, resolve_video_stream_url, resolve_ytm_collection_tracks, search_youtube_music_artist_photo, search_youtube_music_songs, search_youtube_music_videos,
  YtmHomeSection, YtmSearchItem, YtmShelfLayout,
 };
-use rechord_pc::library::{artist_key, extract_cover_art_bytes, primary_artist_name, upgrade_artwork_url, MediaKind, MediaLibrary, TrackEntry};
+use rechord_pc::library::{artist_key, extract_embedded_cover_art_bytes, extract_folder_cover_art_bytes, primary_artist_name, upgrade_artwork_url, MediaKind, MediaLibrary, TrackEntry};
 use rechord_pc::lyrics::{resolve_lyrics, LyricsTimingCache, SyncedLyrics};
 use rechord_pc::storage::persistence::{load_config, save_config, AppConfig, data_root_dir};
 use rechord_pc::storage::secure_vault::{load_vault, save_vault, SecureSecrets};
@@ -1983,7 +1983,8 @@ impl ReChordApp {
  }
 
  /// v1.05: loads an album-grid/page cover off-thread - embedded art first,
- /// then the TIDAL/YouTube artwork URL - keyed "libcover:<album key>".
+ /// then the TIDAL/YouTube artwork URL, then a sibling folder image - keyed
+ /// "libcover:<album key>".
  fn spawn_library_cover_load(&mut self, album_key: String, track: &TrackEntry) {
  // Bounded concurrency: the warm-up trickles the rest in later frames.
  if self.cover_pending.len() >= 24 { return; }
@@ -2000,29 +2001,33 @@ impl ReChordApp {
  self.cover_pending.insert(key.clone());
  let tx = self.bg_tx.clone();
  thread::spawn(move || {
- // The persisted image is the source of truth: if it exists it is used
- // as-is and never re-extracted or re-downloaded.
- let cached = std::fs::read(&cache_file).ok().filter(|b| !b.is_empty());
- let raw = cached.or_else(|| {
+ // Priority: embedded art > TIDAL/YouTube artwork URL > sibling folder
+ // image. A cached thumbnail older than the audio file is re-derived, so a
+ // freshly tagged download replaces a stale folder-fallback thumbnail (and
+ // never the reverse).
+ let cache_mtime = std::fs::metadata(&cache_file).and_then(|m| m.modified()).ok();
+ let cache_stale = match (&path_opt, cache_mtime) {
+ (Some(p), Some(cm)) => std::fs::metadata(p).and_then(|m| m.modified()).map(|fm| fm > cm).unwrap_or(false),
+ _ => false,
+ };
+ let resolve_raw = || {
  path_opt
  .as_deref()
- .and_then(extract_cover_art_bytes)
- .or_else(|| {
- url_opt.and_then(|u| {
- let resp = ureq::get(&u).call().ok()?;
- let mut buf = Vec::new();
- std::io::Read::read_to_end(&mut resp.into_reader(), &mut buf).ok()?;
- Some(buf)
- })
- })
- });
+ .and_then(extract_embedded_cover_art_bytes)
+ .or_else(|| url_opt.as_deref().and_then(fetch_image_bytes))
+ .or_else(|| path_opt.as_deref().and_then(extract_folder_cover_art_bytes))
+ };
+ let cached = std::fs::read(&cache_file).ok().filter(|b| !b.is_empty());
+ let fresh = if cache_stale || cached.is_none() { resolve_raw() } else { None };
+ let rewrite_cache = fresh.is_some();
+ let raw = fresh.or(cached);
  let result = (|| -> Result<(u32, u32, Vec<u8>), String> {
  let bytes = raw.ok_or("no cover art")?;
  let img = image::load_from_memory(&bytes).map_err(|e| e.to_string())?.thumbnail(192, 192);
  let rgba = img.to_rgba8();
  // Persist the compact 192px PNG (not the multi-MB original) so this
  // entity is never fetched again and the cache stays small.
- if !cache_file.exists() {
+ if rewrite_cache || !cache_file.exists() {
  if let Some(dir) = cache_file.parent() { let _ = std::fs::create_dir_all(dir); }
  let mut png: Vec<u8> = Vec::new();
  if image::DynamicImage::ImageRgba8(rgba.clone())
@@ -2469,33 +2474,65 @@ BgTaskResult::HostTrackResolved {
  self.maybe_start_recommendations_ex(start_immediately_if_stopped, false);
  }
 
- /// Auto-fills the Play Queue from the local Media Library only: same artist
- /// first, then same genre, then the rest of the library.
+ /// Auto-fills the Play Queue from the local Media Library as a taste chain:
+ /// the seed's album/artist first, then other artists in the same genre, then
+ /// other genres - round-robin between artists and never repeating a song.
  fn fill_queue_from_local_library(&mut self, seed: &TrackEntry) {
+ use std::collections::{BTreeMap, HashSet};
  let seed_artist = primary_artist_name(&seed.artist).to_lowercase();
- let mut pool: Vec<(u8, TrackEntry)> = self
- .library
- .tracks
- .iter()
- .filter(|t| {
+ let seed_genre = seed.genre.trim().to_lowercase();
+ let seed_album = seed.album.trim().to_lowercase();
+ let song_key = |t: &TrackEntry| (t.title.trim().to_lowercase(), primary_artist_name(&t.artist).to_lowercase());
+ // The same song can be queued under different ids (stream stub vs local file),
+ // so dedupe on the song identity, not only the id.
+ let seen_ids: HashSet<String> = self.player.queue.iter().map(|q| q.id.clone()).chain(std::iter::once(seed.id.clone())).collect();
+ let seen_songs: HashSet<(String, String)> = self.player.queue.iter().map(song_key).chain(std::iter::once(song_key(seed))).collect();
+ let mut by_artist: BTreeMap<String, Vec<TrackEntry>> = BTreeMap::new();
+ for t in self.library.tracks.iter().filter(|t| {
  t.file_path.is_some()
  && t.media_kind == rechord_pc::library::MediaKind::Audio
- && t.id != seed.id
- })
- .map(|t| {
- let mut score = 0u8;
- if primary_artist_name(&t.artist).eq_ignore_ascii_case(&seed_artist) { score += 3; }
- if !t.genre.is_empty() && t.genre.eq_ignore_ascii_case(&seed.genre) { score += 2; }
- if !t.album.is_empty() && t.album.eq_ignore_ascii_case(&seed.album) { score += 1; }
- (score, t.clone())
- })
- .collect();
- // Highest match first; equal scores keep a stable, library-order spread.
- pool.sort_by(|a, b| b.0.cmp(&a.0));
+ && !seen_ids.contains(&t.id)
+ && !seen_songs.contains(&song_key(t))
+ }) {
+ let list = by_artist.entry(primary_artist_name(&t.artist).to_lowercase()).or_default();
+ if !list.iter().any(|q| song_key(q) == song_key(t)) { list.push(t.clone()); }
+ }
+ for list in by_artist.values_mut() {
+ list.sort_by(|a, b| {
+ (!a.album.trim().eq_ignore_ascii_case(&seed_album), a.title.to_lowercase())
+ .cmp(&(!b.album.trim().eq_ignore_ascii_case(&seed_album), b.title.to_lowercase()))
+ });
+ }
+ let mut out: Vec<TrackEntry> = Vec::new();
+ // 1. The seed's own artist, album-mates first - at most 3 so the chain moves on.
+ if let Some(list) = by_artist.remove(&seed_artist) {
+ out.extend(list.into_iter().take(3));
+ }
+ // Split the rest: artists sharing the seed's genre, then everyone else.
+ let (mut genre_pools, mut other_pools): (Vec<Vec<TrackEntry>>, Vec<Vec<TrackEntry>>) = by_artist
+ .into_values()
+ .partition(|list| !seed_genre.is_empty() && list.iter().any(|t| t.genre.trim().to_lowercase() == seed_genre));
+ // 2+3. Round-robin one song per artist: same genre first, then other genres.
+ for (pools, rounds) in [(&mut genre_pools, 2usize), (&mut other_pools, 2)] {
+ for _ in 0..rounds {
+ if out.len() >= 49 { break; }
+ let mut any = false;
+ for pool in pools.iter_mut() {
+ if out.len() >= 49 { break; }
+ if !pool.is_empty() { out.push(pool.remove(0)); any = true; }
+ }
+ if !any { break; }
+ }
+ }
+ // 4. Leftovers only if the library is smaller than the queue target.
+ for pool in genre_pools.iter_mut().chain(other_pools.iter_mut()) {
+ for t in pool.drain(..) {
+ if out.len() >= 49 { break; }
+ out.push(t);
+ }
+ }
  let mut added = 0usize;
- for (_, t) in pool {
- if added >= 49 { break; }
- if self.player.queue.iter().any(|q| q.id == t.id) { continue; }
+ for t in out {
  self.player.enqueue_back(t);
  added += 1;
  }
@@ -2991,15 +3028,9 @@ BgTaskResult::HostTrackResolved {
  thread::spawn(move || {
  let raw_bytes = path_opt
  .as_deref()
- .and_then(extract_cover_art_bytes)
- .or_else(|| {
- url_opt.and_then(|u| {
- let resp = ureq::get(&u).call().ok()?;
- let mut buf = Vec::new();
- std::io::Read::read_to_end(&mut resp.into_reader(), &mut buf).ok()?;
- Some(buf)
- })
- });
+ .and_then(extract_embedded_cover_art_bytes)
+ .or_else(|| url_opt.as_deref().and_then(fetch_image_bytes))
+ .or_else(|| path_opt.as_deref().and_then(extract_folder_cover_art_bytes));
 
  if let Some(bytes) = raw_bytes {
  if let Ok(img) = image::load_from_memory(&bytes) {
@@ -3085,6 +3116,10 @@ BgTaskResult::HostTrackResolved {
  }
  // Task 3 Fix: Always prefer TIDAL 16-bit/24-bit FLAC add-on before falling back to YTM/yt-dlp!
  if let Some(opaque_id) = item.video_id.strip_prefix("tidal:") {
+ // The Add-on queue label carries the real TIDAL quality ("Add-on · HI_RES_LOSSLESS").
+ // Use those attributes instead of hardcoding, so the request and labels match the item.
+ let declared_quality = item.album.split('\u{00b7}').nth(1).map(|q| q.trim().to_string()).filter(|q| !q.is_empty()).unwrap_or_else(|| "HI_RES_LOSSLESS".into());
+ let declared_format = if declared_quality.to_ascii_uppercase().contains("LOSSLESS") || declared_quality.to_ascii_uppercase().starts_with("HI_RES") { "flac".to_string() } else { String::new() };
  let t_item = rechord_pc::integrations::tidal::TidalSearchItem {
  opaque_id: opaque_id.to_string(),
  title: item.title.clone(),
@@ -3092,14 +3127,24 @@ BgTaskResult::HostTrackResolved {
  album: item.album.clone(),
  duration_secs: item.duration_secs,
  artwork_url: item.thumbnail_url.clone(),
- format: "flac".into(),
- audio_quality: "HI_RES_LOSSLESS".into(),
+ format: declared_format,
+ audio_quality: declared_quality,
+ explicit: false,
+ isrc: String::new(),
+ album_artist: item.artist.clone(),
+ track_number: 1,
+ track_total: 1,
+ disc_number: 1,
+ disc_total: 1,
+ release_date: String::new(),
+ copyright: String::new(),
+ share_url: String::new(),
  };
  if let Ok(dl) = rechord_pc::integrations::tidal::tidal_download_to(&tidal_base, &t_item, &cache_dir) {
  let probed = rechord_pc::library::probe_audio_file(&dl.path, &format!("tidal::{opaque_id}"));
  let entry = TrackEntry {
  id: format!("tidal::{opaque_id}"),
- title: item.title, artist: item.artist, album: item.album, genre: String::new(), year: None, track_number: None,
+ title: item.title, artist: item.artist, album: item.album, genre: probed.genre.clone(), year: probed.year.clone(), track_number: probed.track_number,
  duration_secs: if item.duration_secs > 0.0 { item.duration_secs } else { probed.duration_secs },
  format: rechord_pc::integrations::tidal::tidal_format_label(&dl.codec).unwrap_or_else(|| probed.format.clone()),
  sample_rate: if dl.sample_rate > 0 { dl.sample_rate } else { probed.sample_rate },
@@ -3399,8 +3444,8 @@ BgTaskResult::HostTrackResolved {
  title: item.title.clone(),
  artist: item.artist.clone(),
  album: item.album.clone(),
- genre: String::new(), year: None,
- track_number: None,
+ genre: probed.genre.clone(), year: probed.year.clone(),
+ track_number: probed.track_number,
  duration_secs: if item.duration_secs > 0.0 {
  item.duration_secs
  } else {
@@ -4345,13 +4390,33 @@ impl eframe::App for ReChordApp {
                         if !is_aud && !is_vid {
                             continue;
                         }
-                        let id = format!("drop::{}", path.display());
-                        let entry = if is_vid {
-                            rechord_pc::library::probe_local_video_entry(path, &id)
+                        // Reuse an existing library entry for the same file (e.g. a
+                        // TIDAL download `tidal::<id>`) instead of adding a second
+                        // `drop::<path>` copy of the same song.
+                        let path_key = path.to_string_lossy().replace('\\', "/").to_lowercase();
+                        let existing = self
+                            .library
+                            .tracks
+                            .iter()
+                            .find(|t| {
+                                t.file_path
+                                    .as_deref()
+                                    .map(|fp| fp.replace('\\', "/").to_lowercase() == path_key)
+                                    .unwrap_or(false)
+                            })
+                            .cloned();
+                        let entry = if let Some(existing) = existing {
+                            existing
                         } else {
-                            rechord_pc::library::probe_audio_file(path, &id)
+                            let id = format!("drop::{}", path.display());
+                            let entry = if is_vid {
+                                rechord_pc::library::probe_local_video_entry(path, &id)
+                            } else {
+                                rechord_pc::library::probe_audio_file(path, &id)
+                            };
+                            self.library.upsert_track(entry.clone());
+                            entry
                         };
-                        self.library.upsert_track(entry.clone());
                         entries.push(entry);
                     }
  let _ = self.library.save();

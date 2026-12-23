@@ -1,8 +1,10 @@
 use std::collections::HashSet;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 use serde_json::Value;
 use crate::addons::url_encode_simple;
+use crate::platform::process_utils::hidden_command;
 
 pub const DEFAULT_TIDAL_MANIFEST_URL: &str = "";
 pub const DEFAULT_TIDAL_MANIFEST_JSON: &str = "";
@@ -17,6 +19,16 @@ pub struct TidalSearchItem {
     pub artwork_url: Option<String>,
     pub format: String,
     pub audio_quality: String,
+    pub explicit: bool,
+    pub isrc: String,
+    pub album_artist: String,
+    pub track_number: u32,
+    pub track_total: u32,
+    pub disc_number: u32,
+    pub disc_total: u32,
+    pub release_date: String,
+    pub copyright: String,
+    pub share_url: String,
 }
 
 pub fn tidal_base_url(manifest_url: &str, manifest_json: &str) -> String {
@@ -56,6 +68,15 @@ fn http_get_json_status(url: &str) -> Result<(u16, Value), String> {
 
 fn http_get_json(url: &str) -> Result<Value, String> { let (_st, val) = http_get_json_status(url)?; Ok(val) }
 
+fn json_u32(v: &Value, key: &str, default: u32) -> u32 {
+    let raw = v.get(key);
+    let n = raw
+        .and_then(|x| x.as_u64())
+        .or_else(|| raw.and_then(|x| x.as_str()).and_then(|s| s.trim().parse::<u64>().ok()))
+        .unwrap_or(0) as u32;
+    if n > 0 { n } else { default }
+}
+
 fn parse_tidal_tracks(json: &Value) -> Result<Vec<TidalSearchItem>, String> {
     if let Some(err) = json.get("error").and_then(|v| v.as_str()) {
         if json.get("tracks").and_then(|t| t.as_array()).map(|a| a.is_empty()).unwrap_or(true) {
@@ -69,7 +90,34 @@ fn parse_tidal_tracks(json: &Value) -> Result<Vec<TidalSearchItem>, String> {
             let opaque = gs("id");
             if opaque.is_empty() { continue; }
             let art = gs("artworkURL");
-            out.push(TidalSearchItem { opaque_id: opaque, title: gs("title"), artist: gs("artist"), album: gs("album"), duration_secs: t.get("duration").and_then(|v| v.as_f64()).unwrap_or(0.0), artwork_url: if art.is_empty() { None } else { Some(art) }, format: gs("format"), audio_quality: gs("audioQuality") });
+            let explicit = t.get("explicit").and_then(|v| v.as_bool()).unwrap_or(false);
+            let artist = gs("artist");
+            let album_artist_raw = gs("albumArtist");
+            let album_artist = if album_artist_raw.trim().is_empty() { artist.clone() } else { album_artist_raw };
+            let track_number = json_u32(t, "trackNumber", 1);
+            let track_total = json_u32(t, "trackTotal", 1).max(track_number);
+            let disc_number = json_u32(t, "discNumber", 1);
+            let disc_total = json_u32(t, "discTotal", 1).max(disc_number);
+            out.push(TidalSearchItem {
+                opaque_id: opaque,
+                title: gs("title"),
+                artist,
+                album: gs("album"),
+                duration_secs: t.get("duration").and_then(|v| v.as_f64()).unwrap_or(0.0),
+                artwork_url: if art.is_empty() { None } else { Some(art) },
+                format: gs("format"),
+                audio_quality: gs("audioQuality"),
+                explicit,
+                isrc: gs("isrc").trim().to_uppercase(),
+                album_artist,
+                track_number,
+                track_total,
+                disc_number,
+                disc_total,
+                release_date: gs("releaseDate"),
+                copyright: gs("copyright"),
+                share_url: gs("shareURL"),
+            });
         }
     }
     Ok(out)
@@ -270,10 +318,106 @@ pub fn tidal_fetch_featured_tracks(base: &str) -> Vec<TidalSearchItem> {
     out
 }
 
+/// TIDAL-Downloader-NG tag facts returned by the add-on's `/metadata/<id>`.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct TidalMetadata {
+    pub title: String,
+    pub artist: String,
+    pub album: String,
+    pub album_artist: String,
+    pub track_number: u32,
+    pub track_total: u32,
+    pub disc_number: u32,
+    pub disc_total: u32,
+    pub release_date: String,
+    pub copyright: String,
+    pub isrc: String,
+    pub share_url: String,
+    pub artwork_url: String,
+    pub lyrics: String,
+}
+
+impl TidalMetadata {
+    fn fill_from_item(&mut self, item: &TidalSearchItem) {
+        fn fill(dst: &mut String, src: &str) {
+            if dst.trim().is_empty() && !src.trim().is_empty() { *dst = src.to_string(); }
+        }
+        fill(&mut self.title, &item.title);
+        fill(&mut self.artist, &item.artist);
+        fill(&mut self.album, &item.album);
+        let item_album_artist = if item.album_artist.trim().is_empty() { item.artist.as_str() } else { item.album_artist.as_str() };
+        fill(&mut self.album_artist, item_album_artist);
+        if self.track_number == 0 { self.track_number = item.track_number.max(1); }
+        if self.track_total == 0 { self.track_total = item.track_total.max(self.track_number).max(1); }
+        if self.track_total < self.track_number { self.track_total = self.track_number; }
+        if self.disc_number == 0 { self.disc_number = item.disc_number.max(1); }
+        if self.disc_total == 0 { self.disc_total = item.disc_total.max(self.disc_number).max(1); }
+        if self.disc_total < self.disc_number { self.disc_total = self.disc_number; }
+        fill(&mut self.release_date, &item.release_date);
+        fill(&mut self.copyright, &item.copyright);
+        fill(&mut self.isrc, &item.isrc);
+        fill(&mut self.share_url, &item.share_url);
+        if self.artwork_url.trim().is_empty() {
+            if let Some(url) = item.artwork_url.as_deref() { self.artwork_url = url.to_string(); }
+        }
+    }
+}
+
+fn parse_tidal_metadata(v: &Value) -> TidalMetadata {
+    let gs = |k: &str| v.get(k).and_then(|x| x.as_str()).unwrap_or("").trim().to_string();
+    TidalMetadata {
+        title: gs("title"),
+        artist: gs("artist"),
+        album: gs("album"),
+        album_artist: gs("albumArtist"),
+        track_number: json_u32(v, "trackNumber", 0),
+        track_total: json_u32(v, "trackTotal", 0),
+        disc_number: json_u32(v, "discNumber", 0),
+        disc_total: json_u32(v, "discTotal", 0),
+        release_date: gs("releaseDate"),
+        copyright: gs("copyright"),
+        isrc: gs("isrc").to_uppercase(),
+        share_url: gs("shareURL"),
+        artwork_url: gs("artworkURL"),
+        lyrics: v.get("lyrics").and_then(|x| x.as_str()).unwrap_or("").trim().to_string(),
+    }
+}
+
+/// Best-effort metadata fetch; a failure (or an older add-on) simply falls
+/// back to the search-row fields so audio downloads never fail over tags.
+pub fn tidal_fetch_metadata(base: &str, opaque_id: &str) -> TidalMetadata {
+    if base.trim().is_empty() || opaque_id.trim().is_empty() { return TidalMetadata::default(); }
+    let url = format!("{}/metadata/{}", base.trim_end_matches('/'), url_encode_simple(opaque_id));
+    match http_get_json(&url) {
+        Ok(v) if v.get("error").is_none() => parse_tidal_metadata(&v),
+        _ => TidalMetadata::default(),
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct TidalReplayGain {
+    pub album_gain: Option<f64>,
+    pub album_peak: Option<f64>,
+    pub track_gain: Option<f64>,
+    pub track_peak: Option<f64>,
+}
+
+impl TidalReplayGain {
+    fn from_stream_json(v: &Value) -> Self {
+        let num = |k: &str| v.get(k).and_then(|x| x.as_f64()).filter(|x| x.is_finite());
+        Self {
+            album_gain: num("albumReplayGain"),
+            album_peak: num("albumPeakAmplitude"),
+            track_gain: num("trackReplayGain"),
+            track_peak: num("trackPeakAmplitude"),
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub enum TidalResolved {
-    File { url: String, format: String, codec: String, sample_rate: u32, bit_depth: Option<u8>, bitrate_kbps: u32 },
-    Dash { mpd_url: String, codec: String, sample_rate: u32, bit_depth: Option<u8>, bitrate_kbps: u32 },
+    File { url: String, format: String, codec: String, sample_rate: u32, bit_depth: Option<u8>, bitrate_kbps: u32, replay_gain: TidalReplayGain },
+    Dash { mpd_url: String, codec: String, sample_rate: u32, bit_depth: Option<u8>, bitrate_kbps: u32, replay_gain: TidalReplayGain },
 }
 
 impl TidalResolved {
@@ -281,6 +425,7 @@ impl TidalResolved {
     pub fn sample_rate(&self) -> u32 { match self { TidalResolved::File { sample_rate, .. } | TidalResolved::Dash { sample_rate, .. } => *sample_rate } }
     pub fn bit_depth(&self) -> Option<u8> { match self { TidalResolved::File { bit_depth, .. } | TidalResolved::Dash { bit_depth, .. } => *bit_depth } }
     pub fn bitrate_kbps(&self) -> u32 { match self { TidalResolved::File { bitrate_kbps, .. } | TidalResolved::Dash { bitrate_kbps, .. } => *bitrate_kbps } }
+    pub fn replay_gain(&self) -> TidalReplayGain { match self { TidalResolved::File { replay_gain, .. } | TidalResolved::Dash { replay_gain, .. } => *replay_gain } }
     pub fn is_lossless(&self) -> bool { is_lossless_codec(self.codec()) && self.bit_depth().unwrap_or(16) >= 16 }
     pub fn quality_score(&self) -> u64 {
         let base: u64 = if self.is_lossless() { if self.bit_depth().unwrap_or(16) >= 24 || self.sample_rate() > 48_000 { 300_000_000 } else { 200_000_000 } } else { 10_000_000 };
@@ -332,7 +477,8 @@ fn resolve_stream_impl(base: &str, opaque_id: &str, require_lossless_16bit: bool
         let bitrate_kbps = (v.get("bitrate").and_then(|x| x.as_u64()).unwrap_or(0) / 1000) as u32;
         let Some(u) = v.get("url").and_then(|x| x.as_str()) else { last_err = "Add-on stream response had no URL.".into(); continue; };
         if !u.starts_with("http") { last_err = "Add-on stream returned a non-HTTP URL.".into(); continue; }
-        let cand = if manifest_kind.eq_ignore_ascii_case("dash") { TidalResolved::Dash { mpd_url: u.to_string(), codec, sample_rate, bit_depth, bitrate_kbps } } else { TidalResolved::File { url: u.to_string(), format: fmt, codec, sample_rate, bit_depth, bitrate_kbps } };
+        let replay_gain = TidalReplayGain::from_stream_json(&v);
+        let cand = if manifest_kind.eq_ignore_ascii_case("dash") { TidalResolved::Dash { mpd_url: u.to_string(), codec, sample_rate, bit_depth, bitrate_kbps, replay_gain } } else { TidalResolved::File { url: u.to_string(), format: fmt, codec, sample_rate, bit_depth, bitrate_kbps, replay_gain } };
         if best.as_ref().map(|b| cand.quality_score() > b.quality_score()).unwrap_or(true) { best = Some(cand); }
         if let Some(ref b) = best { if b.is_lossless() && (b.bit_depth().unwrap_or(16) >= 24 || b.sample_rate() > 48_000) { return Ok(best.unwrap()); } }
     }
@@ -362,6 +508,16 @@ pub fn sanitize_filename(s: &str) -> String {
     let c: String = s.chars().map(|ch| if matches!(ch, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*') || ch.is_control() { ' ' } else { ch }).collect();
     let t = c.trim();
     if t.is_empty() { "tidal_track".into() } else { t.into() }
+}
+
+/// TIDAL-Downloader-NG's default track template:
+/// `{artist_name} - {track_title}{track_explicit}` where the explicit marker
+/// is `" (Explicit)"`. No quality tag or opaque TIDAL id is appended.
+pub fn tidal_file_stem(item: &TidalSearchItem) -> String {
+    let artist = sanitize_filename(&item.artist);
+    let title = sanitize_filename(&item.title);
+    let explicit = if item.explicit { " (Explicit)" } else { "" };
+    format!("{artist} - {title}{explicit}")
 }
 
 /// Decodes XML entities (`&amp;` etc.) that appear inside MPD attribute values.
@@ -488,11 +644,210 @@ fn download_bytes_append(url: &str, file: &mut std::fs::File) -> Result<(), Stri
     Ok(())
 }
 
-fn download_dash_to(mpd_url: &str, dest: &Path) -> Result<PathBuf, String> {
+fn unique_sibling_temp(dest: &Path, tag: &str) -> PathBuf {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static SEQ: AtomicU64 = AtomicU64::new(0);
+    let n = SEQ.fetch_add(1, Ordering::Relaxed);
+    let base = dest.file_name().and_then(|s| s.to_str()).unwrap_or("tidal_track");
+    dest.with_file_name(format!(".{base}.{}.{n}.{tag}", std::process::id()))
+}
+
+/// Moves a completed temp file onto `dest`. If a concurrent download already
+/// produced a complete `dest`, keep that file and drop the duplicate temp.
+fn finalize_temp_file(tmp: &Path, dest: &Path) -> Result<(), String> {
+    if dest.exists() && dest.metadata().map(|m| m.len() > 10_000).unwrap_or(false) {
+        let _ = std::fs::remove_file(tmp);
+        return Ok(());
+    }
+    if dest.exists() { let _ = std::fs::remove_file(dest); }
+    if let Err(rename_err) = std::fs::rename(tmp, dest) {
+        std::fs::copy(tmp, dest).map_err(|copy_err| format!("finalize file failed: {copy_err} (rename: {rename_err})"))?;
+        let _ = std::fs::remove_file(tmp);
+    }
+    Ok(())
+}
+
+/// Matches TIDAL-Downloader-NG's `_extract_flac`: FLAC-in-MP4 DASH streams are
+/// stream-copied into a native `.flac` (keeps 24-bit), other lossless codecs
+/// are transcoded with FFmpeg. Never fakes FLAC for a lossy stream.
+fn extract_flac_with_ffmpeg(src: &Path, dest: &Path, source_codec: &str) -> Result<(), String> {
+    let codec_l = source_codec.to_ascii_lowercase();
+    let audio_codec = if codec_l == "flac" || codec_l.contains("flac") { "copy" } else { "flac" };
+    let out = hidden_command("ffmpeg")
+        .args(["-y", "-hide_banner", "-loglevel", "error", "-i"])
+        .arg(src)
+        .args(["-map", "0:a:0", "-map_metadata", "0:g", "-c:a", audio_codec, "-f", "flac"])
+        .arg(dest)
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::piped())
+        .output()
+        .map_err(|e| format!("ffmpeg unavailable: {e} — install ffmpeg to save FLAC"))?;
+    if !out.status.success() {
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        let msg = stderr.trim();
+        return Err(format!("ffmpeg FLAC extraction failed: {}", if msg.is_empty() { "unknown error" } else { msg }));
+    }
+    if !dest.is_file() || dest.metadata().map(|m| m.len() < 1000).unwrap_or(true) {
+        return Err("ffmpeg FLAC extraction produced no output".into());
+    }
+    Ok(())
+}
+
+#[derive(Debug, Clone)]
+struct TidalCover {
+    bytes: Vec<u8>,
+    ext: &'static str,
+}
+
+fn image_ext_from_bytes(bytes: &[u8]) -> Option<&'static str> {
+    if bytes.len() < 12 { return None; }
+    if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) { return Some("jpg"); }
+    if bytes.starts_with(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]) { return Some("png"); }
+    None
+}
+
+/// Best-effort album cover fetch (320px, matching TIDAL-Downloader-NG's default
+/// `metadata_cover_dimension`). Cover failures never block the audio download.
+fn fetch_tidal_cover(url: &str) -> Option<TidalCover> {
+    let url = url.trim();
+    if url.is_empty() { return None; }
+    let resp = shared_agent().get(url).set("User-Agent", "ReChord-PC/1.0.8").call().ok()?;
+    if resp.status() != 200 { return None; }
+    let mut bytes = Vec::new();
+    resp.into_reader().take(12 * 1024 * 1024).read_to_end(&mut bytes).ok()?;
+    if let Some(ext) = image_ext_from_bytes(&bytes) {
+        return Some(TidalCover { bytes, ext });
+    }
+    // TIDAL artwork is JPEG; decode anything else (e.g. WebP) to PNG for FFmpeg.
+    let img = image::load_from_memory(&bytes).ok()?;
+    let mut png = Vec::new();
+    img.write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png).ok()?;
+    if png.is_empty() { None } else { Some(TidalCover { bytes: png, ext: "png" }) }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TidalOutFormat {
+    /// `audio_copy` stream-copies FLAC; false transcodes another lossless codec to FLAC.
+    Flac { audio_copy: bool },
+    M4a,
+}
+
+fn replaygain_value(v: f64) -> String {
+    if !v.is_finite() { return String::new(); }
+    let s = format!("{:.6}", v);
+    let s = s.trim_end_matches('0').trim_end_matches('.').to_string();
+    if s == "-0" || s.is_empty() { "0".into() } else { s }
+}
+
+fn replay_gain_tags(rg: TidalReplayGain) -> Vec<(String, String)> {
+    let mut tags = Vec::new();
+    let mut push = |key: &str, val: Option<f64>| {
+        if let Some(v) = val.filter(|x| x.is_finite()) {
+            tags.push((key.to_string(), replaygain_value(v)));
+        }
+    };
+    push("REPLAYGAIN_ALBUM_GAIN", rg.album_gain);
+    push("REPLAYGAIN_ALBUM_PEAK", rg.album_peak);
+    push("REPLAYGAIN_TRACK_GAIN", rg.track_gain);
+    push("REPLAYGAIN_TRACK_PEAK", rg.track_peak);
+    tags
+}
+
+/// TIDAL-Downloader-NG `set_flac` / `set_mp4` tag set.
+fn tidal_tag_pairs(meta: &TidalMetadata, rg: TidalReplayGain, mp4: bool) -> Vec<(String, String)> {
+    let mut out: Vec<(String, String)> = Vec::new();
+    let track_n = meta.track_number.max(1);
+    let track_t = meta.track_total.max(track_n);
+    let disc_n = meta.disc_number.max(1);
+    let disc_t = meta.disc_total.max(disc_n);
+    let mut push = |k: &str, v: &str| {
+        if !v.trim().is_empty() { out.push((k.to_string(), v.trim().to_string())); }
+    };
+    push(if mp4 { "title" } else { "TITLE" }, &meta.title);
+    push(if mp4 { "album" } else { "ALBUM" }, &meta.album);
+    push(if mp4 { "album_artist" } else { "ALBUMARTIST" }, &meta.album_artist);
+    push(if mp4 { "artist" } else { "ARTIST" }, &meta.artist);
+    push(if mp4 { "copyright" } else { "COPYRIGHT" }, &meta.copyright);
+    if mp4 {
+        push("track", &format!("{track_n}/{track_t}"));
+        push("disc", &format!("{disc_n}/{disc_t}"));
+    } else {
+        push("TRACKNUMBER", &track_n.to_string());
+        push("TRACKTOTAL", &track_t.to_string());
+        push("DISCNUMBER", &disc_n.to_string());
+        push("DISCTOTAL", &disc_t.to_string());
+    }
+    push(if mp4 { "date" } else { "DATE" }, &meta.release_date);
+    push(if mp4 { "lyrics" } else { "LYRICS" }, &meta.lyrics);
+    if !mp4 {
+        push("ISRC", &meta.isrc);
+        push("URL", &meta.share_url);
+        for (k, v) in replay_gain_tags(rg) { out.push((k, v)); }
+    }
+    // FFmpeg's iPod muxer cannot mix `use_metadata_tags` with attached_pic, so
+    // MP4 keeps the standard iTunes atoms + embedded cover instead.
+    out
+}
+
+/// Writes `dest` from `src` with TIDAL-DL-NG tags and an attached front cover via
+/// FFmpeg. Returns an error if FFmpeg fails or the output is suspiciously small;
+/// callers fall back to the untagged audio so metadata never costs a download.
+fn write_tagged_audio_with_ffmpeg(
+    src: &Path,
+    dest: &Path,
+    format: TidalOutFormat,
+    meta: &TidalMetadata,
+    rg: TidalReplayGain,
+    cover: Option<&TidalCover>,
+) -> Result<(), String> {
+    let cover_path = if let Some(c) = cover {
+        let p = unique_sibling_temp(dest, "cover").with_extension(c.ext);
+        std::fs::write(&p, &c.bytes).map_err(|e| format!("cover temp write failed: {e}"))?;
+        Some(p)
+    } else {
+        None
+    };
+    let mp4 = matches!(format, TidalOutFormat::M4a);
+    let pairs = tidal_tag_pairs(meta, rg, mp4);
+    let mut cmd = hidden_command("ffmpeg");
+    cmd.args(["-y", "-hide_banner", "-loglevel", "error", "-i"]).arg(src);
+    if let Some(cp) = &cover_path { cmd.arg("-i").arg(cp); }
+    cmd.args(["-map", "0:a:0"]);
+    if cover_path.is_some() {
+        cmd.args(["-map", "1:v:0", "-c:v", "copy", "-disposition:v:0", "attached_pic"]);
+    }
+    cmd.args(["-map_metadata", "-1"]);
+    match format {
+        TidalOutFormat::Flac { audio_copy } => {
+            cmd.args(["-c:a", if audio_copy { "copy" } else { "flac" }, "-f", "flac"]);
+        }
+        TidalOutFormat::M4a => {
+            cmd.args(["-c:a", "copy", "-f", "ipod"]);
+        }
+    }
+    for (k, v) in &pairs {
+        cmd.arg("-metadata").arg(format!("{k}={v}"));
+    }
+    cmd.arg(dest).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::piped());
+    let out = cmd.output();
+    if let Some(cp) = cover_path { let _ = std::fs::remove_file(cp); }
+    let out = out.map_err(|e| format!("ffmpeg unavailable: {e}"))?;
+    if !out.status.success() {
+        let _ = std::fs::remove_file(dest);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        return Err(format!("ffmpeg metadata mux failed: {}", stderr.trim()));
+    }
+    if !dest.is_file() || dest.metadata().map(|m| m.len() < 1000).unwrap_or(true) {
+        let _ = std::fs::remove_file(dest);
+        return Err("ffmpeg metadata mux produced no output".into());
+    }
+    Ok(())
+}
+
+fn download_dash_segments(mpd_url: &str, out: &Path) -> Result<(), String> {
     let mpd_text = shared_agent().get(mpd_url).set("User-Agent", "ReChord-PC/1.0.8").call().map_err(|e| format!("DASH manifest fetch failed: {e}"))?.into_string().map_err(|e| format!("DASH manifest unreadable: {e}"))?;
     let plan = plan_dash_download(mpd_url, &mpd_text)?;
-    let part = dest.with_extension("mp4.part");
-    let mut file = std::fs::File::create(&part).map_err(|e| format!("cannot create file: {e}"))?;
+    let mut file = std::fs::File::create(out).map_err(|e| format!("cannot create file: {e}"))?;
     let res = (|| {
         if let Some(init) = &plan.init_url { download_bytes_append(init, &mut file)?; }
         match &plan.media {
@@ -502,9 +857,8 @@ fn download_dash_to(mpd_url: &str, dest: &Path) -> Result<PathBuf, String> {
         Ok(())
     })();
     drop(file);
-    if let Err(e) = res { let _ = std::fs::remove_file(&part); return Err(e); }
-    std::fs::rename(&part, dest).map_err(|e| format!("finalize DASH file failed: {e}"))?;
-    Ok(dest.to_path_buf())
+    if let Err(e) = res { let _ = std::fs::remove_file(out); return Err(e); }
+    Ok(())
 }
 
 pub fn tidal_download_to(base: &str, item: &TidalSearchItem, dest_dir: &Path) -> Result<TidalDownloaded, String> {
@@ -517,24 +871,108 @@ pub fn tidal_download_to_policy(base: &str, item: &TidalSearchItem, dest_dir: &P
     std::fs::create_dir_all(dest_dir).map_err(|e| format!("Cannot create destination folder: {e}"))?;
     let meta = (resolved.codec().to_string(), resolved.sample_rate(), resolved.bit_depth(), resolved.bitrate_kbps());
     let downloaded = |path: PathBuf| TidalDownloaded { path, codec: meta.0.clone(), sample_rate: meta.1, bit_depth: meta.2, bitrate_kbps: meta.3 };
-    let stem = format!("{} - {} [{}-{}k-{}bit-{}]", sanitize_filename(&item.artist), sanitize_filename(&item.title), sanitize_filename(resolved.codec()), resolved.sample_rate() / 1000, resolved.bit_depth().map(|b| b.to_string()).unwrap_or_default(), sanitize_filename(&item.opaque_id));
-    let dest = match &resolved {
-        TidalResolved::File { format, codec, .. } => dest_dir.join(format!("{stem}.{}", if format.eq_ignore_ascii_case("flac") || is_lossless_codec(codec) { "flac" } else { "m4a" })),
-        TidalResolved::Dash { .. } => dest_dir.join(format!("{stem}.mp4")),
+    let stem = tidal_file_stem(item);
+    let lossless = is_lossless_codec(resolved.codec());
+    let ext = match &resolved {
+        TidalResolved::File { format, codec, .. } if format.eq_ignore_ascii_case("flac") || is_lossless_codec(codec) => "flac",
+        TidalResolved::File { .. } => "m4a",
+        TidalResolved::Dash { codec, .. } if is_lossless_codec(codec) => "flac",
+        TidalResolved::Dash { .. } => "m4a",
     };
+    let dest = dest_dir.join(format!("{stem}.{ext}"));
     if dest.exists() && dest.metadata().map(|m| m.len() > 10_000).unwrap_or(false) { return Ok(downloaded(dest)); }
+    // TIDAL-Downloader-NG parity: fetch full album facts + lyrics and the 320px
+    // album cover. Both are best-effort: audio always wins over metadata.
+    let mut tags = tidal_fetch_metadata(base, &item.opaque_id);
+    tags.fill_from_item(item);
+    let cover = fetch_tidal_cover(&tags.artwork_url);
+    let replay_gain = resolved.replay_gain();
     match resolved {
         TidalResolved::File { url, .. } => {
-            let part = dest.with_extension("part");
-            let mut r = shared_agent().get(&url).set("User-Agent", "ReChord-PC/1.0.8").call().map_err(|e| format!("Add-on audio download failed: {e}"))?.into_reader();
-            if let Err(e) = std::fs::File::create(&part).and_then(|mut out| std::io::copy(&mut r, &mut out)) {
-                let _ = std::fs::remove_file(&part);
+            let raw = unique_sibling_temp(&dest, "part");
+            let mut r = match shared_agent().get(&url).set("User-Agent", "ReChord-PC/1.0.8").call() {
+                Ok(resp) => resp.into_reader(),
+                Err(e) => return Err(format!("Add-on audio download failed: {e}")),
+            };
+            if let Err(e) = std::fs::File::create(&raw).and_then(|mut out| std::io::copy(&mut r, &mut out)) {
+                let _ = std::fs::remove_file(&raw);
                 return Err(format!("Writing download failed: {e}"));
             }
-            std::fs::rename(&part, &dest).map_err(|e| format!("Finalize download failed: {e}"))?;
+            let out_fmt = if ext == "flac" { TidalOutFormat::Flac { audio_copy: true } } else { TidalOutFormat::M4a };
+            let tagged = unique_sibling_temp(&dest, "tagged");
+            match write_tagged_audio_with_ffmpeg(&raw, &tagged, out_fmt, &tags, replay_gain, cover.as_ref()) {
+                Ok(()) => {
+                    let _ = std::fs::remove_file(&raw);
+                    if let Err(e) = finalize_temp_file(&tagged, &dest) {
+                        let _ = std::fs::remove_file(&tagged);
+                        return Err(e);
+                    }
+                }
+                Err(_) => {
+                    let _ = std::fs::remove_file(&tagged);
+                    if ext == "flac" {
+                        // Never store raw MP4/DASH container bytes under a .flac name:
+                        // transcode to real FLAC as the last resort.
+                        match write_tagged_audio_with_ffmpeg(&raw, &tagged, TidalOutFormat::Flac { audio_copy: false }, &tags, replay_gain, cover.as_ref()) {
+                            Ok(()) => {
+                                let _ = std::fs::remove_file(&raw);
+                                if let Err(e) = finalize_temp_file(&tagged, &dest) {
+                                    let _ = std::fs::remove_file(&tagged);
+                                    return Err(e);
+                                }
+                            }
+                            Err(e) => {
+                                let _ = std::fs::remove_file(&raw);
+                                let _ = std::fs::remove_file(&tagged);
+                                return Err(format!("Could not produce FLAC from the Add-on stream: {e}"));
+                            }
+                        }
+                    } else if let Err(e) = finalize_temp_file(&raw, &dest) {
+                        let _ = std::fs::remove_file(&raw);
+                        return Err(e);
+                    }
+                }
+            }
             Ok(downloaded(dest))
         }
-        TidalResolved::Dash { mpd_url, .. } => download_dash_to(&mpd_url, &dest).map(downloaded),
+        TidalResolved::Dash { mpd_url, codec, .. } => {
+            if lossless {
+                let tmp_dash = unique_sibling_temp(&dest, "dash");
+                let tmp_flac = unique_sibling_temp(&dest, "flacpart");
+                let res = (|| {
+                    download_dash_segments(&mpd_url, &tmp_dash)?;
+                    let audio_copy = codec.to_ascii_lowercase().contains("flac");
+                    let tagged_ok = write_tagged_audio_with_ffmpeg(
+                        &tmp_dash, &tmp_flac, TidalOutFormat::Flac { audio_copy }, &tags, replay_gain, cover.as_ref(),
+                    ).is_ok();
+                    if !tagged_ok {
+                        let _ = std::fs::remove_file(&tmp_flac);
+                        extract_flac_with_ffmpeg(&tmp_dash, &tmp_flac, &codec)?;
+                    }
+                    finalize_temp_file(&tmp_flac, &dest)
+                })();
+                let _ = std::fs::remove_file(&tmp_dash);
+                if let Err(e) = res { let _ = std::fs::remove_file(&tmp_flac); return Err(e); }
+                Ok(downloaded(dest))
+            } else {
+                let tmp_dash = unique_sibling_temp(&dest, "dashpart");
+                let tmp_m4a = unique_sibling_temp(&dest, "m4apart");
+                let res = (|| {
+                    download_dash_segments(&mpd_url, &tmp_dash)?;
+                    if write_tagged_audio_with_ffmpeg(&tmp_dash, &tmp_m4a, TidalOutFormat::M4a, &tags, replay_gain, cover.as_ref()).is_ok() {
+                        let _ = std::fs::remove_file(&tmp_dash);
+                        finalize_temp_file(&tmp_m4a, &dest)
+                    } else {
+                        let _ = std::fs::remove_file(&tmp_m4a);
+                        finalize_temp_file(&tmp_dash, &dest)
+                    }
+                })();
+                let _ = std::fs::remove_file(&tmp_dash);
+                let _ = std::fs::remove_file(&tmp_m4a);
+                if let Err(e) = res { return Err(e); }
+                Ok(downloaded(dest))
+            }
+        }
     }
 }
 
@@ -556,5 +994,104 @@ mod xml_entity_tests {
         assert_eq!(xml_unescape("a&#38;b&#x26;c"), "a&b&c");
         assert_eq!(xml_unescape("no entities"), "no entities");
         assert_eq!(xml_unescape("dangling & char"), "dangling & char");
+    }
+}
+
+#[cfg(test)]
+mod naming_tests {
+    use super::{parse_tidal_tracks, tidal_file_stem, TidalSearchItem};
+
+    fn item(artist: &str, title: &str, explicit: bool) -> TidalSearchItem {
+        TidalSearchItem {
+            opaque_id: "tidal_opaque_id".into(),
+            title: title.into(),
+            artist: artist.into(),
+            album: String::new(),
+            duration_secs: 0.0,
+            artwork_url: None,
+            format: "flac".into(),
+            audio_quality: "LOSSLESS".into(),
+            explicit,
+            isrc: String::new(),
+            album_artist: artist.into(),
+            track_number: 1,
+            track_total: 1,
+            disc_number: 1,
+            disc_total: 1,
+            release_date: String::new(),
+            copyright: String::new(),
+            share_url: String::new(),
+        }
+    }
+
+    #[test]
+    fn stem_matches_tidal_dl_ng_template() {
+        assert_eq!(tidal_file_stem(&item("TWICE", "YES or YES", false)), "TWICE - YES or YES");
+        assert_eq!(tidal_file_stem(&item("TWICE", "YES or YES", true)), "TWICE - YES or YES (Explicit)");
+        assert_eq!(tidal_file_stem(&item("A/B", "What?", false)), "A B - What");
+    }
+
+    #[test]
+    fn parse_tidal_tracks_reads_explicit_flag() {
+        let json = serde_json::json!({
+            "tracks": [
+                { "id": "tidal_1", "title": "Clean", "artist": "Artist", "format": "flac", "explicit": false },
+                { "id": "tidal_2", "title": "Dirty", "artist": "Artist", "format": "flac", "explicit": true },
+                { "id": "tidal_3", "title": "Legacy", "artist": "Artist", "format": "flac" }
+            ]
+        });
+        let rows = parse_tidal_tracks(&json).unwrap();
+        assert!(!rows[0].explicit);
+        assert!(rows[1].explicit);
+        assert!(!rows[2].explicit, "missing explicit key defaults to false");
+    }
+
+    #[test]
+    fn parse_metadata_reads_tidal_dl_ng_fields() {
+        let v = serde_json::json!({
+            "title": "What is Love?",
+            "artist": "TWICE",
+            "album": "What is Love?",
+            "albumArtist": "TWICE",
+            "trackNumber": 1, "trackTotal": 5,
+            "discNumber": 1, "discTotal": 1,
+            "releaseDate": "2021-01-15",
+            "copyright": "© 2018 JYP Entertainment Company",
+            "isrc": "us5ta1800038",
+            "shareURL": "https://tidal.com/browse/track/174883656",
+            "artworkURL": "https://resources.tidal.com/images/x/320x320.jpg",
+            "lyrics": "[00:01.00] hello"
+        });
+        let m = super::parse_tidal_metadata(&v);
+        assert_eq!(m.track_number, 1);
+        assert_eq!(m.track_total, 5);
+        assert_eq!(m.disc_total, 1);
+        assert_eq!(m.release_date, "2021-01-15");
+        assert_eq!(m.isrc, "US5TA1800038");
+        assert_eq!(m.share_url, "https://tidal.com/browse/track/174883656");
+        assert_eq!(m.lyrics, "[00:01.00] hello");
+    }
+
+    #[test]
+    fn flac_tags_match_tidal_dl_ng_set() {
+        let meta = super::TidalMetadata {
+            title: "T".into(), artist: "A".into(), album: "Al".into(), album_artist: "AA".into(),
+            track_number: 2, track_total: 7, disc_number: 1, disc_total: 2,
+            release_date: "2018-11-05".into(), copyright: "C".into(), isrc: "ISRC1".into(),
+            share_url: "https://tidal.com/browse/track/1".into(), artwork_url: String::new(),
+            lyrics: "L".into(),
+        };
+        let rg = super::TidalReplayGain { album_gain: Some(-12.0), album_peak: Some(0.999817), track_gain: Some(-11.5), track_peak: Some(0.5) };
+        let tags: std::collections::HashMap<_, _> = super::tidal_tag_pairs(&meta, rg, false).into_iter().collect();
+        assert_eq!(tags.get("TITLE").map(String::as_str), Some("T"));
+        assert_eq!(tags.get("ALBUMARTIST").map(String::as_str), Some("AA"));
+        assert_eq!(tags.get("TRACKNUMBER").map(String::as_str), Some("2"));
+        assert_eq!(tags.get("TRACKTOTAL").map(String::as_str), Some("7"));
+        assert_eq!(tags.get("DISCTOTAL").map(String::as_str), Some("2"));
+        assert_eq!(tags.get("DATE").map(String::as_str), Some("2018-11-05"));
+        assert_eq!(tags.get("LYRICS").map(String::as_str), Some("L"));
+        assert_eq!(tags.get("REPLAYGAIN_ALBUM_GAIN").map(String::as_str), Some("-12"));
+        assert_eq!(tags.get("REPLAYGAIN_ALBUM_PEAK").map(String::as_str), Some("0.999817"));
+        assert_eq!(tags.get("REPLAYGAIN_TRACK_GAIN").map(String::as_str), Some("-11.5"));
     }
 }

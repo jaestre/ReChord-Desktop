@@ -965,7 +965,9 @@ pub fn probe_audio_file(path: &Path, id: &str) -> TrackEntry {
     entry
 }
 
-pub fn extract_cover_art_bytes(path: &Path) -> Option<Vec<u8>> {
+/// Embedded cover art only (DSD, FLAC PICTURE/Vorbis, MP4 covr, MP3 APIC, ...).
+/// Never falls back to sibling image files.
+pub fn extract_embedded_cover_art_bytes(path: &Path) -> Option<Vec<u8>> {
     if crate::audio::dsd::is_dsd_path(path) {
         if let Ok(info) = crate::audio::dsd::probe_dsd_file(path) {
             if let Some(art) = info.metadata.cover_bytes {
@@ -999,7 +1001,12 @@ pub fn extract_cover_art_bytes(path: &Path) -> Option<Vec<u8>> {
             }
         }
     }
+    None
+}
 
+/// Folder-level artwork fallback (`cover.jpg`, `folder.jpg`, ...). Lowest
+/// priority: a track's embedded art and its TIDAL/YouTube `cover_url` win.
+pub fn extract_folder_cover_art_bytes(path: &Path) -> Option<Vec<u8>> {
     if let Some(dir) = path.parent() {
         for candidate in ["cover.jpg", "cover.png", "folder.jpg", "folder.png", "front.jpg"] {
             let p: PathBuf = dir.join(candidate);
@@ -1011,6 +1018,10 @@ pub fn extract_cover_art_bytes(path: &Path) -> Option<Vec<u8>> {
         }
     }
     None
+}
+
+pub fn extract_cover_art_bytes(path: &Path) -> Option<Vec<u8>> {
+    extract_embedded_cover_art_bytes(path).or_else(|| extract_folder_cover_art_bytes(path))
 }
 
 // ===========================================================================
