@@ -1513,14 +1513,17 @@ fn draw_player_chrome_and_text(fg: &mut RgbaImage, req: &SnippetExportRequest) {
         draw_text_line(fg, &stack_reg, &preview, left_x, 1684.0, 24.0, max_meta_w, white_hi, false);
     }
 
-    // 3. Clean Horizontal Playback Seek Bar (standardized at y=1746)
-    let seek_y = 1746.0f32;
-    let seek_l = 56.0f32;
-    let seek_r = 1024.0f32;
-    draw_aa_segment(fg, seek_l, seek_y, seek_r, seek_y, 6.0, Rgba([120, 130, 146, 105]));
-    let knob_x = seek_l + (seek_r - seek_l) * req.progress_01.clamp(0.08, 0.92);
-    draw_aa_segment(fg, seek_l, seek_y, knob_x, seek_y, 6.0, Rgba([244, 246, 250, 242]));
-    draw_aa_disc(fg, knob_x, seek_y, 12.0, Rgba([252, 253, 255, 255]));
+    // 3. Clean Horizontal Playback Seek Bar (standardized at y=1746).
+    // The Speaker story animates its seek bar per frame from export_fast_animated_speaker_story_mp4.
+    if req.frame_style != SnippetFrameStyle::Speaker {
+        let seek_y = 1746.0f32;
+        let seek_l = 56.0f32;
+        let seek_r = 1024.0f32;
+        draw_aa_segment(fg, seek_l, seek_y, seek_r, seek_y, 6.0, Rgba([120, 130, 146, 105]));
+        let knob_x = seek_l + (seek_r - seek_l) * req.progress_01.clamp(0.08, 0.92);
+        draw_aa_segment(fg, seek_l, seek_y, knob_x, seek_y, 6.0, Rgba([244, 246, 250, 242]));
+        draw_aa_disc(fg, knob_x, seek_y, 12.0, Rgba([252, 253, 255, 255]));
+    }
 
     // 4. Centered ReChord Rounded-Square Badge + Wordmark at Bottom (standardized at y=1838)
     let brand_y = 1838.0f32;
@@ -2479,6 +2482,52 @@ fn export_fast_animated_speaker_story_mp4(
         });
     }
 
+    // Pre-render the animated seek-bar overlay so it moves with the ring-arc progress
+    // (previously it was baked once into the static chrome with a frozen knob).
+    const SK_N: usize = 64;
+    const SK_X0: usize = 40;
+    const SK_Y0: usize = 1730;
+    const SK_PW: usize = 1000;
+    const SK_PH: usize = 32;
+    let (seek_l, seek_r, seek_y) = (56.0f32, 1024.0f32, 1746.0f32);
+    let mut seek_y_patches: Vec<Vec<u8>> = Vec::with_capacity(SK_N);
+    let mut seek_uv_patches: Vec<Vec<(u8, u8)>> = Vec::with_capacity(SK_N);
+    for bi in 0..SK_N {
+        let prog_b = bi as f32 / (SK_N - 1) as f32;
+        let mut patch = RgbaImage::from_pixel(SK_PW as u32, SK_PH as u32, Rgba([0, 0, 0, 255]));
+        for ry in 0..SK_PH {
+            for rx in 0..SK_PW {
+                let o = ((SK_Y0 + ry) * w_usize + (SK_X0 + rx)) * 3;
+                patch.put_pixel(rx as u32, ry as u32, Rgba([base_rgb[o], base_rgb[o + 1], base_rgb[o + 2], 255]));
+            }
+        }
+        let (ox, oy) = (SK_X0 as f32, SK_Y0 as f32);
+        draw_aa_segment(&mut patch, seek_l - ox, seek_y - oy, seek_r - ox, seek_y - oy, 6.0, Rgba([120, 130, 146, 105]));
+        let knob_x = seek_l + (seek_r - seek_l) * prog_b.clamp(0.08, 0.92);
+        draw_aa_segment(&mut patch, seek_l - ox, seek_y - oy, knob_x - ox, seek_y - oy, 6.0, Rgba([244, 246, 250, 242]));
+        draw_aa_disc(&mut patch, knob_x - ox, seek_y - oy, 12.0, Rgba([252, 253, 255, 255]));
+        let mut yp = vec![0u8; SK_PW * SK_PH];
+        for ry in 0..SK_PH {
+            for rx in 0..SK_PW {
+                let p = patch.get_pixel(rx as u32, ry as u32);
+                yp[ry * SK_PW + rx] = rgb_to_y_u8(p[0] as i32, p[1] as i32, p[2] as i32);
+            }
+        }
+        let mut uvp = vec![(0u8, 0u8); (SK_PW / 2) * (SK_PH / 2)];
+        for ry in (0..SK_PH).step_by(2) {
+            for rx in (0..SK_PW).step_by(2) {
+                let mut acc = [0u32; 3];
+                for (dy, dx) in [(0usize, 0usize), (0, 1), (1, 0), (1, 1)] {
+                    let p = patch.get_pixel((rx + dx) as u32, (ry + dy) as u32);
+                    acc[0] += p[0] as u32; acc[1] += p[1] as u32; acc[2] += p[2] as u32;
+                }
+                uvp[(ry / 2) * (SK_PW / 2) + rx / 2] = rgb_to_uv_u8((acc[0] >> 2) as i32, (acc[1] >> 2) as i32, (acc[2] >> 2) as i32);
+            }
+        }
+        seek_y_patches.push(yp);
+        seek_uv_patches.push(uvp);
+    }
+
     // Pre-bake 16 quantized cone excursion sprites + compact radial index map (`r_idx_map`) for 0-transcendental boom overlay!
     let max_r_px = half_q * 0.905;
     let bx0 = ((((cx - max_r_px).floor() as i32).max(0) as usize) & !1).min(w_usize - 2);
@@ -2505,13 +2554,8 @@ fn export_fast_animated_speaker_story_mp4(
         }
     }
     let mut r_norm_lut = [0.0f32; RAD_LUT_N];
-    let mut rclip_lut = [0.0f32; RAD_LUT_N];
     for i in 0..RAD_LUT_N {
-        let rn = (i as f32 / (RAD_LUT_N - 1) as f32) * MAX_RN;
-        r_norm_lut[i] = rn;
-        let ti = ((rn - 0.320) / 0.020).clamp(0.0, 1.0);
-        let to = ((0.610 - rn) / (0.610 - 0.530)).clamp(0.0, 1.0);
-        rclip_lut[i] = (ti * ti * (3.0 - 2.0 * ti)) * (to * to * (3.0 - 2.0 * to));
+        r_norm_lut[i] = (i as f32 / (RAD_LUT_N - 1) as f32) * MAX_RN;
     }
 
     let max_sx = (STORY_WIDTH - 2) as i32;
@@ -2660,36 +2704,101 @@ fn export_fast_animated_speaker_story_mp4(
     let fps = 24u32;
     let total_frames = (dur * fps) as usize;
     let dt = 1.0_f32 / fps as f32;
-    let mut bass_env = 0.0_f32;
+    // Faithful port of SpeakerEngine::update_physics_with_audio (speaker_renderer.rs):
+    // 4-band cone drive, lagging dust-cap spring, adaptive onset-flux ring pool.
+    let mut cone_env = 0.0_f32;
+    let mut cone_vel = 0.0_f32;
+    let mut cap_env = 0.0_f32;
+    let mut cap_vel = 0.0_f32;
+    let mut band_prev = [0.0_f32; 4];
+    let mut band_baselines = [0.0_f32; 4];
+    let mut band_cooldowns = [0.0_f32; 4];
+    let mut ring_pool = [(-1.0_f32, 0.0_f32); 3];
+    let mut ring_durations = [0.1_f32; 3];
+    let mut phase = 0.0_f32;
     let mut states = Vec::with_capacity(total_frames);
     for f_idx in 0..total_frames {
         let t_clip = f_idx as f32 * dt;
         let pos_secs = clamped_start as f32 + t_clip;
-        let (boom_p, boom_s) = if let Some(ref bt) = beat_profile {
-            let raw_bass = bt.sample_bass(pos_secs);
-            let shaped = if raw_bass < 0.07 { 0.0 } else { ((raw_bass - 0.07) / 0.93).powf(1.25).clamp(0.0, 1.0) };
-            let (age, period) = bt.recent_beat_age(pos_secs).unwrap_or_else(|| {
-                let p = (60.0 / bt.bpm.clamp(70.0, 172.0)).clamp(0.35, 0.85);
-                (pos_secs % p, p)
-            });
-            let wave_dur = (period * 0.82).clamp(0.28, 0.56);
-            let kick = if age < 0.055 { (age / 0.055).powf(0.6) } else { (-((age - 0.055) / (period * 0.42).max(0.14)) * 2.8).exp() };
-            let target = (shaped * 0.65 + kick * (0.35 + 0.35 * shaped)).clamp(0.0, 1.0);
-            let rate = if target > bass_env { 30.0 } else { 12.0 };
-            bass_env += (target - bass_env) * (dt * rate).min(1.0);
-            if age <= wave_dur {
-                let wp = (age / wave_dur).clamp(0.0, 1.0);
-                (wp, ((wp / 0.10).min(1.0) * (1.0 - ((wp - 0.24) / 0.76).max(0.0)).powf(1.35) * (0.55 + 0.45 * shaped)).clamp(0.0, 1.0))
-            } else { (-1.0, 0.0) }
+        phase = (phase + dt) % 1000.0;
+        let (e_sub, e_midb, e_mid, e_treb) = if let Some(ref bt) = beat_profile {
+            bt.sample_bands(pos_secs)
         } else {
             let period = 0.50_f32;
-            let bt = (t_clip % period) / period;
-            let target = if bt < 0.20 { (bt / 0.20).powf(0.65) } else if bt < 0.76 { (-((bt - 0.20) / 0.56) * 2.8).exp() } else { 0.0 };
-            bass_env += (target * 0.78 - bass_env) * (dt * if target > bass_env { 22.0 } else { 10.0 }).min(1.0);
-            if bt <= 0.80 { let wp = bt / 0.80; (wp, ((wp / 0.10).min(1.0) * (1.0 - ((wp - 0.24) / 0.76).max(0.0)).powf(1.35) * 0.65).clamp(0.0, 1.0)) } else { (-1.0, 0.0) }
+            let bt_p = (phase % period) / period;
+            let kick = if bt_p < 0.16 { bt_p / 0.16 } else { (-(bt_p - 0.16) * 4.2).exp() };
+            (kick * 0.72, kick * 0.85, 0.22 * (0.8 + 0.2 * (phase * 18.0).sin()), 0.18)
         };
+
+        // Bidirectional elastic-surround piston drive (matches speaker_renderer.rs).
+        let sub_drive = e_sub * (0.36 + 0.72 * (phase * 13.5).sin());
+        let midb_flux = e_midb - band_baselines[1] * 0.55;
+        let midb_drive = if midb_flux >= 0.0 { e_midb * 0.96 } else { e_midb * 0.35 - 0.52 * midb_flux.abs() };
+        let mid_drive = e_mid * 0.24 * (phase * 32.0).sin();
+        let treb_drive = e_treb * 0.04 * (phase * 72.0).sin();
+        let target = (sub_drive + midb_drive + mid_drive + treb_drive).clamp(-0.95, 1.15);
+
+        let h = dt * 0.25;
+        for _ in 0..4 {
+            let acc_c = 340.0 * (target - cone_env) - 19.5 * cone_vel;
+            cone_vel += acc_c * h;
+            cone_env = (cone_env + cone_vel * h).clamp(-0.95, 1.25);
+            let acc_d = 420.0 * (cone_env - cap_env) - 27.0 * cap_vel;
+            cap_vel += acc_d * h;
+            cap_env = (cap_env + cap_vel * h).clamp(-0.95, 1.25);
+        }
+
+        // Adaptive-baseline onset-flux ring pool (contained strictly inside middle of cone).
+        let energies = [e_sub, e_midb, e_mid, e_treb];
+        let base_rates = [3.5_f32, 4.8, 6.5, 8.5];
+        let flux_th = [0.16_f32, 0.14, 0.16, 0.18];
+        let exc_th = [0.26_f32, 0.18, 0.20, 0.22];
+        let min_e = [0.45_f32, 0.36, 0.35, 0.38];
+        let cd_sec = [0.50_f32, 0.24, 0.22, 0.18];
+        for b in 0..4 {
+            band_cooldowns[b] = (band_cooldowns[b] - dt).max(0.0);
+            let e = energies[b];
+            let flux = (e - band_prev[b]).max(0.0);
+            let excess = (e - band_baselines[b] * 1.18).max(0.0);
+            band_baselines[b] += (e - band_baselines[b]) * (dt * base_rates[b]).min(1.0);
+            band_prev[b] = e;
+            if band_cooldowns[b] <= 0.0 && flux > flux_th[b] && excess > exc_th[b] && e > min_e[b] {
+                let s = ((e - 0.32) / 0.68).clamp(0.0, 1.0);
+                let (rdur, peak_a) = match b {
+                    0 => (0.46, 0.20 + 0.14 * s),
+                    1 => (0.34 + 0.08 * s, 0.16 + 0.22 * s),
+                    2 => (0.26, 0.11 + 0.10 * s),
+                    _ => (0.18, 0.08 + 0.07 * s),
+                };
+                let mut slot = 0usize;
+                let mut best_p = -1.0_f32;
+                for i in 0..3 {
+                    if ring_pool[i].0 < 0.0 || ring_pool[i].0 > 1.0 { slot = i; break; }
+                    if ring_pool[i].0 > best_p { best_p = ring_pool[i].0; slot = i; }
+                }
+                ring_pool[slot] = (0.0, peak_a);
+                ring_durations[slot] = rdur;
+                band_cooldowns[b] = cd_sec[b];
+            }
+        }
+        let mut best_p = -1.0_f32;
+        let mut best_s = 0.0_f32;
+        for i in 0..3 {
+            if ring_pool[i].0 >= 0.0 {
+                ring_pool[i].0 += dt / ring_durations[i].max(0.05);
+                if ring_pool[i].0 > 1.0 {
+                    ring_pool[i].0 = -1.0;
+                    ring_pool[i].1 = 0.0;
+                } else {
+                    let wp = ring_pool[i].0;
+                    let env = (wp / 0.14).min(1.0) * (1.0 - wp).powf(1.40);
+                    let str_now = ring_pool[i].1 * env;
+                    if str_now > best_s { best_s = str_now; best_p = wp; }
+                }
+            }
+        }
         let prog = if req.track.duration_secs > 1.0 { (pos_secs / req.track.duration_secs as f32).clamp(0.0, 1.0) } else { (req.progress_01 + t_clip / 180.0).clamp(0.0, 1.0) };
-        states.push((bass_env, boom_p, boom_s, prog));
+        states.push((cone_env, best_p, best_s, prog));
     }
 
     let accent_rgb = req.accent_rgb;
@@ -2699,18 +2808,31 @@ fn export_fast_animated_speaker_story_mp4(
         let (u_pl, v_pl) = uv_pl.split_at_mut(uv_len);
         let lvl = (exc.clamp(0.0, 1.0) * (bank_levels - 1) as f32).round() as usize;
         let sp = &bank_rgb[lvl * sprite_bytes..(lvl + 1) * sprite_bytes];
+        // Live radii from the same quantized excursion the sprite was baked with,
+        // so the white boom ring always hugs the moving cone and dust cap.
+        let disp_q = lvl as f32 / (bank_levels - 1) as f32;
+        let cone_scale_q = 1.0 + 0.145 * (disp_q * 1.15).tanh();
+        let cap_scale_q = 1.0 + 0.140 * (disp_q * 1.15).tanh();
+        let r_cone_now_q = (0.708 * cone_scale_q).clamp(0.318 + 0.22, 0.868 - 0.044);
+        let r_dc_now_q = 0.318 * cap_scale_q;
 
-        let boom_on = (0.0..=1.0).contains(&bp) && bs > 0.002;
+        let boom_on = (0.0..=1.0).contains(&bp) && bs > 0.004;
         let mut boom_q8 = [0i32; RAD_LUT_N];
         if boom_on {
+            // Exact speaker_renderer.rs FRAG_SRC boom geometry (middle-cone contained).
+            let cone_span = (r_cone_now_q - r_dc_now_q).max(0.15);
             let ease = 1.0 - (1.0 - bp).powf(1.65);
-            let wr = 0.318 + (0.04 + ease * 0.44) * (0.708 - 0.318);
-            let sig = 0.021 + ease * 0.030;
-            let inv_c = 1.0 / (sig * 0.45);
-            let inv_h = 1.0 / (sig * 1.35);
+            let wr = r_dc_now_q + (0.04 + ease * 0.44) * cone_span;
+            let sig = 0.024 + ease * 0.016;
+            let smooth = |a: f32, b: f32, x: f32| { let t = ((x - a) / (b - a).max(1e-6)).clamp(0.0, 1.0); t * t * (3.0 - 2.0 * t) };
             for i in 0..RAD_LUT_N {
-                let dw = r_norm_lut[i] - wr;
-                let wa = (((-(dw * inv_c).powi(2)).exp() * 0.82 + (-(dw * inv_h).powi(2)).exp() * 0.19) * bs * rclip_lut[i]).clamp(0.0, 0.86);
+                let rn = r_norm_lut[i];
+                let dr = rn - wr;
+                let core = (-(dr / (sig * 0.50)).powi(2)).exp();
+                let halo = (-(dr / (sig * 1.45)).powi(2)).exp() * 0.36;
+                let in_clip = smooth(r_dc_now_q + 0.002, r_dc_now_q + 0.020, rn);
+                let mid_clip = 1.0 - smooth(r_dc_now_q + cone_span * 0.54, r_dc_now_q + cone_span * 0.72, rn);
+                let wa = ((core + halo) * bs * in_clip * mid_clip).clamp(0.0, 0.44);
                 boom_q8[i] = (wa * 256.0).round() as i32;
             }
         }
@@ -2800,6 +2922,22 @@ fn export_fast_animated_speaker_story_mp4(
                 let (uv_u, uv_v) = rgb_to_uv_u8((r00 + r10 + r01 + r11) >> 2, (g00 + g10 + g01 + g11) >> 2, (b00 + b10 + b01 + b11) >> 2);
                 u_pl[uvo + px / 2] = uv_u;
                 v_pl[uvo + px / 2] = uv_v;
+            }
+        }
+
+        // Animated seek bar: same progress as the ring arc.
+        let sk_bi = ((prog.clamp(0.0, 1.0) * (SK_N - 1) as f32).round() as usize).min(SK_N - 1);
+        let sk_y = &seek_y_patches[sk_bi];
+        for row in 0..SK_PH {
+            let dst = (SK_Y0 + row) * w_usize + SK_X0;
+            y_pl[dst..dst + SK_PW].copy_from_slice(&sk_y[row * SK_PW..(row + 1) * SK_PW]);
+        }
+        let sk_uv = &seek_uv_patches[sk_bi];
+        for urow in 0..(SK_PH / 2) {
+            let dst = ((SK_Y0 / 2) + urow) * (w_usize / 2) + (SK_X0 / 2);
+            for i in 0..(SK_PW / 2) {
+                u_pl[dst + i] = sk_uv[urow * (SK_PW / 2) + i].0;
+                v_pl[dst + i] = sk_uv[urow * (SK_PW / 2) + i].1;
             }
         }
     };
