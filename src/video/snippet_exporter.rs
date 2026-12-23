@@ -2531,7 +2531,7 @@ fn export_fast_animated_speaker_story_mp4(
                         let rn = dx.hypot(dy) / half_q;
                         let tf = ((0.868 - rn) / (0.868 - 0.708)).clamp(0.0, 1.0);
                         let fw = tf * tf * (3.0 - 2.0 * tf);
-                        let sc = (1.0 + 0.115 * exc * fw).max(0.78);
+                        let sc = if exc >= 0.0 { 1.0 + 0.145 * exc.tanh() } else { 1.0 + 0.082 * exc.tanh() };
                         let inv_sc = 1.0 / sc;
                         let sx = cx + dx * inv_sc - 0.5;
                         let sy = cy + dy * inv_sc - 0.5;
@@ -2681,7 +2681,7 @@ fn export_fast_animated_speaker_story_mp4(
         let mut boom_q8 = [0i32; RAD_LUT_N];
         if boom_on {
             let ease = 1.0 - (1.0 - bp).powf(1.65);
-            let wr = 0.318 * 0.98 + ease * (0.868 * 1.01 - 0.318 * 0.98);
+            let wr = 0.318 + (0.04 + ease * 0.44) * (0.708 - 0.318);
             let sig = 0.021 + ease * 0.030;
             let inv_c = 1.0 / (sig * 0.45);
             let inv_h = 1.0 / (sig * 1.35);

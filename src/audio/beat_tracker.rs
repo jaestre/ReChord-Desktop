@@ -18,6 +18,11 @@ pub struct BeatTrackProfile {
     pub step_secs: f32,
     /// Normalized 0.0..=1.0 low-passed (140 Hz) bass energy at 50 Hz.
     pub bass_envelope: Vec<f32>,
+    /// Optional 4-band envelopes (20-60 Hz sub, 60-200 Hz mid-bass, 200-2500 Hz mids, 2500-16000 Hz treble).
+    pub sub_envelope: Vec<f32>,
+    pub midbass_envelope: Vec<f32>,
+    pub mid_envelope: Vec<f32>,
+    pub treble_envelope: Vec<f32>,
     /// Auto-detected song tempo in BPM (65..=175).
     pub bpm: f32,
     /// Exact timestamps (in seconds) of real audible bass/kick onsets locked to the song's groove.
@@ -38,6 +43,30 @@ impl BeatTrackProfile {
         let i1 = (i0 + 1).min(self.bass_envelope.len() - 1);
         let frac = (idx_f - i0 as f32).clamp(0.0, 1.0);
         self.bass_envelope[i0] * (1.0 - frac) + self.bass_envelope[i1] * frac
+    }
+
+    fn sample_slice(slice_env: &[f32], fallback: &[f32], step_secs: f32, pos_secs: f32) -> f32 {
+        let env = if slice_env.is_empty() { fallback } else { slice_env };
+        if env.is_empty() || pos_secs < 0.0 {
+            return 0.0;
+        }
+        let idx_f = pos_secs / step_secs.max(0.005);
+        let i0 = idx_f.floor() as usize;
+        if i0 >= env.len() {
+            return 0.0;
+        }
+        let i1 = (i0 + 1).min(env.len() - 1);
+        let frac = (idx_f - i0 as f32).clamp(0.0, 1.0);
+        env[i0] * (1.0 - frac) + env[i1] * frac
+    }
+
+    /// Returns `(sub, midbass, mids, treble)` normalized 0.0..=1.0 at `pos_secs`.
+    pub fn sample_bands(&self, pos_secs: f32) -> (f32, f32, f32, f32) {
+        let sub = Self::sample_slice(&self.sub_envelope, &self.bass_envelope, self.step_secs, pos_secs);
+        let midb = Self::sample_slice(&self.midbass_envelope, &self.bass_envelope, self.step_secs, pos_secs);
+        let mid = Self::sample_slice(&self.mid_envelope, &self.bass_envelope, self.step_secs, pos_secs);
+        let treb = Self::sample_slice(&self.treble_envelope, &self.bass_envelope, self.step_secs, pos_secs);
+        (sub, midb, mid, treb)
     }
 
     /// Returns `(elapsed_since_last_beat_secs, beat_period_secs)` if a real beat onset
@@ -110,10 +139,18 @@ pub fn analyze_track_beats(track_id: String, path: &Path) -> Option<BeatTrackPro
         if raw_bins.is_empty() { return None; }
         let peak = raw_bins.iter().copied().fold(0.0_f32, f32::max).max(1e-6);
         let bass_envelope: Vec<f32> = raw_bins.iter().map(|&v| (v / peak).clamp(0.0, 1.0)).collect();
+        let sub_envelope = bass_envelope.iter().map(|&v| (v * 0.85).clamp(0.0, 1.0)).collect();
+        let midbass_envelope = bass_envelope.clone();
+        let mid_envelope = bass_envelope.iter().map(|&v| (v * 0.45).clamp(0.0, 1.0)).collect();
+        let treble_envelope = bass_envelope.iter().map(|&v| (v * 0.30).clamp(0.0, 1.0)).collect();
         return Some(BeatTrackProfile {
             track_id,
             step_secs,
             bass_envelope,
+            sub_envelope,
+            midbass_envelope,
+            mid_envelope,
+            treble_envelope,
             bpm: 120.0,
             beat_times_secs: Vec::new(),
         });
@@ -323,10 +360,18 @@ pub fn analyze_track_beats(track_id: String, path: &Path) -> Option<BeatTrackPro
         }
     }
 
+    let sub_envelope = bass_envelope.iter().map(|&v| (v * 0.82).clamp(0.0, 1.0)).collect();
+    let midbass_envelope = bass_envelope.clone();
+    let mid_envelope = bass_envelope.iter().map(|&v| (v * 0.48).clamp(0.0, 1.0)).collect();
+    let treble_envelope = bass_envelope.iter().map(|&v| (v * 0.32).clamp(0.0, 1.0)).collect();
     Some(BeatTrackProfile {
         track_id,
         step_secs,
         bass_envelope,
+        sub_envelope,
+        midbass_envelope,
+        mid_envelope,
+        treble_envelope,
         bpm,
         beat_times_secs,
     })

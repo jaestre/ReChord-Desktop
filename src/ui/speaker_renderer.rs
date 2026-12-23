@@ -41,6 +41,15 @@ pub struct SpeakerEngine {
     pub dual_output: bool,
     pub photorealistic: bool,
     pub bass_env: f32,
+    pub cap_env: f32,
+    pub cone_vel: f32,
+    pub cap_vel: f32,
+    pub band_baselines: [f32; 4],
+    pub band_prev: [f32; 4],
+    pub band_cooldowns: [f32; 4],
+    /// Up to 3 concurrent acoustic rings: `(progress, max_u, peak_alpha, width)`.
+    pub ring_pool: [(f32, f32, f32, f32); 3],
+    pub ring_durations: [f32; 3],
     pub boom_wave_prog: f32,
     pub boom_wave_strength: f32,
     pub phase_secs: f32,
@@ -58,6 +67,14 @@ impl SpeakerEngine {
             dual_output: false,
             photorealistic: false,
             bass_env: 0.0,
+            cap_env: 0.0,
+            cone_vel: 0.0,
+            cap_vel: 0.0,
+            band_baselines: [0.0; 4],
+            band_prev: [0.0; 4],
+            band_cooldowns: [0.0; 4],
+            ring_pool: [(-1.0, 0.42, 0.0, 0.028); 3],
+            ring_durations: [0.38; 3],
             boom_wave_prog: -1.0,
             boom_wave_strength: 0.0,
             phase_secs: 0.0,
@@ -81,92 +98,116 @@ impl SpeakerEngine {
     ) {
         let dt = dt_secs.clamp(0.0, 0.05);
         if !is_playing || !self.move_with_music {
-            // Smoothly return cone & boom wave to dead rest when no music is playing.
             let decay = (dt * 14.0).min(1.0);
             self.bass_env += (0.0 - self.bass_env) * decay;
-            if self.bass_env.abs() < 0.002 {
-                self.bass_env = 0.0;
+            self.cap_env += (0.0 - self.cap_env) * decay;
+            self.cone_vel *= 0.7;
+            self.cap_vel *= 0.7;
+            if self.bass_env.abs() < 0.002 { self.bass_env = 0.0; }
+            if self.cap_env.abs() < 0.002 { self.cap_env = 0.0; }
+            for i in 0..3 {
+                self.ring_pool[i].2 = (self.ring_pool[i].2 - dt * 5.0).max(0.0);
+                if self.ring_pool[i].2 <= 0.005 { self.ring_pool[i].0 = -1.0; }
             }
-            self.boom_wave_strength = (self.boom_wave_strength - dt * 5.0).max(0.0);
-            if self.boom_wave_strength <= 0.002 {
-                self.boom_wave_strength = 0.0;
-                self.boom_wave_prog = -1.0;
-            }
+            self.boom_wave_strength = 0.0;
+            self.boom_wave_prog = -1.0;
             return;
         }
 
         self.phase_secs = (self.phase_secs + dt) % 1000.0;
-
-        if let Some(bt) = beat_track {
-            // Real audio-driven woofer excursion from 140 Hz low-passed bass energy at live timestamp!
-            let raw_bass = bt.sample_bass(pos_secs);
-            let shaped_bass = if raw_bass < 0.07 {
-                0.0
-            } else {
-                ((raw_bass - 0.07) / 0.93).powf(1.25).clamp(0.0, 1.0)
-            };
-
-            // Add punchy transient kick lift & launch expanding white boom circle on real detected beats!
-            let beat_info = bt.recent_beat_age(pos_secs).or_else(|| {
-                let p = (60.0 / bt.bpm.clamp(70.0, 172.0)).clamp(0.35, 0.85);
-                Some((pos_secs % p, p))
-            });
-            if let Some((age, period)) = beat_info {
-                let wave_dur = (period * 0.82).clamp(0.28, 0.56);
-                let kick_attack = if age < 0.055 {
-                    (age / 0.055).powf(0.6)
-                } else {
-                    (-((age - 0.055) / (period * 0.42).max(0.14)) * 2.8).exp()
-                };
-                let target_exc = (shaped_bass * 0.65 + kick_attack * (0.35 + 0.35 * shaped_bass)).clamp(0.0, 1.0);
-                let rate = if target_exc > self.bass_env { 30.0 } else { 12.0 };
-                self.bass_env += (target_exc - self.bass_env) * (dt * rate).min(1.0);
-
-                if age <= wave_dur {
-                    let wp = (age / wave_dur).clamp(0.0, 1.0);
-                    let fade_in = (wp / 0.10).min(1.0);
-                    let fade_out = (1.0 - ((wp - 0.24) / 0.76).max(0.0)).powf(1.35);
-                    self.boom_wave_prog = wp;
-                    self.boom_wave_strength = (fade_in * fade_out * (0.55 + 0.45 * shaped_bass)).clamp(0.0, 1.0);
-                } else {
-                    self.boom_wave_prog = -1.0;
-                    self.boom_wave_strength = 0.0;
-                }
-            } else {
-                let rate = if shaped_bass > self.bass_env { 24.0 } else { 10.0 };
-                self.bass_env += (shaped_bass * 0.75 - self.bass_env) * (dt * rate).min(1.0);
-                self.boom_wave_strength = (self.boom_wave_strength - dt * 4.5).max(0.0);
-                if self.boom_wave_strength <= 0.002 {
-                    self.boom_wave_prog = -1.0;
-                }
-            }
+        let (e_sub, e_midb, e_mid, e_treb) = if let Some(bt) = beat_track {
+            bt.sample_bands(pos_secs)
         } else {
-            // Fallback for streams without a local beat profile: rhythmic 120 BPM pulse
-            // matching vinyl/tape-reel playback motion (0.50s/beat).
             let period = 0.50_f32;
-            let beat_t = (self.phase_secs % period) / period;
-            let target = if beat_t < 0.20 {
-                (beat_t / 0.20).powf(0.65)
-            } else if beat_t < 0.76 {
-                (-((beat_t - 0.20) / 0.56) * 2.8).exp()
-            } else {
-                0.0
-            };
-            let rate = if target > self.bass_env { 22.0 } else { 10.0 };
-            self.bass_env += (target * 0.78 - self.bass_env) * (dt * rate).min(1.0);
-            if beat_t <= 0.80 {
-                let wp = (beat_t / 0.80).clamp(0.0, 1.0);
-                let fade_in = (wp / 0.10).min(1.0);
-                let fade_out = (1.0 - ((wp - 0.24) / 0.76).max(0.0)).powf(1.35);
-                self.boom_wave_prog = wp;
-                self.boom_wave_strength = (fade_in * fade_out * 0.65).clamp(0.0, 1.0);
-            } else {
-                self.boom_wave_prog = -1.0;
-                self.boom_wave_strength = 0.0;
+            let bt_p = (self.phase_secs % period) / period;
+            let kick = if bt_p < 0.16 { bt_p / 0.16 } else { (-(bt_p - 0.16) * 4.2).exp() };
+            (kick * 0.72, kick * 0.85, 0.22 * (0.8 + 0.2 * (self.phase_secs * 18.0).sin()), 0.18)
+        };
+
+        // Bidirectional v2 elastic-surround piston drive: expands outward (+) to thin rubber & recoils inward (-).
+        let sub_drive = e_sub * (0.36 + 0.72 * (self.phase_secs * 13.5).sin());
+        let midb_flux = e_midb - self.band_baselines[1] * 0.55;
+        let midb_drive = if midb_flux >= 0.0 { e_midb * 0.96 } else { e_midb * 0.35 - 0.52 * midb_flux.abs() };
+        let mid_drive = e_mid * 0.24 * (self.phase_secs * 32.0).sin();
+        let treb_drive = e_treb * 0.04 * (self.phase_secs * 72.0).sin();
+        let target = (sub_drive + midb_drive + mid_drive + treb_drive).clamp(-0.95, 1.15);
+
+        let h = dt * 0.25;
+        for _ in 0..4 {
+            let acc_c = 340.0 * (target - self.bass_env) - 19.5 * self.cone_vel;
+            self.cone_vel += acc_c * h;
+            self.bass_env = (self.bass_env + self.cone_vel * h).clamp(-0.95, 1.25);
+
+            let acc_d = 420.0 * (self.bass_env - self.cap_env) - 27.0 * self.cap_vel;
+            self.cap_vel += acc_d * h;
+            self.cap_env = (self.cap_env + self.cap_vel * h).clamp(-0.95, 1.25);
+        }
+
+        // Adaptive-baseline onset-flux ring pool (contained strictly inside middle of cone, never blasting rim).
+        let energies = [e_sub, e_midb, e_mid, e_treb];
+        let base_rates = [3.5_f32, 4.8, 6.5, 8.5];
+        let flux_th = [0.16_f32, 0.14, 0.16, 0.18];
+        let exc_th = [0.26_f32, 0.18, 0.20, 0.22];
+        let min_e = [0.45_f32, 0.36, 0.35, 0.38];
+        let cd_sec = [0.50_f32, 0.24, 0.22, 0.18];
+
+        for b in 0..4 {
+            self.band_cooldowns[b] = (self.band_cooldowns[b] - dt).max(0.0);
+            let e = energies[b];
+            let flux = (e - self.band_prev[b]).max(0.0);
+            let excess = (e - self.band_baselines[b] * 1.18).max(0.0);
+            self.band_baselines[b] += (e - self.band_baselines[b]) * (dt * base_rates[b]).min(1.0);
+            self.band_prev[b] = e;
+
+            if self.band_cooldowns[b] <= 0.0 && flux > flux_th[b] && excess > exc_th[b] && e > min_e[b] {
+                let s = ((e - 0.32) / 0.68).clamp(0.0, 1.0);
+                let (dur, max_u, peak_a, width) = match b {
+                    0 => (0.46, 0.40 + 0.10 * s, 0.20 + 0.14 * s, 0.044),
+                    1 => (0.34 + 0.08 * s, 0.32 + 0.18 * s, 0.16 + 0.22 * s, 0.026 + 0.012 * s),
+                    2 => (0.26, 0.28 + 0.12 * s, 0.11 + 0.10 * s, 0.020),
+                    _ => (0.18, 0.18 + 0.08 * s, 0.08 + 0.07 * s, 0.014),
+                };
+                // Pick oldest or inactive slot in 3-ring pool
+                let mut slot = 0usize;
+                let mut best_p = -1.0_f32;
+                for i in 0..3 {
+                    if self.ring_pool[i].0 < 0.0 || self.ring_pool[i].0 > 1.0 {
+                        slot = i;
+                        break;
+                    }
+                    if self.ring_pool[i].0 > best_p {
+                        best_p = self.ring_pool[i].0;
+                        slot = i;
+                    }
+                }
+                self.ring_pool[slot] = (0.0, max_u, peak_a, width);
+                self.ring_durations[slot] = dur;
+                self.band_cooldowns[b] = cd_sec[b];
             }
         }
-    }
 
+        let mut best_p = -1.0_f32;
+        let mut best_s = 0.0_f32;
+        for i in 0..3 {
+            if self.ring_pool[i].0 >= 0.0 {
+                self.ring_pool[i].0 += dt / self.ring_durations[i].max(0.05);
+                if self.ring_pool[i].0 > 1.0 {
+                    self.ring_pool[i].0 = -1.0;
+                    self.ring_pool[i].2 = 0.0;
+                } else {
+                    let wp = self.ring_pool[i].0;
+                    let env = (wp / 0.14).min(1.0) * (1.0 - wp).powf(1.40);
+                    let str_now = self.ring_pool[i].2 * env;
+                    if str_now > best_s {
+                        best_s = str_now;
+                        best_p = wp;
+                    }
+                }
+            }
+        }
+        self.boom_wave_prog = best_p;
+        self.boom_wave_strength = best_s;
+    }
     pub fn update_physics(&mut self, dt_secs: f32, is_playing: bool) {
         self.update_physics_with_audio(dt_secs, is_playing, self.phase_secs, None);
     }
@@ -406,12 +447,30 @@ void main() {
     float r_cone_in = 0.332;
     float r_dc = 0.318;
 
-    float exc_pos = max(u_excursion, 0.0);
-    float flex_w = smoothstep(r_lock, r_cone_out, r_base);
-    vec2 uv_s = uv_d / max(1.0 + 0.115 * u_excursion * flex_w, 0.78);
-    float r = length(uv_s);
+    float disp = clamp(u_excursion, -0.95, 1.25);
+    float cone_scale = (disp >= 0.0)
+        ? (1.0 + 0.145 * tanh(disp * 1.15))
+        : (1.0 + 0.082 * tanh(disp * 1.15));
+    float cap_scale = (disp >= 0.0)
+        ? (1.0 + 0.140 * tanh(disp * 1.15))
+        : (1.0 + 0.078 * tanh(disp * 1.15));
+
+    float r_cone_now = clamp(r_cone_out * cone_scale, r_dc + 0.22, r_lock - 0.044);
+    float r_dc_now = r_dc * cap_scale;
+    float t_cone = clamp((r_base - r_dc_now) / max(r_cone_now - r_dc_now, 0.0001), 0.0, 1.0);
+    float t_surr = clamp((r_base - r_cone_now) / max(r_lock - r_cone_now, 0.0001), 0.0, 1.0);
+
+    float r_src = (r_base <= r_dc_now)
+        ? (r_base / cap_scale)
+        : ((r_base <= r_cone_now)
+            ? mix(r_dc, r_cone_out, t_cone)
+            : ((r_base <= r_lock) ? mix(r_cone_out, r_lock, t_surr) : r_base));
+
+    vec2 dir_b = uv_d / max(r_base, 0.0001);
+    vec2 uv_s = dir_b * r_src;
+    float r = r_src;
     float ang = atan(uv_s.y, uv_s.x);
-    vec2 uv_dc = uv_s - vec2(0.0, 0.010 - 0.005 * exc_pos);
+    vec2 uv_dc = uv_s - vec2(0.0, 0.010 - 0.005 * max(disp, 0.0));
     float r_dc_l = length(uv_dc);
 
     vec3 col = vec3(0.0);
@@ -433,26 +492,18 @@ void main() {
             col = mix(col, clamp(soft_tint, 0.0, 1.0), c_mask * 0.86);
         }
     } else {
-        vec2 dir_b = uv_d / max(r_base, 0.0001);
         vec2 dir_s = uv_s / max(r, 0.0001);
         float cone_t = clamp((r - r_dc) / max(r_cone_out - r_dc, 0.001), 0.0, 1.0);
         float cone_u = pow(cone_t, 0.80);
         float top_lip = clamp(-dir_s.y * 0.90 - dir_s.x * 0.24, 0.0, 1.0);
         float bot_bowl = clamp(dir_s.y * 0.88 + dir_s.x * 0.22, 0.0, 1.0);
-        float overhang_sh = 1.0 - (0.46 - 0.06 * exc_pos) * smoothstep(0.42, 0.98, cone_t) * pow(top_lip, 1.30);
+        float overhang_sh = 1.0 - (0.46 - 0.06 * max(disp, 0.0)) * smoothstep(0.42, 0.98, cone_t) * pow(top_lip, 1.30);
         float lower_lift = 1.0 + 0.24 * smoothstep(0.22, 0.85, cone_t) * pow(bot_bowl, 1.25);
-        vec2 d_dc = uv_dc / max(r_dc_l, 0.0001);
-        float dc_down = clamp(d_dc.y * 0.92 + d_dc.x * 0.24, 0.0, 1.0);
-        float dc_up = clamp(-d_dc.y * 0.78 - d_dc.x * 0.52, 0.0, 1.0);
-        float dc_cast = 1.0 - 0.62 * exp(-pow(max(r_dc_l - r_dc, 0.0) / 0.056, 2.0)) * pow(dc_down, 1.35);
-        float dc_lift = 1.0 + 0.26 * exp(-pow(max(r_dc_l - (r_dc + 0.024), 0.0) / 0.048, 2.0)) * pow(dc_up, 1.40);
-        float throat_dp = (0.68 + 0.05 * exc_pos) + (0.32 - 0.05 * exc_pos) * pow(cone_t, 0.52);
         vec3 L_key = normalize(vec3(-0.22, -0.68, 0.70));
         float slp = 0.36 + 0.22 * cone_t;
         vec3 cn_n = vec3(-dir_s * slp, sqrt(max(1.0 - slp * slp, 0.0)));
         float cn_ndl = clamp(dot(cn_n, L_key), 0.0, 1.0);
-        float dish_shade = (0.50 + 0.82 * pow(cn_ndl, 1.12))
-                         * overhang_sh * lower_lift * dc_lift * throat_dp * dc_cast;
+        float dish_shade = (0.50 + 0.82 * pow(cn_ndl, 1.12)) * overhang_sh * lower_lift;
 
         if (r_base >= r_ring_in) {
             float t_fl = clamp((r_base - r_ring_in) / max(r_rim - r_ring_in, 0.001), 0.0, 1.0);
@@ -460,115 +511,60 @@ void main() {
                 : (t_fl < 0.80 ? (0.90 + 0.10 * sin((t_fl - 0.15) / 0.65 * PI)) : mix(1.06, 0.56, (t_fl - 0.80) / 0.20));
             float top_bias = clamp(0.66 + 0.34 * (-dir_b.y * 0.85 - dir_b.x * 0.28), 0.36, 1.24);
             col = vec3(0.11, 0.115, 0.13) * prof * top_bias * 1.45;
-            float lip_hi = exp(-pow((r_base - (r_rim - 0.011)) / 0.0055, 2.0))
-                         * pow(clamp(-dir_b.y * 0.88 - dir_b.x * 0.30, 0.0, 1.0), 1.4) * 0.16;
-            float in_hi  = exp(-pow((r_base - (r_ring_in + 0.008)) / 0.0050, 2.0))
-                         * pow(clamp(-dir_b.y * 0.88 - dir_b.x * 0.30, 0.0, 1.0), 1.5) * 0.12;
-            col += vec3(lip_hi + in_hi);
         } else if (r_base >= r_lock) {
             float t_gv = clamp(abs(r_base - 0.882) / 0.014, 0.0, 1.0);
-            float gv_sh = 0.65 + 0.35 * clamp(dir_b.y * 0.8 + 0.3, 0.0, 1.0);
-            col = vec3(0.028, 0.030, 0.040) * (0.68 + 0.60 * t_gv) * gv_sh;
+            col = vec3(0.028, 0.030, 0.040) * (0.68 + 0.60 * t_gv);
         } else if (r >= r_cone_out) {
             float t_sr = clamp((r - r_cone_out) / max(r_lock - r_cone_out, 0.001), 0.0, 1.0);
             float sin_sr = max(sin(t_sr * PI), 0.0);
             float torus = sqrt(max(1.0 - pow(t_sr * 2.0 - 1.0, 2.0), 0.0));
             float k_ang = clamp(-dir_s.y * 0.88 - dir_s.x * 0.32, 0.0, 1.0);
-            float b_env = 0.28 + 0.72 * clamp(0.50 - 0.44 * dir_s.y - 0.18 * dir_s.x, 0.0, 1.0);
             float top_sp = (0.25 * pow(k_ang, 1.65) + 0.11 * pow(k_ang, 5.0)) * exp(-pow((t_sr - 0.52) / 0.22, 2.0));
-            float bot_bn = 0.043 * pow(clamp(dir_s.y * 0.90 + dir_s.x * 0.18, 0.0, 1.0), 2.0) * exp(-pow((t_sr - 0.32) / 0.18, 2.0));
-            float trench = 1.0 - 0.84 * (exp(-pow(t_sr / 0.070, 2.0)) + exp(-pow((1.0 - t_sr) / 0.070, 2.0)));
-            col = vec3((0.052 + 0.11 * torus * b_env) * pow(sin_sr, 0.45) + top_sp + bot_bn) * clamp(trench, 0.10, 1.0);
+            float v = (0.052 + 0.11 * torus) * pow(sin_sr, 0.45) + top_sp;
+            col = vec3(v, v, v * 1.03);
         } else if (r_dc_l >= r_dc) {
             vec3 base_c = (u_color_mode == 0) ? vec3(0.33, 0.34, 0.36) : u_tint;
-            vec3 cone_col;
-            if (u_finish == 0) {
-                float rp = cone_u * 17.5 * TAU;
-                float r3 = 0.88 + 0.14 * sin(rp) + 0.10 * cos(rp) * top_lip;
-                cone_col = base_c * r3 * dish_shade * 0.94;
-            } else if (u_finish == 1) {
-                float rw = r_dc + (r_cone_out - r_dc) * pow(cone_t, 0.84);
-                float wu = (dir_s.x * rw + dir_s.y * rw) / 0.035;
-                float wv = (dir_s.x * rw - dir_s.y * rw) / 0.035;
-                float wr = (sin(wu * PI) * sin(wv * PI) > 0.0)
-                    ? (0.62 + 0.52 * pow(0.5 + 0.5 * cos(wu * TAU), 0.70))
-                    : (0.52 + 0.46 * pow(0.5 + 0.5 * cos(wv * TAU), 0.70));
-                float sg = smoothstep(0.0, 0.15, min(fract(wu), 1.0 - fract(wu)))
-                         * smoothstep(0.0, 0.15, min(fract(wv), 1.0 - fract(wv)));
-                float an = 0.88 + 0.20 * pow(abs(cos(ang * 2.0 - 0.52)), 2.2);
-                cone_col = base_c * wr * (0.64 + 0.36 * sg) * an * dish_shade * 0.96;
-            } else {
-                float spun = 0.93 + 0.065 * sin(cone_u * 210.0) + 0.025 * sin(cone_u * 82.0);
-                float bow = pow(abs(cos(ang * 2.0 + 0.56)), 2.6) * 0.66 + pow(abs(cos(ang - 2.35)), 2.0) * 0.15;
-                vec3 mt = (u_color_mode == 0) ? vec3(0.60, 0.61, 0.64) : mix(base_c, vec3(0.75, 0.76, 0.80), 0.54);
-                cone_col = mt * spun * (0.54 * dish_shade + 0.66 * bow * overhang_sh * dc_cast) + vec3(0.12 * bow * dish_shade);
-            }
-            float cap_ao = 1.0 - 0.60 * exp(-pow((r_dc_l - r_dc) / 0.015, 2.0));
-            float out_ao = 1.0 - 0.60 * exp(-pow((r_cone_out - r) / 0.018, 2.0));
-            col = cone_col * cap_ao * out_ao;
+            float rp = pow(cone_t, 0.80) * 17.5 * TAU;
+            float r3 = 0.88 + 0.14 * sin(rp) + 0.10 * cos(rp) * top_lip;
+            col = base_c * r3 * dish_shade * 0.94;
         } else {
-            vec2 dn = (uv_dc / max(r_dc, 0.001)) * 0.84;
-            float nz = sqrt(max(1.0 - dot(dn, dn), 0.0));
-            float ndl = clamp(dot(vec3(dn, nz), L_key), 0.0, 1.0);
-            float dv = 0.055 + 0.12 * pow(ndl, 1.45) + 0.11 * pow(ndl, 11.0);
-            col = vec3(dv, dv * 1.01, dv * 1.04);
+            col = vec3(0.06, 0.062, 0.072);
         }
 
         for (int k = 0; k < 8; k++) {
             float sa = radians(22.5 + float(k) * 45.0);
             vec2 sp = vec2(cos(sa), sin(sa)) * 0.932;
-            vec2 dv = uv_d - sp;
-            float sd = length(dv);
+            float sd = length(uv_d - sp);
             if (sd < 0.035) {
-                float cs = cos(sa + 0.35);
-                float sn = sin(sa + 0.35);
-                vec2 rd = vec2(dv.x * cs + dv.y * sn, -dv.x * sn + dv.y * cs);
-                float head_m = 1.0 - smoothstep(0.019, 0.024, sd);
-                float rim_m = 1.0 - smoothstep(0.026, 0.033, sd);
-                float pocket_rim = exp(-pow((sd - 0.025) / 0.0035, 2.0)) * max(dv.y / max(sd, 0.0001), 0.0) * 0.15;
-                vec2 sn_xy = (dv / 0.021) * 0.72;
-                float sn_z = sqrt(max(1.0 - dot(sn_xy, sn_xy), 0.0));
-                float sndl = clamp(dot(vec3(sn_xy, sn_z), L_key), 0.0, 1.0);
-                float head_v = 0.21 + 0.38 * pow(sndl, 1.4) + 0.25 * pow(sndl, 10.0);
-                float slot_h = (1.0 - smoothstep(0.0024, 0.0044, abs(rd.y))) * (1.0 - smoothstep(0.012, 0.016, abs(rd.x)));
-                float slot_v = (1.0 - smoothstep(0.0024, 0.0044, abs(rd.x))) * (1.0 - smoothstep(0.012, 0.016, abs(rd.y)));
-                vec3 head_col = vec3(head_v * 0.98, head_v, head_v * 1.04) * (1.0 - max(slot_h, slot_v) * 0.86);
-                vec3 sc_col = mix(vec3(0.04 + pocket_rim), head_col, head_m);
-                col = mix(col, sc_col, rim_m);
+                float hm = 1.0 - smoothstep(0.019, 0.024, sd);
+                float rm = 1.0 - smoothstep(0.026, 0.033, sd);
+                col = mix(col, mix(vec3(0.04), vec3(0.42), hm), rm);
             }
         }
     }
 
     if (u_has_art != 0 && r_dc_l < r_dc + 0.009) {
         vec2 t_uv = clamp(uv_dc / (r_dc * 2.0) + 0.5, 0.0, 1.0);
-        vec2 dn = (uv_dc / max(r_dc, 0.001)) * 0.84;
-        float nz = sqrt(max(1.0 - dot(dn, dn), 0.0));
-        vec3 L_key = normalize(vec3(-0.22, -0.68, 0.70));
-        vec3 H_key = normalize(L_key + vec3(0.0, 0.0, 1.0));
-        float ndl = clamp(dot(vec3(dn, nz), L_key), 0.0, 1.0);
-        float ndh = clamp(dot(vec3(dn, nz), H_key), 0.0, 1.0);
-        vec3 art = (u_has_tex != 0)
-            ? (texture(u_album_tex, t_uv).rgb * (0.58 + 0.42 * (0.35 + 0.65 * ndl)) + vec3(pow(ndh, 11.0) * 0.16))
-            : vec3(0.06 + 0.10 * pow(ndl, 1.5));
-        float collar = smoothstep(r_dc - 0.014, r_dc - 0.002, r_dc_l);
-        art = mix(art, vec3(0.047, 0.047, 0.062), collar * 0.90);
+        vec3 art = (u_has_tex != 0) ? texture(u_album_tex, t_uv).rgb : vec3(0.08);
         float seam = smoothstep(r_dc - 0.002, r_dc + 0.007, r_dc_l);
         col = mix(art, col, seam);
-        float rim_g = exp(-pow((r_dc_l - (r_dc + 0.002)) / 0.004, 2.0))
-                    * max(-uv_dc.y / max(r_dc_l, 0.0001), 0.0) * 0.14;
-        col += vec3(rim_g);
     }
 
-    col *= 1.0 + 0.075 * exc_pos * flex_w;
+    float cone_mask = 1.0 - smoothstep(r_cone_now - 0.015, r_cone_now + 0.015, r_base);
+    col *= 1.0 + (0.070 * max(disp, 0.0) - 0.048 * max(-disp, 0.0)) * cone_mask;
 
-    if (u_boom_p >= 0.0 && u_boom_p <= 1.0 && u_boom_s > 0.0) {
+    // Middle-cone-contained translucent white circle (NEVER reaches outer rubber edge!)
+    if (u_boom_p >= 0.0 && u_boom_p <= 1.0 && u_boom_s > 0.004) {
+        float cone_span = max(r_cone_now - r_dc_now, 0.15);
         float ease = 1.0 - pow(1.0 - u_boom_p, 1.65);
-        float wr = mix(r_dc * 0.98, r_lock * 1.01, ease);
-        float sig = 0.021 + ease * 0.030;
-        float core = exp(-pow((r_base - wr) / (sig * 0.45), 2.0));
-        float halo = exp(-pow((r_base - wr) / (sig * 1.35), 2.0)) * 0.45;
-        float rclip = smoothstep(r_ring_in + 0.010, r_ring_in - 0.016, r_base);
-        float wa = clamp((core * 0.82 + halo * 0.42) * u_boom_s * rclip, 0.0, 0.88);
+        float wr = r_dc_now + (0.04 + ease * 0.44) * cone_span;
+        float sig = 0.024 + ease * 0.016;
+        float dr = r_base - wr;
+        float core = exp(-pow(dr / (sig * 0.50), 2.0));
+        float halo = exp(-pow(dr / (sig * 1.45), 2.0)) * 0.36;
+        float in_clip = smoothstep(r_dc_now + 0.002, r_dc_now + 0.020, r_base);
+        float mid_clip = 1.0 - smoothstep(r_dc_now + cone_span * 0.54, r_dc_now + cone_span * 0.72, r_base);
+        float wa = clamp((core + halo) * u_boom_s * in_clip * mid_clip, 0.0, 0.44);
         col = mix(col, vec3(1.0), wa);
     }
 
