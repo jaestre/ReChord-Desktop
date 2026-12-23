@@ -76,8 +76,10 @@ fn goal1_eliminates_korean_vs_japanese_and_edition_ambiguity() {
     assert!(extract_edition_tags("ATTITUDE", "IVE EMPATHY").is_empty());
     assert!(extract_edition_tags("ATTITUDE - Japanese ver. -", "ALIVE").contains("japanese"));
     assert!(!is_edition_compatible("ATTITUDE", "IVE EMPATHY", "ATTITUDE - Japanese ver. -", "ALIVE"));
-    let jp_item = TidalSearchItem { opaque_id: "tidal_jp_999".into(), title: "ATTITUDE - Japanese ver. -".into(), artist: "IVE".into(), album: "ATTITUDE - Japanese ver. -".into(), duration_secs: 196.0, artwork_url: Some("https://resources.tidal.com/images/test/1280x1280.jpg".into()), format: "flac".into(), audio_quality: "HI_RES_LOSSLESS".into() };
-    let kr_item = TidalSearchItem { opaque_id: "tidal_kr_111".into(), title: "ATTITUDE".into(), artist: "IVE".into(), album: "IVE EMPATHY".into(), duration_secs: 196.0, artwork_url: Some("https://resources.tidal.com/images/test/1280x1280.jpg".into()), format: "flac".into(), audio_quality: "LOSSLESS".into() };
+    let extra = || (String::new(), "IVE".to_string(), 1u32, 1u32, 1u32, 1u32, String::new(), String::new(), String::new());
+    let (isrc, album_artist, track_number, track_total, disc_number, disc_total, release_date, copyright, share_url) = extra();
+    let jp_item = TidalSearchItem { opaque_id: "tidal_jp_999".into(), title: "ATTITUDE - Japanese ver. -".into(), artist: "IVE".into(), album: "ATTITUDE - Japanese ver. -".into(), duration_secs: 196.0, artwork_url: Some("https://resources.tidal.com/images/test/1280x1280.jpg".into()), format: "flac".into(), audio_quality: "HI_RES_LOSSLESS".into(), explicit: false, isrc: isrc.clone(), album_artist: album_artist.clone(), track_number, track_total, disc_number, disc_total, release_date: release_date.clone(), copyright: copyright.clone(), share_url: share_url.clone() };
+    let kr_item = TidalSearchItem { opaque_id: "tidal_kr_111".into(), title: "ATTITUDE".into(), artist: "IVE".into(), album: "IVE EMPATHY".into(), duration_secs: 196.0, artwork_url: Some("https://resources.tidal.com/images/test/1280x1280.jpg".into()), format: "flac".into(), audio_quality: "LOSSLESS".into(), explicit: false, isrc, album_artist, track_number, track_total, disc_number, disc_total, release_date, copyright, share_url };
     let filtered = strict_filter_results_with_context("ATTITUDE IVE", "ATTITUDE", "IVE EMPATHY", vec![jp_item.clone(), kr_item.clone()]);
     assert_eq!(filtered.len(), 1);
     assert_eq!(filtered[0].opaque_id, "tidal_kr_111");
@@ -89,6 +91,9 @@ fn interactive_search_keeps_edition_variants_below_exact_matches() {
     let mk = |id: &str, title: &str, artist: &str, album: &str| TidalSearchItem {
         opaque_id: id.into(), title: title.into(), artist: artist.into(), album: album.into(),
         duration_secs: 188.0, artwork_url: None, format: "flac".into(), audio_quality: "LOSSLESS".into(),
+        explicit: false, isrc: String::new(), album_artist: artist.into(),
+        track_number: 1, track_total: 1, disc_number: 1, disc_total: 1,
+        release_date: String::new(), copyright: String::new(), share_url: String::new(),
     };
     let items = vec![
         mk("tidal_orig", "REBEL HEART", "IVE", "REBEL HEART"),
