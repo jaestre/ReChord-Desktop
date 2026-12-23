@@ -176,10 +176,25 @@ impl TrackEntry {
         self.media_kind == MediaKind::Video
     }
 
-    /// Official Hi-Res AUDIO criteria: lossless format + (>= 24-bit OR > 48 kHz).
+    /// Direct Stream Digital (DSD64–DSD1024 / .dsf / .dff) audio indicator.
+    pub fn is_dsd(&self) -> bool {
+        if self.is_video() {
+            return false;
+        }
+        let f = self.format.trim().to_ascii_uppercase();
+        f.starts_with("DSD")
+            || matches!(f.as_str(), "DSF" | "DFF")
+            || self.bit_depth == Some(1)
+            || self.sample_rate >= 2_700_000
+    }
+
+    /// Official Hi-Res AUDIO criteria: DSD OR lossless format + (>= 24-bit OR > 48 kHz).
     pub fn is_hi_res_audio(&self) -> bool {
         if self.is_video() {
             return false;
+        }
+        if self.is_dsd() {
+            return true;
         }
         let lossless = matches!(
             self.format.as_str(),

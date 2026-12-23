@@ -16,7 +16,7 @@ pub fn show_speaker_now_playing(
     meta: &TrackDisplayMeta<'_>,
     snap: &PipelineSnapshot,
     album_gl_tex: Option<glow::Texture>,
-    _badges: &HiResBadges,
+    badges: &HiResBadges,
 ) -> NowPlayingActions {
     let mut actions = NowPlayingActions::default();
     let canvas = ui.available_rect_before_wrap();
@@ -142,7 +142,24 @@ pub fn show_speaker_now_playing(
     }
 
     let tech_y = meta_top + 114.0 * s;
-    painter.text(Pos2::new(cx, tech_y), Align2::CENTER_TOP, format!("{} · {} / {}", snap.tech_strip_line(), meta.elapsed_str, meta.duration_str), FontId::proportional(11.5 * s), Color32::from_gray(205));
+    let tech_str = format!("{} · {} / {}", snap.tech_strip_line(), meta.elapsed_str, meta.duration_str);
+    let tech_galley = painter.layout_no_wrap(tech_str, FontId::proportional(11.5 * s), Color32::from_gray(205));
+    let show_sticker = snap.is_dsd() || snap.is_hi_res();
+    if show_sticker {
+        let b_sz = 18.0 * s;
+        let b_gap = 6.0 * s;
+        let tot_w = b_sz + b_gap + tech_galley.size().x;
+        let x0 = cx - tot_w * 0.5;
+        let b_rect = Rect::from_min_size(Pos2::new(x0, tech_y - 2.0 * s), Vec2::splat(b_sz));
+        if snap.is_dsd() {
+            badges.put_dsd_at(ui, b_rect);
+        } else {
+            badges.put_audio_at(ui, b_rect);
+        }
+        painter.galley(Pos2::new(x0 + b_sz + b_gap, tech_y), tech_galley, Color32::from_gray(205));
+    } else {
+        painter.galley(Pos2::new(cx - tech_galley.size().x * 0.5, tech_y), tech_galley, Color32::from_gray(205));
+    }
 
     let vol_y = meta_top + 144.0 * s;
     draw_icon(&painter, IconKind::SpeakerLow, Pos2::new(content_left + 8.0 * s, vol_y), 8.5 * s, palette.accent_soft);

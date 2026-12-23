@@ -541,6 +541,7 @@ fn play_dsd_wasapi_controlled(
             let cur_ms = played_ms_out.load(Ordering::Relaxed);
             drop(active_sink.take());
             byte_fifo.clear();
+            let _ = reader.seek_secs(cur_ms as f64 / 1000.0);
             if let Ok((new_sink, new_hz)) = acquire_best_dsd_pcm_sink(device_id, &info, prefer_exclusive, true) {
                 is_dop = false;
                 out_rate_hz = new_hz;

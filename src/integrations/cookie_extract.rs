@@ -101,47 +101,131 @@ fn try_macos_chromium_cookies(user_data: &Path) -> Result<String, String> {
 #[cfg(all(not(windows), not(target_os = "macos")))]
 pub fn extract_youtube_cookie_header() -> Result<String, String> { Err("Automatic browser cookie import is supported on Windows and macOS.".into()) }
 #[cfg(windows)]
+fn copy_file_shared_win(src: &Path, dst: &Path) -> bool {
+    use std::io::{Read, Write};
+    use std::os::windows::fs::OpenOptionsExt;
+    let Ok(mut inf) = std::fs::OpenOptions::new().read(true).share_mode(0x7).open(src) else {
+        return std::fs::copy(src, dst).is_ok();
+    };
+    let Ok(mut outf) = std::fs::File::create(dst) else {
+        return false;
+    };
+    let mut buf = [0u8; 65536];
+    loop {
+        match inf.read(&mut buf) {
+            Ok(0) => return outf.flush().is_ok(),
+            Ok(n) => {
+                if outf.write_all(&buf[..n]).is_err() {
+                    return false;
+                }
+            }
+            Err(_) => return false,
+        }
+    }
+}
+
+#[cfg(windows)]
+fn copy_sqlite_with_sidecars(db: &Path, tmp: &Path) -> bool {
+    if !copy_file_shared_win(db, tmp) {
+        return false;
+    }
+    for suffix in ["-wal", "-shm"] {
+        let mut s_os = db.as_os_str().to_os_string();
+        s_os.push(suffix);
+        let src_side = PathBuf::from(s_os);
+        if src_side.exists() {
+            let mut d_os = tmp.as_os_str().to_os_string();
+            d_os.push(suffix);
+            let _ = copy_file_shared_win(&src_side, &PathBuf::from(d_os));
+        }
+    }
+    true
+}
+
+#[cfg(windows)]
+fn remove_sqlite_with_sidecars(tmp: &Path) {
+    let _ = std::fs::remove_file(tmp);
+    for suffix in ["-wal", "-shm"] {
+        let mut d_os = tmp.as_os_str().to_os_string();
+        d_os.push(suffix);
+        let _ = std::fs::remove_file(PathBuf::from(d_os));
+    }
+}
+
+#[cfg(windows)]
 pub fn extract_youtube_cookie_header() -> Result<String, String> {
     let mut errors = Vec::new();
-    match try_firefox_cookies() { Ok(h) if has_auth_cookies(&h) => return Ok(h), Ok(_) => errors.push("Firefox: not signed in".into()), Err(e) => errors.push(format!("Firefox: {e}")) }
+    match try_firefox_cookies() {
+        Ok(h) if has_auth_cookies(&h) => return Ok(h),
+        Ok(_) => errors.push("Firefox: not signed in".into()),
+        Err(e) => errors.push(format!("Firefox: {e}")),
+    }
     let local_app = dirs::data_local_dir().unwrap_or_else(|| PathBuf::from("."));
-    for (name, user_data) in [("Edge", local_app.join("Microsoft").join("Edge").join("User Data")), ("Chrome", local_app.join("Google").join("Chrome").join("User Data")), ("Brave", local_app.join("BraveSoftware").join("Brave-Browser").join("User Data"))] {
+    for (name, user_data) in [
+        ("Edge", local_app.join("Microsoft").join("Edge").join("User Data")),
+        ("Chrome", local_app.join("Google").join("Chrome").join("User Data")),
+        ("Brave", local_app.join("BraveSoftware").join("Brave-Browser").join("User Data")),
+    ] {
         if !user_data.exists() { continue; }
-        match try_chromium_cookies(&user_data) { Ok(h) if has_auth_cookies(&h) => return Ok(h), Ok(_) => errors.push(format!("{name}: not signed in")), Err(e) => errors.push(format!("{name}: {e}")) }
+        match try_chromium_cookies(&user_data) {
+            Ok(h) if has_auth_cookies(&h) => return Ok(h),
+            Ok(_) => errors.push(format!("{name}: not signed in")),
+            Err(e) => errors.push(format!("{name}: {e}")),
+        }
     }
     Err(format!("Could not find an active YouTube Music login ({}).", errors.join("; ")))
 }
-#[cfg(windows)] fn has_auth_cookies(header: &str) -> bool { header.contains("SAPISID=") || header.contains("__Secure-3PAPISID=") || header.contains("SID=") }
+
+#[cfg(windows)]
+fn has_auth_cookies(header: &str) -> bool {
+    header.contains("SAPISID=") || header.contains("__Secure-3PAPISID=") || header.contains("SID=")
+}
+
 #[cfg(windows)]
 fn try_firefox_cookies() -> Result<String, String> {
     let profiles_dir = dirs::config_dir().ok_or("No AppData")?.join("Mozilla").join("Firefox").join("Profiles");
     if !profiles_dir.exists() { return Err("no Firefox profiles".into()); }
     let mut rows = Vec::new();
     for entry in std::fs::read_dir(&profiles_dir).map_err(|e| e.to_string())?.flatten() {
-        let db = entry.path().join("cookies.sqlite"); if !db.exists() { continue; }
-        let tmp = std::env::temp_dir().join(format!("rechord_ff_{}.sqlite", std::process::id())); if std::fs::copy(&db, &tmp).is_err() { continue; }
+        let db = entry.path().join("cookies.sqlite");
+        if !db.exists() { continue; }
+        let tmp = std::env::temp_dir().join(format!("rechord_ff_{}.sqlite", std::process::id()));
+        if !copy_sqlite_with_sidecars(&db, &tmp) { continue; }
         if let Ok(conn) = rusqlite::Connection::open(&tmp) {
             if let Ok(mut stmt) = conn.prepare("SELECT host, name, value FROM moz_cookies WHERE host LIKE '%youtube.com' OR host LIKE '%google.com'") {
-                if let Ok(iter) = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?))) { for row in iter.flatten() { rows.push(row); } }
+                if let Ok(iter) = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?))) {
+                    for row in iter.flatten() { rows.push(row); }
+                }
             }
         }
-        let _ = std::fs::remove_file(&tmp); let h = build_cookie_header(&rows); if has_auth_cookies(&h) { return Ok(h); }
+        remove_sqlite_with_sidecars(&tmp);
+        let h = build_cookie_header(&rows);
+        if has_auth_cookies(&h) { return Ok(h); }
     }
     Ok(build_cookie_header(&rows))
 }
+
 #[cfg(windows)]
 fn try_chromium_cookies(user_data: &Path) -> Result<String, String> {
     let master_key = chromium_master_key(user_data)?;
+    let mut saw_v20 = false;
     for prof in chromium_profiles(user_data) {
-        let h = profile_cookie_header(&prof, &master_key);
+        let (h, prof_v20) = profile_cookie_header(&prof, &master_key);
+        if prof_v20 { saw_v20 = true; }
         if has_auth_cookies(&h) { return Ok(h); }
+    }
+    if saw_v20 {
+        return Err("v20 App-Bound Encryption blocks direct cookie decryption".into());
     }
     Err("no signed-in profile found".into())
 }
 
 #[cfg(windows)]
 fn chromium_master_key(user_data: &Path) -> Result<Vec<u8>, String> {
-    let val: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(user_data.join("Local State")).map_err(|_| "Local State missing".to_string())?).map_err(|e| format!("Local State JSON: {e}"))?;
+    let val: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(user_data.join("Local State")).map_err(|_| "Local State missing".to_string())?,
+    )
+    .map_err(|e| format!("Local State JSON: {e}"))?;
     let enc_raw = decode_b64(val.pointer("/os_crypt/encrypted_key").and_then(|v| v.as_str()).ok_or("no key")?).ok_or("bad b64")?;
     crate::storage::secure_vault::unprotect_bytes(enc_raw.strip_prefix(b"DPAPI").ok_or("no DPAPI prefix")?)
 }
@@ -155,30 +239,59 @@ fn chromium_profiles(user_data: &Path) -> Vec<PathBuf> {
     let mut profiles = Vec::new();
     if let Some(p) = last_used { profiles.push(user_data.join(p)); }
     profiles.push(user_data.join("Default"));
-    if let Ok(rd) = std::fs::read_dir(user_data) { for e in rd.flatten() { if e.file_name().to_string_lossy().starts_with("Profile ") { profiles.push(e.path()); } } }
+    if let Ok(rd) = std::fs::read_dir(user_data) {
+        for e in rd.flatten() {
+            if e.file_name().to_string_lossy().starts_with("Profile ") {
+                profiles.push(e.path());
+            }
+        }
+    }
     profiles.dedup();
     profiles
 }
 
 #[cfg(windows)]
-fn profile_cookie_header(prof: &Path, master_key: &[u8]) -> String {
-    let db = prof.join("Network").join("Cookies"); let db = if db.exists() { db } else { prof.join("Cookies") }; if !db.exists() { return String::new(); }
-    let tmp = std::env::temp_dir().join(format!("rechord_cr_{}.sqlite", std::process::id())); if std::fs::copy(&db, &tmp).is_err() { return String::new(); }
+fn profile_cookie_header(prof: &Path, master_key: &[u8]) -> (String, bool) {
+    let db = prof.join("Network").join("Cookies");
+    let db = if db.exists() { db } else { prof.join("Cookies") };
+    if !db.exists() { return (String::new(), false); }
+    let tmp = std::env::temp_dir().join(format!("rechord_cr_{}.sqlite", std::process::id()));
+    if !copy_sqlite_with_sidecars(&db, &tmp) { return (String::new(), false); }
     let mut rows = Vec::new();
+    let mut saw_v20 = false;
     if let Ok(conn) = rusqlite::Connection::open(&tmp) {
         if let Ok(mut stmt) = conn.prepare("SELECT host_key, name, value, encrypted_value FROM cookies WHERE host_key LIKE '%youtube.com' OR host_key LIKE '%google.com'") {
             if let Ok(iter) = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?, r.get::<_, Vec<u8>>(3)?))) {
-                for (host, name, plain, enc) in iter.flatten() { let v = if !plain.is_empty() { plain } else { decrypt_chromium_cookie(&enc, master_key).unwrap_or_default() }; if !v.is_empty() { rows.push((host, name, v)); } }
+                for (host, name, plain, enc) in iter.flatten() {
+                    if enc.len() > 3 && &enc[..3] == b"v20" {
+                        saw_v20 = true;
+                    }
+                    let v = if !plain.is_empty() { plain } else { decrypt_chromium_cookie(&enc, master_key).unwrap_or_default() };
+                    if !v.is_empty() { rows.push((host, name, v)); }
+                }
             }
         }
     }
-    let _ = std::fs::remove_file(&tmp);
-    build_cookie_header(&rows)
+    remove_sqlite_with_sidecars(&tmp);
+    (build_cookie_header(&rows), saw_v20)
 }
+
 #[cfg(windows)]
 fn decrypt_chromium_cookie(enc: &[u8], master_key: &[u8]) -> Option<String> {
-    use aes_gcm::aead::{Aead, KeyInit}; use aes_gcm::{Aes256Gcm, Nonce};
-    if enc.len() > 15 && (&enc[..3] == b"v10" || &enc[..3] == b"v11") { return String::from_utf8(Aes256Gcm::new_from_slice(master_key).ok()?.decrypt(Nonce::from_slice(&enc[3..15]), &enc[15..]).ok()?).ok(); }
+    use aes_gcm::aead::{Aead, KeyInit};
+    use aes_gcm::{Aes256Gcm, Nonce};
+    if enc.len() > 15 && (&enc[..3] == b"v10" || &enc[..3] == b"v11") {
+        return String::from_utf8(
+            Aes256Gcm::new_from_slice(master_key)
+                .ok()?
+                .decrypt(Nonce::from_slice(&enc[3..15]), &enc[15..])
+                .ok()?,
+        )
+        .ok();
+    }
+    if enc.len() > 3 && &enc[..3] == b"v20" {
+        return None;
+    }
     String::from_utf8(crate::storage::secure_vault::unprotect_bytes(enc).ok()?).ok()
 }
 

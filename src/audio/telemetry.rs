@@ -111,13 +111,24 @@ impl PipelineSnapshot {
         ((self.source_sample_rate as u64 * bits * self.channels as u64) / 1000) as u32
     }
 
+    pub fn is_dsd(&self) -> bool {
+        let f = self.container_format.trim().to_ascii_uppercase();
+        self.source_bit_depth == Some(1)
+            || self.source_sample_rate >= 2_700_000
+            || f.starts_with("DSD")
+            || matches!(f.as_str(), "DSF" | "DFF")
+    }
+
     pub fn is_hi_res(&self) -> bool {
-        self.is_lossless_source
-            && (self.source_sample_rate > 48_000 || self.source_bit_depth.unwrap_or(16) >= 24)
+        self.is_dsd()
+            || (self.is_lossless_source
+                && (self.source_sample_rate > 48_000 || self.source_bit_depth.unwrap_or(16) >= 24))
     }
 
     pub fn quality_tier_label(&self) -> &'static str {
-        if self.is_hi_res() {
+        if self.is_dsd() {
+            "DSD Direct Stream Digital"
+        } else if self.is_hi_res() {
             "Hi-Res Lossless"
         } else if self.is_lossless_source {
             "Lossless"

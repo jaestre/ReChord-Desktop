@@ -1769,10 +1769,10 @@ fn render_speaker_story_base(
     let row_bytes = w_usize * 4;
     let sh_cy = cy + r_rim * 0.055;
     let sh_r = r_rim * 1.16;
-    let smin_y = ((sh_cy - sh_r).floor() as i32).max(0) as usize;
-    let smax_y = ((sh_cy + sh_r).ceil() as i32).min(STORY_HEIGHT as i32 - 1) as usize;
-    let smin_x = ((cx - sh_r).floor() as i32).max(0) as usize;
-    let smax_x = ((cx + sh_r).ceil() as i32).min(STORY_WIDTH as i32 - 1) as usize;
+    let smin_y = ((sh_cy - sh_r).floor() as i32).clamp(0, STORY_HEIGHT as i32 - 1) as usize;
+    let smax_y = ((sh_cy + sh_r).ceil() as i32).clamp(0, STORY_HEIGHT as i32 - 1) as usize;
+    let smin_x = ((cx - sh_r).floor() as i32).clamp(0, STORY_WIDTH as i32 - 1) as usize;
+    let smax_x = ((cx + sh_r).ceil() as i32).clamp(0, STORY_WIDTH as i32 - 1) as usize;
     {
         let bg_raw: &mut [u8] = bg.as_mut();
         for py in smin_y..=smax_y {
@@ -1821,10 +1821,10 @@ fn render_speaker_story_base(
         let side = photo_sp.width() as i32;
         let ox = (cx - half_q).round() as i32;
         let oy = (cy - half_q).round() as i32;
-        let min_y = oy.max(0) as usize;
-        let max_y = (oy + side - 1).min(STORY_HEIGHT as i32 - 1) as usize;
-        let min_x = ox.max(0) as usize;
-        let max_x = (ox + side - 1).min(STORY_WIDTH as i32 - 1) as usize;
+        let min_y = oy.clamp(0, STORY_HEIGHT as i32 - 1) as usize;
+        let max_y = (oy + side - 1).clamp(0, STORY_HEIGHT as i32 - 1) as usize;
+        let min_x = ox.clamp(0, STORY_WIDTH as i32 - 1) as usize;
+        let max_x = (ox + side - 1).clamp(0, STORY_WIDTH as i32 - 1) as usize;
         if min_y <= max_y && min_x <= max_x {
             let sp_raw = photo_sp.as_raw();
             let sp_w = photo_sp.width() as usize;
@@ -1886,10 +1886,10 @@ fn render_speaker_story_base(
         }
     } else {
         // Upgraded 2.5D Simple Speaker CPU shader matching speaker_renderer.rs 1:1.
-        let min_x = ((cx - half_q).floor() as i32).max(0) as usize;
-        let max_x = ((cx + half_q).ceil() as i32).min(STORY_WIDTH as i32 - 1) as usize;
-        let min_y = ((cy - half_q).floor() as i32).max(0) as usize;
-        let max_y = ((cy + half_q).ceil() as i32).min(STORY_HEIGHT as i32 - 1) as usize;
+        let min_x = ((cx - half_q).floor() as i32).clamp(0, STORY_WIDTH as i32 - 1) as usize;
+        let max_x = ((cx + half_q).ceil() as i32).clamp(0, STORY_WIDTH as i32 - 1) as usize;
+        let min_y = ((cy - half_q).floor() as i32).clamp(0, STORY_HEIGHT as i32 - 1) as usize;
+        let max_y = ((cy + half_q).ceil() as i32).clamp(0, STORY_HEIGHT as i32 - 1) as usize;
         let (rn_rim, rn_ring_in, rn_lock, rn_cone_out, rn_dc) = (0.968f32, 0.892f32, 0.868f32, 0.708f32, 0.318f32);
         let base_c = if req.speaker_color_mode == 0 { [0.33f32, 0.34, 0.36] } else { cone_tint };
         let screws: [(f32, f32, f32, f32); 8] = std::array::from_fn(|k| {
@@ -2530,10 +2530,10 @@ fn export_fast_animated_speaker_story_mp4(
 
     // Pre-bake 16 quantized cone excursion sprites + compact radial index map (`r_idx_map`) for 0-transcendental boom overlay!
     let max_r_px = half_q * 0.905;
-    let bx0 = ((((cx - max_r_px).floor() as i32).max(0) as usize) & !1).min(w_usize - 2);
-    let bx1 = ((((cx + max_r_px).ceil() as i32).min(STORY_WIDTH as i32 - 1) as usize + 2) & !1).min(w_usize);
-    let by0 = ((((cy - max_r_px).floor() as i32).max(0) as usize) & !1).min(h_usize - 2);
-    let by1 = ((((cy + max_r_px).ceil() as i32).min(STORY_HEIGHT as i32 - 1) as usize + 2) & !1).min(h_usize);
+    let bx0 = ((((cx - max_r_px).floor() as i32).clamp(0, STORY_WIDTH as i32 - 2) as usize) & !1).min(w_usize - 2);
+    let bx1 = ((((cx + max_r_px).ceil() as i32).clamp(0, STORY_WIDTH as i32 - 1) as usize + 2) & !1).min(w_usize);
+    let by0 = ((((cy - max_r_px).floor() as i32).clamp(0, STORY_HEIGHT as i32 - 2) as usize) & !1).min(h_usize - 2);
+    let by1 = ((((cy + max_r_px).ceil() as i32).clamp(0, STORY_HEIGHT as i32 - 1) as usize + 2) & !1).min(h_usize);
     let bw = bx1 - bx0;
     let bh = by1 - by0;
     // Bidirectional excursion range: the cone recoils inward on negative half-cycles
@@ -2563,6 +2563,26 @@ fn export_fast_animated_speaker_story_mp4(
     for i in 0..RAD_LUT_N {
         r_norm_lut[i] = (i as f32 / (RAD_LUT_N - 1) as f32) * MAX_RN;
     }
+    // 2x2 block mask: only write YUV pixels that touch the movable interior (`rn <= 0.872`),
+    // completely eliminating any rectangular dirty-box edge seam at y=by1 / x=bx1!
+    let bw2 = bw / 2;
+    let bh2 = bh / 2;
+    let mut dirty_2x2 = vec![false; bw2 * bh2];
+    for ly2 in 0..bh2 {
+        let ly = ly2 * 2;
+        for lx2 in 0..bw2 {
+            let lx = lx2 * 2;
+            let mut active = false;
+            for (oy, ox) in [(0usize, 0usize), (0, 1), (1, 0), (1, 1)] {
+                let ri = r_idx_map[(ly + oy) * bw + (lx + ox)];
+                if ri != u16::MAX && r_norm_lut[ri as usize] <= 0.872 {
+                    active = true;
+                    break;
+                }
+            }
+            dirty_2x2[ly2 * bw2 + lx2] = active;
+        }
+    }
 
     let max_sx = (STORY_WIDTH - 2) as i32;
     let max_sy = (STORY_HEIGHT - 2) as i32;
@@ -2577,7 +2597,6 @@ fn export_fast_animated_speaker_story_mp4(
             let r_cone_now = (0.708 * cone_scale).clamp(0.318 + 0.22, 0.868 - 0.044);
             let r_dc_now = 0.318 * cap_scale;
             let rest_ref = &rest_rgb;
-            let base_ref = base_raw;
             scope.spawn(move || {
                 for ly in 0..bh {
                     let py = by0 + ly;
@@ -2627,9 +2646,10 @@ fn export_fast_animated_speaker_story_mp4(
                         let fa = fg_raw[fo + 3] as i32;
                         if fa > 0 {
                             let ia = 255 - fa;
-                            r = (base_ref[fo] as i32 * fa + r * ia) / 255;
-                            g = (base_ref[fo + 1] as i32 * fa + g * ia) / 255;
-                            b = (base_ref[fo + 2] as i32 * fa + b * ia) / 255;
+                            // Blend foreground chrome (`fg_raw`) directly — never double-blend `base_ref`!
+                            r = (fg_raw[fo] as i32 * fa + r * ia) / 255;
+                            g = (fg_raw[fo + 1] as i32 * fa + g * ia) / 255;
+                            b = (fg_raw[fo + 2] as i32 * fa + b * ia) / 255;
                         }
                         let doff = (ly * bw + lx) * 3;
                         sp_chunk[doff] = r.clamp(0, 255) as u8;
@@ -2649,10 +2669,10 @@ fn export_fast_animated_speaker_story_mp4(
     let mut arc_full_rgb = base_rgb.clone();
     let mut arc_y_lut: Vec<FastArcYPx> = Vec::with_capacity(48_000);
     let mut arc_uv_lut: Vec<FastArcUvPx> = Vec::with_capacity(14_000);
-    let amin_x = ((((cx - r_arc - 8.0).floor() as i32).max(0) as usize) & !1).min(w_usize - 2);
-    let amax_x = ((((cx + r_arc + 8.0).ceil() as i32).min(STORY_WIDTH as i32 - 1) as usize + 2) & !1).min(w_usize);
-    let amin_y = ((((cy - r_arc - 8.0).floor() as i32).max(0) as usize) & !1).min(h_usize - 2);
-    let amax_y = ((((cy + r_arc + 8.0).ceil() as i32).min(STORY_HEIGHT as i32 - 1) as usize + 2) & !1).min(h_usize);
+    let amin_x = ((((cx - r_arc - 8.0).floor() as i32).clamp(0, STORY_WIDTH as i32 - 2) as usize) & !1).min(w_usize - 2);
+    let amax_x = ((((cx + r_arc + 8.0).ceil() as i32).clamp(0, STORY_WIDTH as i32 - 1) as usize + 2) & !1).min(w_usize);
+    let amin_y = ((((cy - r_arc - 8.0).floor() as i32).clamp(0, STORY_HEIGHT as i32 - 2) as usize) & !1).min(h_usize - 2);
+    let amax_y = ((((cy + r_arc + 8.0).ceil() as i32).clamp(0, STORY_HEIGHT as i32 - 1) as usize + 2) & !1).min(h_usize);
     for py in amin_y..amax_y {
         let dy = py as f32 + 0.5 - cy;
         for px in amin_x..amax_x {
@@ -2849,7 +2869,11 @@ fn export_fast_animated_speaker_story_mp4(
             let uvo = (py / 2) * (w_usize / 2);
             let r0 = ly * bw;
             let r1 = (ly + 1) * bw;
+            let drow = (ly / 2) * bw2;
             for lx in (0..bw).step_by(2) {
+                if !dirty_2x2[drow + (lx / 2)] {
+                    continue;
+                }
                 let px = bx0 + lx;
                 let (i00, i10, i01, i11) = (r0 + lx, r0 + lx + 1, r1 + lx, r1 + lx + 1);
                 let mut p = [
@@ -2894,39 +2918,57 @@ fn export_fast_animated_speaker_story_mp4(
         let (bx, by) = (cx + ea.cos() * r_arc, cy + ea.sin() * r_arc);
         let br = (half_q * 0.028).max(12.0);
         let pad = br * 1.15 + 4.5;
-        let kmin_x = ((((bx - pad).floor() as i32).max(0) as usize) & !1).min(w_usize - 2);
-        let kmax_x = ((((bx + pad).ceil() as i32).min(STORY_WIDTH as i32 - 1) as usize + 2) & !1).min(w_usize);
-        let kmin_y = ((((by - pad).floor() as i32).max(0) as usize) & !1).min(h_usize - 2);
-        let kmax_y = ((((by + pad).ceil() as i32).min(STORY_HEIGHT as i32 - 1) as usize + 2) & !1).min(h_usize);
-        let eval_bead = |px: usize, py: usize| -> (i32, i32, i32) {
-            let mut deg_cw = (py as f32 + 0.5 - cy).atan2(px as f32 + 0.5 - cx).to_degrees();
-            if deg_cw < 90.0 { deg_cw += 360.0; }
-            let o = (py * w_usize + px) * 3;
-            let src_bg = if deg_cw <= end_deg { &arc_full_rgb } else { &base_rgb };
-            let (mut rf, mut gf, mut bf) = (src_bg[o] as f32, src_bg[o + 1] as f32, src_bg[o + 2] as f32);
-            let sh_cov = (br * 1.15 + 0.5 - (px as f32 - bx).hypot(py as f32 - (by + 2.5))).clamp(0.0, 1.0);
-            if sh_cov > 0.0 { let sa = (145.0 / 255.0) * sh_cov; rf *= 1.0 - sa; gf *= 1.0 - sa; bf *= 1.0 - sa; }
-            let d_b = (px as f32 - bx).hypot(py as f32 - by);
-            let b_cov = (br + 0.5 - d_b).clamp(0.0, 1.0);
-            if b_cov > 0.0 { rf = rf * (1.0 - b_cov) + 248.0 * b_cov; gf = gf * (1.0 - b_cov) + 246.0 * b_cov; bf = bf * (1.0 - b_cov) + 255.0 * b_cov; }
-            let r_cov = (1.75 - (d_b - br).abs()).clamp(0.0, 1.0);
-            if r_cov > 0.0 { let ra = (200.0 / 255.0) * r_cov; rf = rf * (1.0 - ra) + accent_rgb[0] as f32 * ra; gf = gf * (1.0 - ra) + accent_rgb[1] as f32 * ra; bf = bf * (1.0 - ra) + accent_rgb[2] as f32 * ra; }
-            (rf.round().clamp(0.0, 255.0) as i32, gf.round().clamp(0.0, 255.0) as i32, bf.round().clamp(0.0, 255.0) as i32)
-        };
-        for py in (kmin_y..kmax_y).step_by(2) {
-            let (yo0, yo1, uvo) = (py * w_usize, (py + 1) * w_usize, (py / 2) * (w_usize / 2));
-            for px in (kmin_x..kmax_x).step_by(2) {
-                let (r00, g00, b00) = eval_bead(px, py);
-                let (r10, g10, b10) = eval_bead(px + 1, py);
-                let (r01, g01, b01) = eval_bead(px, py + 1);
-                let (r11, g11, b11) = eval_bead(px + 1, py + 1);
-                y_pl[yo0 + px] = rgb_to_y_u8(r00, g00, b00);
-                y_pl[yo0 + px + 1] = rgb_to_y_u8(r10, g10, b10);
-                y_pl[yo1 + px] = rgb_to_y_u8(r01, g01, b01);
-                y_pl[yo1 + px + 1] = rgb_to_y_u8(r11, g11, b11);
-                let (uv_u, uv_v) = rgb_to_uv_u8((r00 + r10 + r01 + r11) >> 2, (g00 + g10 + g01 + g11) >> 2, (b00 + b10 + b01 + b11) >> 2);
-                u_pl[uvo + px / 2] = uv_u;
-                v_pl[uvo + px / 2] = uv_v;
+        // CRITICAL: Early-exit whenever the bead lies off-screen (e.g. cropped `whole_view == false` left arc)
+        // AND clamp both min/max bounds safely to >= 0 before casting `as usize` to prevent signed->unsigned wrap!
+        if bx + pad >= 0.0 && bx - pad < STORY_WIDTH as f32 && by + pad >= 0.0 && by - pad < STORY_HEIGHT as f32 {
+            let kmin_x = ((((bx - pad).floor() as i32).clamp(0, STORY_WIDTH as i32 - 2) as usize) & !1).min(w_usize - 2);
+            let kmax_x = ((((bx + pad).ceil() as i32).clamp(0, STORY_WIDTH as i32 - 1) as usize + 2) & !1).min(w_usize);
+            let kmin_y = ((((by - pad).floor() as i32).clamp(0, STORY_HEIGHT as i32 - 2) as usize) & !1).min(h_usize - 2);
+            let kmax_y = ((((by + pad).ceil() as i32).clamp(0, STORY_HEIGHT as i32 - 1) as usize + 2) & !1).min(h_usize);
+            if kmin_x < kmax_x && kmin_y < kmax_y {
+                let eval_bead = |px: usize, py: usize| -> (i32, i32, i32) {
+                    let mut deg_cw = (py as f32 + 0.5 - cy).atan2(px as f32 + 0.5 - cx).to_degrees();
+                    if deg_cw < 90.0 { deg_cw += 360.0; }
+                    let (mut rf, mut gf, mut bf) = if px >= bx0 && px < bx1 && py >= by0 && py < by1 {
+                        let idx = (py - by0) * bw + (px - bx0);
+                        let ri = r_idx_map[idx];
+                        if ri != u16::MAX && r_norm_lut[ri as usize] < 0.868 {
+                            (sp[idx * 3] as f32, sp[idx * 3 + 1] as f32, sp[idx * 3 + 2] as f32)
+                        } else {
+                            let o = (py * w_usize + px) * 3;
+                            let src_bg = if deg_cw <= end_deg { &arc_full_rgb } else { &base_rgb };
+                            (src_bg[o] as f32, src_bg[o + 1] as f32, src_bg[o + 2] as f32)
+                        }
+                    } else {
+                        let o = (py * w_usize + px) * 3;
+                        let src_bg = if deg_cw <= end_deg { &arc_full_rgb } else { &base_rgb };
+                        (src_bg[o] as f32, src_bg[o + 1] as f32, src_bg[o + 2] as f32)
+                    };
+                    let sh_cov = (br * 1.15 + 0.5 - (px as f32 - bx).hypot(py as f32 - (by + 2.5))).clamp(0.0, 1.0);
+                    if sh_cov > 0.0 { let sa = (145.0 / 255.0) * sh_cov; rf *= 1.0 - sa; gf *= 1.0 - sa; bf *= 1.0 - sa; }
+                    let d_b = (px as f32 - bx).hypot(py as f32 - by);
+                    let b_cov = (br + 0.5 - d_b).clamp(0.0, 1.0);
+                    if b_cov > 0.0 { rf = rf * (1.0 - b_cov) + 248.0 * b_cov; gf = gf * (1.0 - b_cov) + 246.0 * b_cov; bf = bf * (1.0 - b_cov) + 255.0 * b_cov; }
+                    let r_cov = (1.75 - (d_b - br).abs()).clamp(0.0, 1.0);
+                    if r_cov > 0.0 { let ra = (200.0 / 255.0) * r_cov; rf = rf * (1.0 - ra) + accent_rgb[0] as f32 * ra; gf = gf * (1.0 - ra) + accent_rgb[1] as f32 * ra; bf = bf * (1.0 - ra) + accent_rgb[2] as f32 * ra; }
+                    (rf.round().clamp(0.0, 255.0) as i32, gf.round().clamp(0.0, 255.0) as i32, bf.round().clamp(0.0, 255.0) as i32)
+                };
+                for py in (kmin_y..kmax_y).step_by(2) {
+                    let (yo0, yo1, uvo) = (py * w_usize, (py + 1) * w_usize, (py / 2) * (w_usize / 2));
+                    for px in (kmin_x..kmax_x).step_by(2) {
+                        let (r00, g00, b00) = eval_bead(px, py);
+                        let (r10, g10, b10) = eval_bead(px + 1, py);
+                        let (r01, g01, b01) = eval_bead(px, py + 1);
+                        let (r11, g11, b11) = eval_bead(px + 1, py + 1);
+                        y_pl[yo0 + px] = rgb_to_y_u8(r00, g00, b00);
+                        y_pl[yo0 + px + 1] = rgb_to_y_u8(r10, g10, b10);
+                        y_pl[yo1 + px] = rgb_to_y_u8(r01, g01, b01);
+                        y_pl[yo1 + px + 1] = rgb_to_y_u8(r11, g11, b11);
+                        let (uv_u, uv_v) = rgb_to_uv_u8((r00 + r10 + r01 + r11) >> 2, (g00 + g10 + g01 + g11) >> 2, (b00 + b10 + b01 + b11) >> 2);
+                        u_pl[uvo + px / 2] = uv_u;
+                        v_pl[uvo + px / 2] = uv_v;
+                    }
+                }
             }
         }
 

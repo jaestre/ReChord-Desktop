@@ -438,13 +438,15 @@ pub fn show_vinyl_now_playing(
         actions.open_audio_pipeline = true;
     }
     if hi_res {
-        badges.put_audio_at(
-            ui,
-            Rect::from_min_size(
-                Pos2::new(start_x, badge_y - logo_size / 2.0),
-                Vec2::splat(logo_size),
-            ),
+        let badge_rect = Rect::from_min_size(
+            Pos2::new(start_x, badge_y - logo_size / 2.0),
+            Vec2::splat(logo_size),
         );
+        if snap.is_dsd() {
+            badges.put_dsd_at(ui, badge_rect);
+        } else {
+            badges.put_audio_at(ui, badge_rect);
+        }
         painter.galley(
             Pos2::new(start_x + logo_size + gap, badge_y - galley.size().y / 2.0),
             galley,

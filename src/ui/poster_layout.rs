@@ -62,14 +62,18 @@ pub fn show_poster_now_playing(
         );
     }
 
-    if snap.is_hi_res() {
+    if snap.is_dsd() || snap.is_hi_res() {
         let stamp_side = 42.0 * s;
         let inset = 10.0 * s;
         let stamp = Rect::from_min_size(
             Pos2::new(art_rect.right() - stamp_side - inset, art_rect.bottom() - stamp_side - inset),
             Vec2::splat(stamp_side),
         );
-        badges.put_audio_at(ui, stamp);
+        if snap.is_dsd() {
+            badges.put_dsd_at(ui, stamp);
+        } else {
+            badges.put_audio_at(ui, stamp);
+        }
     }
 
     let pill_y = art_rect.bottom() + 20.0 * s;

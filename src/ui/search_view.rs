@@ -92,7 +92,7 @@ pub fn show_search_view(ui: &mut Ui, state: &mut SearchUiState, library: &MediaL
                         ui.horizontal(|ui| {
                             if ui.button("▶").clicked() { actions.play_local_track = Some(track.clone()); }
                             ui.vertical(|ui| { ui.label(egui::RichText::new(&track.title).size(13.5).strong().color(theme_t.text_primary)); ui.horizontal(|ui| { ui.label(egui::RichText::new(format!("{} · {}", track.artist, track.album)).size(11.5).color(theme_t.text_muted)); if let Some(tag) = track.source_tag() { source_tag_badge(ui, tag); } else { ui.label(egui::RichText::new(track.quality_short()).size(11.5).color(theme_t.text_muted)); } }); });
-                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| { ui.label(egui::RichText::new(track.duration_mm_ss()).size(11.5).color(theme_t.text_muted)); if track.is_hi_res_video() { badges.show_video(ui, 22.0); } else if track.is_hi_res_audio() { badges.show_audio(ui, 22.0); } });
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| { ui.label(egui::RichText::new(track.duration_mm_ss()).size(11.5).color(theme_t.text_muted)); if track.is_hi_res_video() { badges.show_video(ui, 22.0); } else if track.is_dsd() { badges.show_dsd(ui, 22.0); } else if track.is_hi_res_audio() { badges.show_audio(ui, 22.0); } });
                         });
                     }); ui.add_space(5.0);
                 } ui.add_space(10.0);

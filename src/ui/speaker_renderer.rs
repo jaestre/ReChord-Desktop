@@ -248,6 +248,7 @@ impl SpeakerEngine {
         let color_mode = self.color_mode as i32;
         let tint = tint_override.unwrap_or_else(|| self.resolved_cone_tint(album_palette));
         let excursion = excursion_override.unwrap_or(self.bass_env);
+        let cap_excursion = excursion_override.unwrap_or(self.cap_env);
         let (boom_p, boom_s) = boom_override.unwrap_or((self.boom_wave_prog, self.boom_wave_strength));
         let photo_flag = if self.photorealistic { 1 } else { 0 };
         let has_art_flag = if show_dust_cap_art { 1 } else { 0 };
@@ -262,6 +263,7 @@ impl SpeakerEngine {
                     photo_flag,
                     has_art_flag,
                     excursion,
+                    cap_excursion,
                     boom_p,
                     boom_s,
                     tint,
@@ -398,6 +400,7 @@ struct SpeakerGlShader {
     u_photo: Option<glow::UniformLocation>,
     u_has_art: Option<glow::UniformLocation>,
     u_excursion: Option<glow::UniformLocation>,
+    u_cap_excursion: Option<glow::UniformLocation>,
     u_boom_p: Option<glow::UniformLocation>,
     u_boom_s: Option<glow::UniformLocation>,
     u_tint: Option<glow::UniformLocation>,
@@ -425,6 +428,7 @@ uniform int u_color_mode;
 uniform int u_photo;
 uniform int u_has_art;
 uniform float u_excursion;
+uniform float u_cap_excursion;
 uniform float u_boom_p;
 uniform float u_boom_s;
 uniform vec3 u_tint;
@@ -448,12 +452,15 @@ void main() {
     float r_dc = 0.318;
 
     float disp = clamp(u_excursion, -0.95, 1.25);
+    float cap_d = clamp(u_cap_excursion, -0.95, 1.25);
+    float exc_pos = max(disp, 0.0);
+
     float cone_scale = (disp >= 0.0)
         ? (1.0 + 0.145 * tanh(disp * 1.15))
         : (1.0 + 0.082 * tanh(disp * 1.15));
-    float cap_scale = (disp >= 0.0)
-        ? (1.0 + 0.140 * tanh(disp * 1.15))
-        : (1.0 + 0.078 * tanh(disp * 1.15));
+    float cap_scale = (cap_d >= 0.0)
+        ? (1.0 + 0.140 * tanh(cap_d * 1.15))
+        : (1.0 + 0.078 * tanh(cap_d * 1.15));
 
     float r_cone_now = clamp(r_cone_out * cone_scale, r_dc + 0.22, r_lock - 0.044);
     float r_dc_now = r_dc * cap_scale;
@@ -470,7 +477,7 @@ void main() {
     vec2 uv_s = dir_b * r_src;
     float r = r_src;
     float ang = atan(uv_s.y, uv_s.x);
-    vec2 uv_dc = uv_s - vec2(0.0, 0.010 - 0.005 * max(disp, 0.0));
+    vec2 uv_dc = uv_s - vec2(0.0, 0.010 - 0.005 * exc_pos);
     float r_dc_l = length(uv_dc);
 
     vec3 col = vec3(0.0);
@@ -497,13 +504,20 @@ void main() {
         float cone_u = pow(cone_t, 0.80);
         float top_lip = clamp(-dir_s.y * 0.90 - dir_s.x * 0.24, 0.0, 1.0);
         float bot_bowl = clamp(dir_s.y * 0.88 + dir_s.x * 0.22, 0.0, 1.0);
-        float overhang_sh = 1.0 - (0.46 - 0.06 * max(disp, 0.0)) * smoothstep(0.42, 0.98, cone_t) * pow(top_lip, 1.30);
+        float overhang_sh = 1.0 - (0.46 - 0.06 * exc_pos) * smoothstep(0.42, 0.98, cone_t) * pow(top_lip, 1.30);
         float lower_lift = 1.0 + 0.24 * smoothstep(0.22, 0.85, cone_t) * pow(bot_bowl, 1.25);
+        vec2 d_dc = uv_dc / max(r_dc_l, 0.0001);
+        float dc_down = clamp(d_dc.y * 0.92 + d_dc.x * 0.24, 0.0, 1.0);
+        float dc_up = clamp(-d_dc.y * 0.78 - d_dc.x * 0.52, 0.0, 1.0);
+        float dc_cast = 1.0 - 0.62 * exp(-pow(max(r_dc_l - r_dc, 0.0) / 0.056, 2.0)) * pow(dc_down, 1.35);
+        float dc_lift = 1.0 + 0.26 * exp(-pow(max(r_dc_l - (r_dc + 0.024), 0.0) / 0.048, 2.0)) * pow(dc_up, 1.40);
+        float throat_dp = (0.68 + 0.05 * exc_pos) + (0.32 - 0.05 * exc_pos) * pow(cone_t, 0.52);
         vec3 L_key = normalize(vec3(-0.22, -0.68, 0.70));
         float slp = 0.36 + 0.22 * cone_t;
         vec3 cn_n = vec3(-dir_s * slp, sqrt(max(1.0 - slp * slp, 0.0)));
         float cn_ndl = clamp(dot(cn_n, L_key), 0.0, 1.0);
-        float dish_shade = (0.50 + 0.82 * pow(cn_ndl, 1.12)) * overhang_sh * lower_lift;
+        float dish_shade = (0.50 + 0.82 * pow(cn_ndl, 1.12))
+                         * overhang_sh * lower_lift * dc_lift * throat_dp * dc_cast;
 
         if (r_base >= r_ring_in) {
             float t_fl = clamp((r_base - r_ring_in) / max(r_rim - r_ring_in, 0.001), 0.0, 1.0);
@@ -511,43 +525,103 @@ void main() {
                 : (t_fl < 0.80 ? (0.90 + 0.10 * sin((t_fl - 0.15) / 0.65 * PI)) : mix(1.06, 0.56, (t_fl - 0.80) / 0.20));
             float top_bias = clamp(0.66 + 0.34 * (-dir_b.y * 0.85 - dir_b.x * 0.28), 0.36, 1.24);
             col = vec3(0.11, 0.115, 0.13) * prof * top_bias * 1.45;
+            float lip_hi = exp(-pow((r_base - (r_rim - 0.011)) / 0.0055, 2.0))
+                         * pow(clamp(-dir_b.y * 0.88 - dir_b.x * 0.30, 0.0, 1.0), 1.4) * 0.16;
+            float in_hi  = exp(-pow((r_base - (r_ring_in + 0.008)) / 0.0050, 2.0))
+                         * pow(clamp(-dir_b.y * 0.88 - dir_b.x * 0.30, 0.0, 1.0), 1.5) * 0.12;
+            col += vec3(lip_hi + in_hi);
         } else if (r_base >= r_lock) {
             float t_gv = clamp(abs(r_base - 0.882) / 0.014, 0.0, 1.0);
-            col = vec3(0.028, 0.030, 0.040) * (0.68 + 0.60 * t_gv);
+            float gv_sh = 0.65 + 0.35 * clamp(dir_b.y * 0.8 + 0.3, 0.0, 1.0);
+            col = vec3(0.028, 0.030, 0.040) * (0.68 + 0.60 * t_gv) * gv_sh;
         } else if (r >= r_cone_out) {
             float t_sr = clamp((r - r_cone_out) / max(r_lock - r_cone_out, 0.001), 0.0, 1.0);
             float sin_sr = max(sin(t_sr * PI), 0.0);
             float torus = sqrt(max(1.0 - pow(t_sr * 2.0 - 1.0, 2.0), 0.0));
             float k_ang = clamp(-dir_s.y * 0.88 - dir_s.x * 0.32, 0.0, 1.0);
+            float b_env = 0.28 + 0.72 * clamp(0.50 - 0.44 * dir_s.y - 0.18 * dir_s.x, 0.0, 1.0);
             float top_sp = (0.25 * pow(k_ang, 1.65) + 0.11 * pow(k_ang, 5.0)) * exp(-pow((t_sr - 0.52) / 0.22, 2.0));
-            float v = (0.052 + 0.11 * torus) * pow(sin_sr, 0.45) + top_sp;
-            col = vec3(v, v, v * 1.03);
+            float bot_bn = 0.043 * pow(clamp(dir_s.y * 0.90 + dir_s.x * 0.18, 0.0, 1.0), 2.0) * exp(-pow((t_sr - 0.32) / 0.18, 2.0));
+            float trench = 1.0 - 0.84 * (exp(-pow(t_sr / 0.070, 2.0)) + exp(-pow((1.0 - t_sr) / 0.070, 2.0)));
+            col = vec3((0.052 + 0.11 * torus * b_env) * pow(sin_sr, 0.45) + top_sp + bot_bn) * clamp(trench, 0.10, 1.0);
         } else if (r_dc_l >= r_dc) {
             vec3 base_c = (u_color_mode == 0) ? vec3(0.33, 0.34, 0.36) : u_tint;
-            float rp = pow(cone_t, 0.80) * 17.5 * TAU;
-            float r3 = 0.88 + 0.14 * sin(rp) + 0.10 * cos(rp) * top_lip;
-            col = base_c * r3 * dish_shade * 0.94;
+            vec3 cone_col;
+            if (u_finish == 0) {
+                float rp = cone_u * 17.5 * TAU;
+                float r3 = 0.88 + 0.14 * sin(rp) + 0.10 * cos(rp) * top_lip;
+                cone_col = base_c * r3 * dish_shade * 0.94;
+            } else if (u_finish == 1) {
+                float rw = r_dc + (r_cone_out - r_dc) * pow(cone_t, 0.84);
+                float wu = (dir_s.x * rw + dir_s.y * rw) / 0.035;
+                float wv = (dir_s.x * rw - dir_s.y * rw) / 0.035;
+                float wr = (sin(wu * PI) * sin(wv * PI) > 0.0)
+                    ? (0.62 + 0.52 * pow(0.5 + 0.5 * cos(wu * TAU), 0.70))
+                    : (0.52 + 0.46 * pow(0.5 + 0.5 * cos(wv * TAU), 0.70));
+                float sg = smoothstep(0.0, 0.15, min(fract(wu), 1.0 - fract(wu)))
+                         * smoothstep(0.0, 0.15, min(fract(wv), 1.0 - fract(wv)));
+                float an = 0.88 + 0.20 * pow(abs(cos(ang * 2.0 - 0.52)), 2.2);
+                cone_col = base_c * wr * (0.64 + 0.36 * sg) * an * dish_shade * 0.96;
+            } else {
+                float spun = 0.93 + 0.065 * sin(cone_u * 210.0) + 0.025 * sin(cone_u * 82.0);
+                float bow = pow(abs(cos(ang * 2.0 + 0.56)), 2.6) * 0.66 + pow(abs(cos(ang - 2.35)), 2.0) * 0.15;
+                vec3 mt = (u_color_mode == 0) ? vec3(0.60, 0.61, 0.64) : mix(base_c, vec3(0.75, 0.76, 0.80), 0.54);
+                cone_col = mt * spun * (0.54 * dish_shade + 0.66 * bow * overhang_sh * dc_cast) + vec3(0.12 * bow * dish_shade);
+            }
+            float cap_ao = 1.0 - 0.60 * exp(-pow((r_dc_l - r_dc) / 0.015, 2.0));
+            float out_ao = 1.0 - 0.60 * exp(-pow((r_cone_out - r) / 0.018, 2.0));
+            col = cone_col * cap_ao * out_ao;
         } else {
-            col = vec3(0.06, 0.062, 0.072);
+            vec2 dn = (uv_dc / max(r_dc, 0.001)) * 0.84;
+            float nz = sqrt(max(1.0 - dot(dn, dn), 0.0));
+            float ndl = clamp(dot(vec3(dn, nz), L_key), 0.0, 1.0);
+            float dv = 0.055 + 0.12 * pow(ndl, 1.45) + 0.11 * pow(ndl, 11.0);
+            col = vec3(dv, dv * 1.01, dv * 1.04);
         }
 
         for (int k = 0; k < 8; k++) {
             float sa = radians(22.5 + float(k) * 45.0);
             vec2 sp = vec2(cos(sa), sin(sa)) * 0.932;
-            float sd = length(uv_d - sp);
+            vec2 dv = uv_d - sp;
+            float sd = length(dv);
             if (sd < 0.035) {
-                float hm = 1.0 - smoothstep(0.019, 0.024, sd);
-                float rm = 1.0 - smoothstep(0.026, 0.033, sd);
-                col = mix(col, mix(vec3(0.04), vec3(0.42), hm), rm);
+                float cs = cos(sa + 0.35);
+                float sn = sin(sa + 0.35);
+                vec2 rd = vec2(dv.x * cs + dv.y * sn, -dv.x * sn + dv.y * cs);
+                float head_m = 1.0 - smoothstep(0.019, 0.024, sd);
+                float rim_m = 1.0 - smoothstep(0.026, 0.033, sd);
+                float pocket_rim = exp(-pow((sd - 0.025) / 0.0035, 2.0)) * max(dv.y / max(sd, 0.0001), 0.0) * 0.15;
+                vec2 sn_xy = (dv / 0.021) * 0.72;
+                float sn_z = sqrt(max(1.0 - dot(sn_xy, sn_xy), 0.0));
+                float sndl = clamp(dot(vec3(sn_xy, sn_z), L_key), 0.0, 1.0);
+                float head_v = 0.21 + 0.38 * pow(sndl, 1.4) + 0.25 * pow(sndl, 10.0);
+                float slot_h = (1.0 - smoothstep(0.0024, 0.0044, abs(rd.y))) * (1.0 - smoothstep(0.012, 0.016, abs(rd.x)));
+                float slot_v = (1.0 - smoothstep(0.0024, 0.0044, abs(rd.x))) * (1.0 - smoothstep(0.012, 0.016, abs(rd.y)));
+                vec3 head_col = vec3(head_v * 0.98, head_v, head_v * 1.04) * (1.0 - max(slot_h, slot_v) * 0.86);
+                vec3 sc_col = mix(vec3(0.04 + pocket_rim), head_col, head_m);
+                col = mix(col, sc_col, rim_m);
             }
         }
     }
 
     if (u_has_art != 0 && r_dc_l < r_dc + 0.009) {
         vec2 t_uv = clamp(uv_dc / (r_dc * 2.0) + 0.5, 0.0, 1.0);
-        vec3 art = (u_has_tex != 0) ? texture(u_album_tex, t_uv).rgb : vec3(0.08);
+        vec2 dn = (uv_dc / max(r_dc, 0.001)) * 0.84;
+        float nz = sqrt(max(1.0 - dot(dn, dn), 0.0));
+        vec3 L_key = normalize(vec3(-0.22, -0.68, 0.70));
+        vec3 H_key = normalize(L_key + vec3(0.0, 0.0, 1.0));
+        float ndl = clamp(dot(vec3(dn, nz), L_key), 0.0, 1.0);
+        float ndh = clamp(dot(vec3(dn, nz), H_key), 0.0, 1.0);
+        vec3 art = (u_has_tex != 0)
+            ? (texture(u_album_tex, t_uv).rgb * (0.58 + 0.42 * (0.35 + 0.65 * ndl)) + vec3(pow(ndh, 11.0) * 0.16))
+            : vec3(0.06 + 0.10 * pow(ndl, 1.5));
+        float collar = smoothstep(r_dc - 0.014, r_dc - 0.002, r_dc_l);
+        art = mix(art, vec3(0.047, 0.047, 0.062), collar * 0.90);
         float seam = smoothstep(r_dc - 0.002, r_dc + 0.007, r_dc_l);
         col = mix(art, col, seam);
+        float rim_g = exp(-pow((r_dc_l - (r_dc + 0.002)) / 0.004, 2.0))
+                    * max(-uv_dc.y / max(r_dc_l, 0.0001), 0.0) * 0.14;
+        col += vec3(rim_g);
     }
 
     float cone_mask = 1.0 - smoothstep(r_cone_now - 0.015, r_cone_now + 0.015, r_base);
@@ -626,6 +700,7 @@ impl SpeakerGlShader {
                 u_photo: gl.get_uniform_location(program, "u_photo"),
                 u_has_art: gl.get_uniform_location(program, "u_has_art"),
                 u_excursion: gl.get_uniform_location(program, "u_excursion"),
+                u_cap_excursion: gl.get_uniform_location(program, "u_cap_excursion"),
                 u_boom_p: gl.get_uniform_location(program, "u_boom_p"),
                 u_boom_s: gl.get_uniform_location(program, "u_boom_s"),
                 u_tint: gl.get_uniform_location(program, "u_tint"),
@@ -646,6 +721,7 @@ impl SpeakerGlShader {
         photo: i32,
         has_art: i32,
         excursion: f32,
+        cap_excursion: f32,
         boom_p: f32,
         boom_s: f32,
         tint: [f32; 3],
@@ -661,6 +737,7 @@ impl SpeakerGlShader {
             gl.uniform_1_i32(self.u_photo.as_ref(), photo);
             gl.uniform_1_i32(self.u_has_art.as_ref(), has_art);
             gl.uniform_1_f32(self.u_excursion.as_ref(), excursion);
+            gl.uniform_1_f32(self.u_cap_excursion.as_ref(), cap_excursion);
             gl.uniform_1_f32(self.u_boom_p.as_ref(), boom_p);
             gl.uniform_1_f32(self.u_boom_s.as_ref(), boom_s);
             gl.uniform_3_f32_slice(self.u_tint.as_ref(), &tint);
