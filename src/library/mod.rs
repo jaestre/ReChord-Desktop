@@ -860,6 +860,24 @@ pub fn probe_audio_file(path: &Path, id: &str) -> TrackEntry {
         cover_url: None,
     };
 
+    if crate::audio::dsd::is_dsd_path(path) {
+        if let Ok(info) = crate::audio::dsd::probe_dsd_file(path) {
+            entry.format = info.rate.label().to_string();
+            entry.sample_rate = info.bit_rate_hz;
+            entry.bit_depth = Some(1);
+            entry.channels = info.channels as u8;
+            entry.duration_secs = info.duration_secs;
+            entry.bitrate_kbps = ((info.bit_rate_hz as u64 * info.channels as u64) / 1000) as u32;
+            if let Some(t) = info.metadata.title.as_deref().and_then(clean_tag_string) { entry.title = t; }
+            if let Some(a) = info.metadata.artist.as_deref().and_then(clean_tag_string) { entry.artist = a; }
+            if let Some(al) = info.metadata.album.as_deref().and_then(clean_tag_string) { entry.album = al; }
+            if let Some(y) = info.metadata.year { entry.year = Some(y); }
+            if let Some(tn) = info.metadata.track_number { entry.track_number = Some(tn); }
+            if let Some(g) = info.metadata.genre { entry.genre = g; }
+        }
+        return entry;
+    }
+
     let Ok(file) = File::open(path) else {
         return entry;
     };
@@ -932,6 +950,13 @@ pub fn probe_audio_file(path: &Path, id: &str) -> TrackEntry {
 }
 
 pub fn extract_cover_art_bytes(path: &Path) -> Option<Vec<u8>> {
+    if crate::audio::dsd::is_dsd_path(path) {
+        if let Ok(info) = crate::audio::dsd::probe_dsd_file(path) {
+            if let Some(art) = info.metadata.cover_bytes {
+                return Some(art);
+            }
+        }
+    }
     if let Ok(file) = File::open(path) {
         let mss = MediaSourceStream::new(Box::new(file), Default::default());
         let mut hint = Hint::new();

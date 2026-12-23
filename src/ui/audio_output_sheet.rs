@@ -43,13 +43,7 @@ pub fn show_audio_output_sheet(
         .resizable(false)
         .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
         .fixed_size(Vec2::new(440.0, 600.0))
-        .frame(
-            egui::Frame::window(&ctx.style())
-                .fill(Color32::TRANSPARENT)
-                .stroke(Stroke::NONE)
-                .corner_radius(CornerRadius::same(24))
-                .inner_margin(Margin::ZERO),
-        )
+        .frame(egui::Frame::NONE)
         .show(ctx, |ui| {
             crate::ui::glass_shell::show_modal_glass_body(ui, 24, Margin::same(20), |ui| {
             ui.vertical_centered(|ui| {

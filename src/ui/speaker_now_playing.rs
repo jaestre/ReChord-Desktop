@@ -73,10 +73,7 @@ pub fn show_speaker_now_playing(
     for (idx_c, &scx) in centers.iter().enumerate() {
         let sc = Pos2::new(scx, spk_cy);
         let rect = Rect::from_center_size(sc, Vec2::splat(spk_r * 2.0));
-        // Multi-layer soft downward 2.5D drop shadow (zero shadow above top rim).
-        for (dy_f, r_f, a_u8) in [(0.055_f32, 0.96_f32, 54_u8), (0.032_f32, 0.99_f32, 74_u8), (0.014_f32, 1.00_f32, 95_u8)] {
-            painter.circle_filled(sc + Vec2::new(0.0, spk_r * 2.0 * dy_f), spk_r * r_f, Color32::from_black_alpha(a_u8));
-        }
+        SpeakerEngine::paint_feathered_drop_shadow(&painter, sc, spk_r);
         speaker.paint_speaker_in_rect(&mut spk_ui, rect, None, None, album_cols, album_gl_tex, None, None, true);
 
         let seek_resp = ui.interact(rect, ui.id().with(("speaker_arc_seek", idx_c)), Sense::click_and_drag());

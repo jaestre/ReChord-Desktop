@@ -47,7 +47,7 @@ pub fn show_listen_together_modal(
         || relay_status.contains("denied");
 
     let win = egui::Window::new("Listen Together").order(egui::Order::Foreground).title_bar(false).collapsible(false).resizable(false).anchor(Align2::CENTER_CENTER, Vec2::ZERO).fixed_size(Vec2::new(490.0, 510.0))
-        .frame(egui::Frame::window(&ctx.style()).fill(Color32::TRANSPARENT).stroke(Stroke::NONE).corner_radius(CornerRadius::same(22)).inner_margin(Margin::ZERO))
+        .frame(egui::Frame::NONE)
         .show(ctx, |ui| {
             crate::ui::glass_shell::show_modal_glass_body(ui, 22, Margin::same(20), |ui| {
             ui.horizontal(|ui| {

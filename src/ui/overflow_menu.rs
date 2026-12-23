@@ -46,13 +46,7 @@ pub fn show_overflow_menu(ctx: &egui::Context, open: &mut bool, anchor: Option<e
         window.anchor(Align2::RIGHT_CENTER, Vec2::new(-18.0, 0.0))
     };
     window
-        .frame(
-            egui::Frame::window(&ctx.style())
-                .fill(Color32::TRANSPARENT)
-                .stroke(Stroke::NONE)
-                .corner_radius(CornerRadius::same(22))
-                .inner_margin(Margin::ZERO),
-        )
+        .frame(egui::Frame::NONE)
         .show(ctx, |ui| {
             crate::ui::glass_shell::show_modal_glass_body(ui, 22, Margin::symmetric(14, 14), |ui| {
             egui::ScrollArea::vertical().show(ui, |ui| {

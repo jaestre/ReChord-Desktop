@@ -141,13 +141,14 @@ impl PipelineSnapshot {
             2 => "Stereo".into(),
             n => format!("{n} ch"),
         };
+        let rate_str = if self.source_bit_depth == Some(1) || self.source_sample_rate >= 2_700_000 {
+            format!("{:.2} MHz", self.source_sample_rate as f64 / 1_000_000.0)
+        } else {
+            format!("{:.1} kHz", self.source_sample_rate as f32 / 1000.0)
+        };
         format!(
-            "{} · {} · {:.1} kHz · {} kbps · {}",
-            self.container_format,
-            bit_str,
-            self.source_sample_rate as f32 / 1000.0,
-            kbps,
-            ch
+            "{} · {} · {} · {} kbps · {}",
+            self.container_format, bit_str, rate_str, kbps, ch
         )
     }
 
