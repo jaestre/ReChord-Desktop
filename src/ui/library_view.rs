@@ -549,7 +549,7 @@ pub fn show_library_view(ui: &mut Ui, library: &mut MediaLibrary, ui_state: &mut
             egui::ComboBox::from_id_salt("library_sort_combo").selected_text(ui_state.sort_mode.label()).width(172.0).show_ui(ui, |ui| { for mode in LibrarySortMode::ALL { ui.selectable_value(&mut ui_state.sort_mode, mode, mode.label()); } });
             if ui_state.sort_mode != prev_sort { actions.sort_mode_changed = Some(ui_state.sort_mode); }
             if ui.selectable_label(ui_state.favorites_only, "♥ Favorites").clicked() { ui_state.favorites_only = !ui_state.favorites_only; }
-            if ui.selectable_label(ui_state.hi_res_only, "Hi-Res Only").clicked() { ui_state.hi_res_only = !ui_state.hi_res_only; }
+            if ui.selectable_label(ui_state.hi_res_only, "Hi-Res/DSD").clicked() { ui_state.hi_res_only = !ui_state.hi_res_only; }
             ui.label(egui::RichText::new("Min ★:").size(12.0).color(theme_t.text_secondary));
             for s in 0..=5_u8 { if ui.selectable_label(ui_state.min_stars == s, if s == 0 { "All".to_string() } else { format!("{s}★+") }).clicked() { ui_state.min_stars = s; } }
         }

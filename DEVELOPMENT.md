@@ -6,6 +6,83 @@
 
 ---
 
+## Version Design Map (feature archive, first pass - maintained going forward)
+
+Per-version index of the features, modules and functions that first appeared in each version.
+The dated timeline below remains the source of truth for build/repair history; this map is the design index.
+Note: merged tree names sometimes run ahead of the build title (a "v1.17" tree was merged into a v1.12 build), so versions here follow the BUILD_TITLE of each round.
+
+### v0.07
+- Early snapshot inspected before the first merge (not a v0.10 codebase).
+
+### v1.05
+- Toolbar declutter: Albums moved into Sort-by; only Music / Videos / Favorites / Hi-Res / Stars remain as toolbar toggles.
+- Media Library sub-navigation tree (Music: Songs / Albums / Artists / Playlists; Videos).
+- Deterministic album merging in `MediaLibrary::group_albums` (album-name buckets, dominant artist for one-off credits, stable tie-breaking).
+- Liquid Glass retired (config field, palette flag and egui visuals removed); Android-style shell experiment (`android_ui` setting with a bottom tab bar).
+
+### v1.06
+- Android-style shell polish and icon set (binoculars Explore, record crate Library, circled gear Settings, EQ switch bank).
+- Shared inline `NavHeader` (back/forward in each screen's title row).
+- `MediaLibrary::prune_missing_files()` at startup.
+- Artist identity `artist_key()` + circular artist photo tiles; persistent artist image cache at `%APPDATA%\ReChordPC\cache\artists\`.
+- Real ReChord logo in the listening stat cards.
+
+### v1.07 / v1.07a
+- `artist_key` becomes a sorted-token identity of the full credit (order-swapped collaborations merge).
+- Classic/Mobile shell switch; voice command grammar.
+- Windows speech integration (WinRT `SpeechRecognizer` dictation) for STT, and the voice command feed.
+
+### v1.08
+- Rail uses the real ReChord icon; "Customize Home" retired; Add-ons moved to Settings.
+- Add-on manifest `icon` field and the Tidal icon vector.
+- Workspace becomes a clone of github.com/jaestre/ReChord-Desktop; non-release resources retired.
+
+### v1.08b (glass redesign round)
+- Cool cyan/blue/violet palette, `paint_glass_backdrop` wallpaper, Home hero + glass shelf cards, full Classic/Mobile shell rebuild.
+- Single quality-sticker slot with precedence Atmos > Hi-Res > Lossless > codec (embedded PNG badges in `src/ui/badges.rs`).
+- Vinyl/tape rendering rounds: spool radii, flange spokes, tangential tape path, tonearm gimbal anchoring (20 rounds).
+
+### v1.09
+- Internal release cut of the v1.08b design (build title change only).
+
+### v1.10
+- Liquid Glass merge: `src/ui/glass_renderer.rs` (ambient glass FBO pipeline).
+- `spawn_youtube_link_autodetect` setup auto-link ("Finish linking" button removed).
+- `src/ui/now_playing_layout.rs` responsive geometry engine.
+
+### v1.11
+- `AppConfig.photorealistic_playback` (photorealistic faces optional).
+- Black-screen root cause fixed (glass FBO left bound).
+- 60 Hz glass clock (fixed frame lock), letter-index grouping and exact-row jumps (real row pitch), persistent cover/artist disk cache, Home glyph fix.
+
+### v1.12
+- Settings restyle with the Theme segmented slider (System / Light / Dark / Glass).
+- Theme identities corrected: System navy+cyan, Dark Tidal matte black, Light white paper, Glass liquid glass.
+- Preloaded art cache.
+
+### v1.13
+- Right-side letter index in every Library category except Years / Genres / Playlists.
+- Share snippet feature (ShareArrow, per-layout frame styles, source labels) - the ancestor of the Story exporter.
+- GL fence frame pacing (`SendFence` wrapper in `glass_renderer`).
+
+### v1.14 (public release)
+- Theme slider, Tape reel rework (tape colour, Reel/Full Art), responsive Now Playing, permanently resident art cache (immutable rule), queue source selection, Classify genre pipeline, portable storage, Replay experience, YouTube auto-link.
+- Release cut with `Cargo.toml` 1.14.0 and `RELEASE_NOTES.md`; artifact `ReChord-PC-v1.14.exe`.
+
+### v1.15 (never released)
+- Speaker Now Playing face and Speaker appearance modal: `src/ui/speaker_renderer.rs` (2.5D speaker, cone finishes, colour modes, dual output), `src/ui/speaker_now_playing.rs`, `src/ui/speaker_appearance_view.rs`.
+- `src/audio/beat_tracker.rs` (band envelopes, BPM, beat times) powering speaker motion and beat-synced snippets.
+- Speaker motion/scale tuning rounds.
+
+### v1.16 (current)
+- DSD playback: `src/audio/dsd.rs` - DSF/DFF probe (`probe_dsd_file`, `DsdTrackInfo`, metadata + cover), `DsdRate` DSD64-DSD1024, DoP packing (`pack_planar_dop_to_bytes`, `push_dop_silence_bytes`), `DsdDecimator` (multi-stage 64-bit decimation), `DsdBlockReader`; WASAPI DoP sink + PCM fallback (`wasapi_engine.rs`); settings for transition mode, LPF cutoff, gain and -3 dB headroom.
+- Elastic speaker surround (bidirectional piston drive), YTM auto-detect sync, verified speaker logic (`docs/SPEAKER_RENDERING_LOGIC.md`).
+- Story Share: beat-synced speaker export (ported `SpeakerEngine` physics, app-exact boom geometry, bidirectional excursion bank, higher-quality encode), animated seek bar, FastShare.
+- DSD audio sticker (`assets/dsd_audio.png`), `is_dsd_format` / `TrackEntry::is_dsd`, and the "Hi-Res/DSD" filter chip.
+
+---
+
 ## Part A - Research & Build Plan (source: RESEARCH.md)
 # ReChord PC (Windows) â€” Research & Build Plan
 
