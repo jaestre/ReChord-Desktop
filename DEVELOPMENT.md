@@ -2314,6 +2314,12 @@ Source: C:\Users\JAESTER\Downloads\Compressed\Tidal Project 3.13\HOW_IT_WORKS.md
 - **End task (2026-12-23, after Share geometry round 2):** `target/release` re-evaluated (16.2 MB stale generation freed); `target/debug` pruned (3.36 GB). `target` is 1.05 GB.
 
 
+- **v1.16 DSDSticker ShareFix Verified merge (2026-12-24, no cold reset):** the nested bundle `ReChord-Desktop-v1.16-DSDSticker-ShareFix-Verified` (inner tree `ReChord-Desktop-v1.16-DSDSticker-ShareFix`, titled v1.16) was merged from its inner folder and deleted. It brings the DSD audio sticker (`assets/dsd_audio.png`), the DSD tag on library rows (`badges::is_dsd_format`), a new `TrackEntry::is_dsd`, and Share fixes. It compiled cleanly - no repairs needed. `cargo test --all-targets` PASS (48 tests, one new).
+
+
+- **End task (2026-12-24, after DSDSticker ShareFix):** `target/release` re-evaluated (101.2 MB stale generation freed); `target/debug` pruned (3.36 GB). `target` is 0.98 GB.
+
+
 - **v1.14 Rev1 merge (2026-12-22, no cold reset):** `ReChord-Desktop-v1.14-Rev1` (true descendant) was merged for its exact tape-reel tangent solver and snippet updates. `solve_circle_tangent` / `compute_cassette_tape_path` in `vinyl_renderer.rs` now compute the supply -> R1 -> R2 -> R3 -> take-up path from circle-to-circle tangents at the live wound-tape radii, shared by the live Now Playing tape reel and the 9:16 snippet exporter; the ribbon is drawn before the rollers and reels (so the strand tucks under the roller rims and reel flanges), the tape head/LED block anchors to the solved R2 -> R3 run, and the photorealistic feeder uses exact external tangents to the measured guide-roller axles with the photographed outer stubs trimmed. The snippet sprites now follow the live wound radii and tape colour (black/brown). Supply/take-up sides were corrected to left=supply, right=take-up across the stylized, photorealistic and snippet paths. The Vinyl appearance modal now labels the face "Tape reel" with Reel/Full Art and Black tape/Brown tape controls. `reveal_in_file_manager` fixes the `\\?\` prefix stripping and debounces duplicate Explorer windows to 3 seconds instead of permanently locking out a folder; Local-files queue auto-fill filters to Audio tracks and fires at most once per seed. Added a tangent-solver regression test. `cargo test --all-targets` PASS (46 tests); rebuilt `ReChord-PC-v1.14.exe` (no cold reset). The Rev1 folder was deleted after the merge.
 
 

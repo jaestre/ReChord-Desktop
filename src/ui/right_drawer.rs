@@ -125,7 +125,7 @@ pub fn show_queue_panel(ui: &mut Ui, queue: &[TrackEntry], current_index: Option
                                 draw_icon(ui.painter(), IconKind::LibraryAdd, lib_rect.center(), 7.5, Color32::from_rgb(78, 198, 240));
                                 if lib_resp.on_hover_text("Add this song to the Media Library").clicked() { actions.add_to_library_index = Some(idx); }
                             }
-                            if track.is_hi_res_video() { badges.show_video(ui, 20.0); } else if track.is_hi_res_audio() { badges.show_audio(ui, 20.0); }
+                            if track.is_hi_res_video() { badges.show_video(ui, 20.0); } else if track.is_dsd() { badges.show_dsd(ui, 20.0); } else if track.is_hi_res_audio() { badges.show_audio(ui, 20.0); }
                         });
                     });
                 });

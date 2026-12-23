@@ -1350,7 +1350,7 @@ fn show_simple_track_row(ui: &mut Ui, track: &TrackEntry, index: usize, ui_state
     ui.painter().text(Pos2::new(rect.left() + rect.width() * 0.55, rect.center().y), egui::Align2::LEFT_CENTER, truncate_lib(&track.artist, 24), egui::FontId::proportional(11.0), theme_t.text_muted);
     ui.painter().text(Pos2::new(rect.right() - 50.0, rect.center().y), egui::Align2::RIGHT_CENTER, track.duration_mm_ss(), egui::FontId::proportional(11.0), theme_t.text_muted);
     let tag_rect = Rect::from_center_size(Pos2::new(rect.right() - 16.0, rect.center().y), Vec2::new(18.0, 18.0));
-    if track.is_hi_res_audio() { badges.put_audio_at(ui, tag_rect); }
+    if track.is_dsd() { badges.put_dsd_at(ui, tag_rect); } else if track.is_hi_res_audio() { badges.put_audio_at(ui, tag_rect); }
     track_context_menu(&resp, track, ui_state);
     if resp.double_clicked() {
         actions.play_tracks_at = Some((vec![track.clone()], 0));

@@ -93,3 +93,19 @@ At `r_base == R_LOCK`, `t == 1.0`, so `r_src == R_LOCK == r_base` identically. E
 - **DON'T** use `egui::Painter::circle_filled` loops for shadows—egui draws razor-sharp unfeathered discs that stack into visible dark rings.
 - **DON'T** trigger white rings on raw RMS bass level or let rings travel past `0.72` of the cone span into the rubber surround.
 - **DON'T** forget to update `snippet_exporter.rs` whenever `speaker_renderer.rs` geometry or physics changes.
+
+
+---
+
+## 5. Phase 6 (`v1.16` Clean Rebuild) — Off-Screen Bead Underflow & Full 2.5D Parity
+
+### The "Creeping Horizontal Strip" Bug (`snippet_exporter.rs`)
+- **Symptom:** In cropped `whole_view == false` Speaker Share exports (`cx = 200, cy = 580, r_arc = 690.85`), a `~62 px` horizontal band of distorted/frozen cone texture slowly crept upward across the entire speaker width as the clip played.
+- **Root Cause:** On the left half of the 280° progress arc (`130° → 180°`), the scrubber bead's X-coordinate is negative (`bx ≈ -426`, `bx + pad ≈ -396`). `kmax_x` omitted `.max(0)` before casting `as usize`, causing `-396_i32 as usize` to wrap to `usize::MAX` and clamp to `STORY_WIDTH (1080)`. The bead loop then ran across the entire screen width (`px = 0..1080`) for `py = kmin_y..kmax_y` (`62 px`), overwriting the animated warped cone with static `base_rgb`.
+- **Mandatory Rules Added:**
+  1. **NEVER cast a signed `i32` pixel bound `as usize` without `.clamp(0, max_i32)` first.**
+  2. **ALWAYS early-exit off-screen overlay loops** (`if bx + pad < 0.0 || bx - pad >= STORY_WIDTH as f32 || ...`) before computing integer bounds.
+  3. **NEVER double-blend `base_ref` with `fg_raw` alpha** inside the sprite bank — composite `fg_raw` directly onto the warped speaker RGB.
+  4. **ALWAYS restrict sprite-to-YUV writes via a `dirty_2x2` mask (`rn <= 0.872`)** so no rectangular bounding-box boundary (`y = by1`) can ever create a luma seam against `base_yuv`.
+  5. **ALWAYS preserve all 3 Simple finishes** (Paper / Woven / Brushed Aluminum), `dc_cast`, 3D Philips screw cross-slots, `u_cap_excursion`, and convex dust-cap dome specular when updating `speaker_renderer.rs` `FRAG_SRC`.
+  6. **ALWAYS compute genuine 4-band crossover filters** (`60 Hz` LP, `60–200 Hz` BP, `200–2500 Hz` BP, `>2500 Hz` HP) in `beat_tracker.rs` rather than scalar multiples of a single bass envelope.

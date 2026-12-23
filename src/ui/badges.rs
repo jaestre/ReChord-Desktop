@@ -1,6 +1,7 @@
 use egui::{Align2, Color32, CornerRadius, FontId, Image, Rect, Sense, Stroke, TextureHandle, TextureOptions, Ui, Vec2};
 
 const HIRES_AUDIO_PNG: &[u8] = include_bytes!("../../assets/hires_audio.png");
+const DSD_AUDIO_PNG: &[u8]   = include_bytes!("../../assets/dsd_audio.png");
 const HIRES_VIDEO_PNG: &[u8] = include_bytes!("../../assets/hires_video.png");
 const LOSSLESS_PNG: &[u8]    = include_bytes!("../../assets/quality/lossless.png");
 const ATMOS_PNG: &[u8]       = include_bytes!("../../assets/quality/atmos.png");
@@ -9,6 +10,7 @@ const BADGE_BACKDROP: Color32 = Color32::from_rgb(18, 26, 48);
 
 pub struct HiResBadges {
     pub audio_tex: TextureHandle,
+    pub dsd_tex: TextureHandle,
     pub video_tex: TextureHandle,
     pub lossless_tex: TextureHandle,
     pub atmos_tex: TextureHandle,
@@ -17,14 +19,19 @@ pub struct HiResBadges {
 impl HiResBadges {
     pub fn load(ctx: &egui::Context) -> Self {
         let audio_tex = load_embedded_png(ctx, "rechord_badge_hires_audio", HIRES_AUDIO_PNG);
+        let dsd_tex = load_embedded_png(ctx, "rechord_badge_dsd_audio", DSD_AUDIO_PNG);
         let video_tex = load_embedded_png(ctx, "rechord_badge_hires_video", HIRES_VIDEO_PNG);
         let lossless_tex = load_embedded_png(ctx, "rechord_badge_lossless", LOSSLESS_PNG);
         let atmos_tex = load_embedded_png(ctx, "rechord_badge_atmos", ATMOS_PNG);
-        Self { audio_tex, video_tex, lossless_tex, atmos_tex }
+        Self { audio_tex, dsd_tex, video_tex, lossless_tex, atmos_tex }
     }
     pub fn show_audio(&self, ui: &mut Ui, side: f32) -> egui::Response {
         ui.add(Image::new((self.audio_tex.id(), Vec2::splat(side))).corner_radius(CornerRadius::same(3)))
             .on_hover_text("Hi-Res AUDIO (Lossless >= 24-bit or > 48 kHz)")
+    }
+    pub fn show_dsd(&self, ui: &mut Ui, side: f32) -> egui::Response {
+        ui.add(Image::new((self.dsd_tex.id(), Vec2::splat(side))).corner_radius(CornerRadius::same(3)))
+            .on_hover_text("DSD · Direct Stream Digital (1-bit High-Resolution Audio)")
     }
     pub fn show_video(&self, ui: &mut Ui, side: f32) -> egui::Response {
         ui.add(Image::new((self.video_tex.id(), Vec2::splat(side))).corner_radius(CornerRadius::same(3)))
@@ -35,11 +42,24 @@ impl HiResBadges {
         let r = Rect::from_center_size(rect.center(), Vec2::splat(side));
         ui.put(r, Image::new((self.audio_tex.id(), r.size())).corner_radius(CornerRadius::same(3)));
     }
+    pub fn put_dsd_at(&self, ui: &mut Ui, rect: Rect) {
+        let side = rect.width().min(rect.height());
+        let r = Rect::from_center_size(rect.center(), Vec2::splat(side));
+        ui.put(r, Image::new((self.dsd_tex.id(), r.size())).corner_radius(CornerRadius::same(3)));
+    }
     pub fn put_video_at(&self, ui: &mut Ui, rect: Rect) {
         let side = rect.width().min(rect.height());
         let r = Rect::from_center_size(rect.center(), Vec2::splat(side));
         ui.put(r, Image::new((self.video_tex.id(), r.size())).corner_radius(CornerRadius::same(3)));
     }
+}
+
+pub fn is_dsd_format(format: &str, bit_depth: Option<u8>, sample_rate: u32) -> bool {
+    let f = format.trim().to_ascii_uppercase();
+    f.starts_with("DSD")
+        || matches!(f.as_str(), "DSF" | "DFF")
+        || bit_depth == Some(1)
+        || sample_rate >= 2_700_000
 }
 
 fn load_embedded_png(ctx: &egui::Context, name: &str, bytes: &[u8]) -> TextureHandle {
@@ -111,10 +131,13 @@ pub fn paint_source_quality(
 ) -> egui::Response {
     let f = format.trim().to_ascii_uppercase();
     let is_atmos = f.contains("ATMOS") || f.contains("SPATIAL");
-    let lossless = matches!(
-        f.as_str(),
-        "FLAC" | "ALAC" | "WAV" | "WAVE" | "AIFF" | "APE" | "WAVPACK" | "DSF" | "DFF" | "MQA"
-    ) || f.contains("LOSSLESS");
+    let is_dsd = is_dsd_format(&f, bit_depth, sample_rate);
+    let lossless = is_dsd
+        || matches!(
+            f.as_str(),
+            "FLAC" | "ALAC" | "WAV" | "WAVE" | "AIFF" | "APE" | "WAVPACK" | "DSF" | "DFF" | "MQA"
+        )
+        || f.contains("LOSSLESS");
     let bd = bit_depth.unwrap_or(0);
     let hi_res = lossless && (bd >= 24 || sample_rate > 48_000);
     let p = ui.painter();
@@ -126,6 +149,17 @@ pub fn paint_source_quality(
         let badge = Rect::from_center_size(rect.center(), Vec2::new(w, h));
         p.image(badges.atmos_tex.id(), badge, Rect::from_min_max(egui::Pos2::new(0.47, 0.0), egui::Pos2::new(1.0, 1.0)), Color32::from_rgb(242, 246, 255));
         "Spatial audio (Atmos)".to_string()
+    } else if is_dsd {
+        // Official gold metallic DSD Direct Stream Digital sticker (square, same slot as Hi-Res AUDIO).
+        let side = rect.height().min(rect.width()).max(14.0);
+        let badge = Rect::from_center_size(rect.center(), Vec2::splat(side));
+        p.image(badges.dsd_tex.id(), badge, Rect::from_min_max(egui::Pos2::ZERO, egui::Pos2::new(1.0, 1.0)), Color32::WHITE);
+        let lbl = if f.starts_with("DSD") { f.clone() } else { "DSD".to_string() };
+        if sample_rate >= 2_700_000 {
+            format!("{lbl} · Direct Stream Digital (1-bit · {:.2} MHz)", sample_rate as f64 / 1_000_000.0)
+        } else {
+            format!("{lbl} · Direct Stream Digital (1-bit)")
+        }
     } else if hi_res {
         // The Hi-Res sticker keeps its exact square shape in every slot.
         let side = rect.height().min(rect.width()).max(14.0);

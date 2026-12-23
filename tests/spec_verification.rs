@@ -266,3 +266,31 @@ fn artist_identity_merges_spelling_variants() {
     assert!(artist_page_matches("Crystal Kay, Chemistry", "CHEMISTRY"), "collaborators belong on the artist page");
     assert!(!artist_page_matches("Lisa & Ace", "LiSA"), "wrong artist must not leak into the page");
 }
+
+
+#[test]
+fn dsd_official_badge_detection_and_telemetry_spec() {
+    use rechord_pc::ui::badges::is_dsd_format;
+    assert!(is_dsd_format("DSD64", Some(1), 2_822_400));
+    assert!(is_dsd_format("DSD128", Some(1), 5_644_800));
+    assert!(is_dsd_format("DSD256", Some(1), 11_289_600));
+    assert!(is_dsd_format("DSD512", Some(1), 22_579_200));
+    assert!(is_dsd_format("DSD1024", Some(1), 45_158_400));
+    assert!(is_dsd_format("DSF", None, 0));
+    assert!(is_dsd_format("DFF", None, 0));
+    assert!(!is_dsd_format("FLAC", Some(24), 96_000));
+    assert!(!is_dsd_format("MP3", None, 44_100));
+
+    let mut tr = make_test_track("dsd1", "7.Maho.2.1", "Unknown Artist", "SACD", "Classical", 0, 0, true, Some(1), 5_644_800);
+    tr.format = "DSD128".into();
+    assert!(tr.is_dsd());
+    assert!(tr.is_hi_res_audio());
+
+    let mut snap = PipelineSnapshot::default();
+    snap.container_format = "DSD256".into();
+    snap.source_bit_depth = Some(1);
+    snap.source_sample_rate = 11_289_600;
+    assert!(snap.is_dsd());
+    assert!(snap.is_hi_res());
+    assert_eq!(snap.quality_tier_label(), "DSD Direct Stream Digital");
+}

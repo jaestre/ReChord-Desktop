@@ -2075,17 +2075,28 @@ impl ReChordApp {
  let flag = self.ytm_autodetect.clone();
  thread::spawn(move || {
  let deadline = Instant::now() + Duration::from_secs(600);
- let result = loop {
- if let Ok(header) = rechord_pc::integrations::cookie_extract::extract_youtube_cookie_header() {
- if !header.trim().is_empty() {
- break Ok(header);
- }
- }
- if Instant::now() >= deadline {
- break Err("Timed out waiting for the YouTube Music sign-in. Click Sign in with Google again.".to_string());
- }
- thread::sleep(Duration::from_secs(3));
- };
+            let mut v20_hits = 0u32;
+            let result = loop {
+                match rechord_pc::integrations::cookie_extract::extract_youtube_cookie_header() {
+                    Ok(header) if !header.trim().is_empty() => break Ok(header),
+                    Ok(_) => {}
+                    Err(e) => {
+                        if e.contains("v20 App-Bound Encryption") {
+                            v20_hits += 1;
+                            if v20_hits >= 2 {
+                                break Err(
+                                    "Chrome/Edge v20 App-Bound Encryption blocks automatic cookie import. Sign in via Firefox, or open Settings -> Linked Accounts -> Paste Cookie."
+                                        .to_string(),
+                                );
+                            }
+                        }
+                    }
+                }
+                if Instant::now() >= deadline {
+                    break Err("Timed out waiting for the YouTube Music sign-in. Click Sign in with Google again.".to_string());
+                }
+                thread::sleep(Duration::from_secs(3));
+            };
  flag.store(false, Ordering::SeqCst);
  let _ = tx.send(BgTaskResult::CookieExtractDone(result));
  });
@@ -5811,10 +5822,10 @@ impl eframe::App for ReChordApp {
  });
  } else {
  rechord_pc::platform::process_utils::open_url_in_browser("https://music.youtube.com/");
- self.explore_ui.ytm_link_pending = true;
- self.explore_ui.status_text =
- "Sign in to YouTube Music in your browser, then click Finish linking from browser."
- .into();
+                        self.explore_ui.ytm_link_pending = true;
+                        self.explore_ui.status_text =
+                            "Syncing YouTube Music in background — feel free to explore.".into();
+                        self.spawn_youtube_link_autodetect();
  }
  }
  if let Some((label, query)) = ex_act.trigger_curated_search {
@@ -5925,11 +5936,12 @@ impl eframe::App for ReChordApp {
  if nav.back { self.go_back(); }
  if nav.forward { self.go_forward(); }
  if s_act.link_youtube_browser {
- rechord_pc::platform::process_utils::open_url_in_browser("https://music.youtube.com/");
- self.settings_ui.pending_ytm_link = true;
- self.settings_ui.status_notice =
- "Sign in to YouTube Music in your browser, then click Finish linking.".into();
- }
+                    rechord_pc::platform::process_utils::open_url_in_browser("https://music.youtube.com/");
+                    self.settings_ui.pending_ytm_link = true;
+                    self.settings_ui.status_notice =
+                        "Syncing YouTube Music in background — feel free to explore.".into();
+                    self.spawn_youtube_link_autodetect();
+                }
  if s_act.finish_youtube_link {
  self.settings_ui.status_notice =
  "Importing YouTube cookie from your browser...".into();
@@ -6275,10 +6287,15 @@ impl eframe::App for ReChordApp {
  if act.open_google_login {
                     rechord_pc::platform::process_utils::open_url_in_browser("https://music.youtube.com/");
                     self.settings_ui.pending_ytm_link = true;
- // No Finish linking button: watch the browser sign-in and link it
- // automatically, then jump to Settings for the Media Library setup.
- self.spawn_youtube_link_autodetect();
- }
+                    self.explore_ui.ytm_link_pending = true;
+                    self.setup_gate_active = false;
+                    self.navigate_to(AppTab::Home);
+                    self.explore_ui.status_text =
+                        "Syncing YouTube Music in background — feel free to explore.".into();
+                    self.settings_ui.status_notice =
+                        "Syncing YouTube Music in background — feel free to explore.".into();
+                    self.spawn_youtube_link_autodetect();
+                }
  if act.finish_google_login {
  let tx = self.bg_tx.clone();
  thread::spawn(move || {
