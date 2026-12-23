@@ -225,7 +225,13 @@ fn probe_dsf(file: &mut File) -> Result<DsdTrackInfo, String> {
     }
     let data_chunk_size = u64::from_le_bytes(data_hdr[4..12].try_into().unwrap());
     let data_offset = file.stream_position().map_err(|e| e.to_string())?;
-    let data_bytes = data_chunk_size.saturating_sub(12).min(file_len.saturating_sub(data_offset));
+    let raw_data_bytes = data_chunk_size.saturating_sub(12).min(file_len.saturating_sub(data_offset));
+    let sample_data_bytes = if sample_count > 0 && channels > 0 {
+        ((sample_count.div_ceil(8)).saturating_mul(channels as u64)).min(raw_data_bytes)
+    } else {
+        raw_data_bytes
+    };
+    let data_bytes = if sample_data_bytes > 0 { sample_data_bytes } else { raw_data_bytes };
     let rate = DsdRate::from_bit_rate(bit_rate_hz)
         .ok_or_else(|| format!("Unsupported DSD bit rate: {bit_rate_hz} Hz"))?;
     let duration_secs = if bit_rate_hz > 0 && sample_count > 0 {
@@ -538,6 +544,7 @@ pub struct DsdDecimator {
     num_phases: usize,
     tables: Vec<[f64; 256]>,
     history: Vec<Vec<u8>>,
+    hist_cursor: Vec<usize>,
     gain: f64,
 }
 
@@ -595,6 +602,7 @@ impl DsdDecimator {
             num_phases,
             tables,
             history: vec![vec![0x69u8; num_phases]; ch],
+            hist_cursor: vec![0usize; ch],
             gain: gain.linear_gain(),
         }
     }
@@ -603,6 +611,7 @@ impl DsdDecimator {
         for h in &mut self.history {
             h.fill(0x69);
         }
+        self.hist_cursor.fill(0);
     }
 
     pub fn decimate_planar_msb(
@@ -619,12 +628,16 @@ impl DsdDecimator {
             let base = f * self.step_bytes;
             for c in 0..ch {
                 let hist = &mut self.history[c];
-                let keep = self.num_phases - self.step_bytes;
-                hist.copy_within(self.step_bytes..self.num_phases, 0);
-                hist[keep..self.num_phases].copy_from_slice(&planar_msb[c][base..base + self.step_bytes]);
+                let cur = self.hist_cursor[c];
+                for k in 0..self.step_bytes {
+                    hist[(cur + k) % self.num_phases] = planar_msb[c][base + k];
+                }
+                let next_cur = (cur + self.step_bytes) % self.num_phases;
+                self.hist_cursor[c] = next_cur;
                 let mut sum = 0.0_f64;
-                for (p, &b) in hist.iter().enumerate() {
-                    sum += self.tables[p][b as usize];
+                for p in 0..self.num_phases {
+                    let b = hist[(next_cur + p) % self.num_phases] as usize;
+                    sum += self.tables[p][b];
                 }
                 out_f64.push((sum * self.gain).clamp(-1.0, 1.0));
             }

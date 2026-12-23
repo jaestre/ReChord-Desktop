@@ -172,7 +172,11 @@ impl PipelineSnapshot {
     }
 
     pub fn is_sample_rate_matched(&self) -> bool {
-        self.source_sample_rate == self.output_sample_rate && !self.resampler_active
+        let is_dop_carrier = self.source_bit_depth == Some(1)
+            && self.output_sample_rate > 0
+            && (self.source_sample_rate == self.output_sample_rate * 16
+                || self.source_sample_rate == self.output_sample_rate * 8);
+        (self.source_sample_rate == self.output_sample_rate || is_dop_carrier) && !self.resampler_active
     }
 
     /// True whenever the transport path from decoder -> OS -> DAC is 100% bit-perfect

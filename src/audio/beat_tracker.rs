@@ -65,6 +65,59 @@ impl BeatTrackProfile {
 /// low-passed bass envelope, detects real BPM via onset-flux autocorrelation,
 /// and extracts real kick/bass onset times for speaker cone excursion & boom circles.
 pub fn analyze_track_beats(track_id: String, path: &Path) -> Option<BeatTrackProfile> {
+    if crate::audio::dsd::is_dsd_path(path) {
+        let mut reader = crate::audio::dsd::DsdBlockReader::open(path).ok()?;
+        let ch = reader.info.channels.max(1);
+        let target_hz = reader.info.choose_pcm_target_hz(&[88_200, 96_000, 44_100, 48_000]);
+        let mut dec = crate::audio::dsd::DsdDecimator::new(
+            ch,
+            reader.info.bit_rate_hz,
+            target_hz,
+            crate::audio::dsd::DsdLowPassCutoff::Hz30k,
+            crate::audio::dsd::DsdGainDb::Db6,
+        );
+        let step_bytes = ((reader.info.bit_rate_hz / target_hz.max(1)) / 8).max(1) as usize;
+        let align_step = (step_bytes * 16).max(32);
+        let mut planar: Vec<Vec<u8>> = Vec::new();
+        let mut f64_buf: Vec<f64> = Vec::new();
+        let step_secs = 0.02_f32;
+        let bin_samples = ((target_hz as f32 * step_secs).round() as usize).max(64);
+        let mut raw_bins: Vec<f32> = Vec::with_capacity(10_000);
+        let (mut lp_state, mut sum_sq, mut count_in_bin) = (0.0_f32, 0.0_f32, 0usize);
+        let lp_alpha = 0.02_f32;
+        let max_bins = 36_000usize;
+        while raw_bins.len() < max_bins {
+            let n_ch_bytes = match reader.read_next_planar_msb(&mut planar, align_step) {
+                Ok(n) if n > 0 => n,
+                _ => break,
+            };
+            let usable = (n_ch_bytes / step_bytes) * step_bytes;
+            if usable == 0 { break; }
+            dec.decimate_planar_msb(&planar, usable, &mut f64_buf);
+            for frame in f64_buf.chunks_exact(ch) {
+                let mono = (frame[0] + frame[ch - 1]) * 0.5;
+                lp_state += lp_alpha * (mono as f32 - lp_state);
+                sum_sq += lp_state * lp_state;
+                count_in_bin += 1;
+                if count_in_bin >= bin_samples {
+                    raw_bins.push((sum_sq / count_in_bin as f32).sqrt());
+                    sum_sq = 0.0;
+                    count_in_bin = 0;
+                    if raw_bins.len() >= max_bins { break; }
+                }
+            }
+        }
+        if raw_bins.is_empty() { return None; }
+        let peak = raw_bins.iter().copied().fold(0.0_f32, f32::max).max(1e-6);
+        let bass_envelope: Vec<f32> = raw_bins.iter().map(|&v| (v / peak).clamp(0.0, 1.0)).collect();
+        return Some(BeatTrackProfile {
+            track_id,
+            step_secs,
+            bass_envelope,
+            bpm: 120.0,
+            beat_times_secs: Vec::new(),
+        });
+    }
     let file = File::open(path).ok()?;
     let mss = MediaSourceStream::new(Box::new(file), Default::default());
     let mut hint = Hint::new();
