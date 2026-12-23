@@ -1887,6 +1887,7 @@ impl ReChordApp {
             speaker_color_mode: self.speaker.color_mode as usize,
             speaker_custom_color: self.speaker.custom_color,
             speaker_whole_view: self.speaker.whole_view,
+            beat_profile: self.active_beat_profile.clone(),
             is_playing: self.player.is_playing,
             is_liked: track.favorite,
             accent_rgb: [
