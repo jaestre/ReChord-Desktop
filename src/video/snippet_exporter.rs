@@ -1,4 +1,6 @@
+use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
+use std::process::Stdio;
 
 use ab_glyph::{point, Font, FontRef, PxScale, ScaleFont};
 use image::{imageops, Rgba, RgbaImage};
@@ -1645,310 +1647,602 @@ fn build_story_layers(
             (bg, None, fg, full)
         }
         SnippetFrameStyle::Speaker => {
-            // Android-parity Single Speaker framing:
-            // Whole (`true`) -> centered 1064 px quad (95.4% W outer rim);
-            // Close-up (`false`) -> zoomed 1618 px quad cropped to the left side.
-            let (quad_d, cx, cy) = if req.speaker_whole_view {
-                (1064.0f32, STORY_WIDTH as f32 * 0.50, 536.0f32)
-            } else {
-                // Reduced close-up woofer (`right_rim = 853 px`) leaving +90 px horizontal
-                // and +193 px radial breathing room clear of all 8 right-rail buttons.
-                (1560.0f32, 200.0f32, 580.0f32)
-            };
-            let half_q = quad_d * 0.5;
-            let r_rim = half_q * 0.968;
-            let r_ring_in = half_q * 0.900;
-            let r_lock = half_q * 0.876;
-            let r_cone_out = half_q * 0.714;
-            let r_cone_in = half_q * 0.336;
-            let r_dc = half_q * 0.319;
-            draw_aa_disc(&mut bg, cx, cy + 16.0, r_rim + 10.0, Rgba([0, 0, 0, 140]));
-
-            let cone_tint: [f32; 3] = match req.speaker_color_mode {
-                0 => [0.27, 0.28, 0.30],
-                2 => req.speaker_custom_color,
-                _ => [
-                    (req.accent_rgb[0] as f32 / 255.0 * 0.74 + 0.14).clamp(0.14, 0.90),
-                    (req.accent_rgb[1] as f32 / 255.0 * 0.74 + 0.14).clamp(0.14, 0.90),
-                    (req.accent_rgb[2] as f32 / 255.0 * 0.74 + 0.16).clamp(0.14, 0.92),
-                ],
-            };
-
-            let photo_loaded = if req.photorealistic_tonearm {
-                let raw = match req.speaker_cone_finish {
-                    1 => SPEAKER_PHOTO_WOVEN_PNG,
-                    2 => SPEAKER_PHOTO_ALU_PNG,
-                    _ => SPEAKER_PHOTO_PAPER_PNG,
-                };
-                image::load_from_memory(raw).ok().map(|im| {
-                    let side = quad_d.round() as u32;
-                    im.resize_exact(side, side, imageops::FilterType::Lanczos3).to_rgba8()
-                })
-            } else {
-                None
-            };
-
-            if let Some(photo_sp) = photo_loaded {
-                let side = photo_sp.width();
-                let ox = (cx - half_q).round() as i32;
-                let oy = (cy - half_q).round() as i32;
-                for sy in 0..side {
-                    let dy_px = sy as f32 - half_q;
-                    let py = oy + sy as i32;
-                    if py < 0 || py >= STORY_HEIGHT as i32 { continue; }
-                    for sx in 0..side {
-                        let px = ox + sx as i32;
-                        if px < 0 || px >= STORY_WIDTH as i32 { continue; }
-                        let mut p = *photo_sp.get_pixel(sx, sy);
-                        if p[3] == 0 { continue; }
-                        if req.speaker_color_mode != 0 {
-                            let dx_px = sx as f32 - half_q;
-                            let r_px = dx_px.hypot(dy_px);
-                            if r_px > r_cone_in && r_px < r_cone_out {
-                                let lum = (0.299 * p[0] as f32 + 0.587 * p[1] as f32 + 0.114 * p[2] as f32) / 255.0;
-                                let c_in = ((r_px - r_cone_in) / 14.0).clamp(0.0, 1.0);
-                                let c_out = ((r_cone_out - r_px) / 14.0).clamp(0.0, 1.0);
-                                let w = c_in * c_out * 0.86;
-                                for ch in 0..3 {
-                                    let raw_t = if req.speaker_cone_finish == 2 {
-                                        (lum / 0.54) * (cone_tint[ch] * 0.44 + 0.45)
-                                    } else {
-                                        (lum / 0.28) * cone_tint[ch] * 0.74
-                                    };
-                                    let soft_t = raw_t / (1.0 + (raw_t - 0.82).max(0.0) * 1.4);
-                                    let orig = p[ch] as f32 / 255.0;
-                                    p[ch] = ((orig * (1.0 - w) + soft_t.clamp(0.0, 1.0) * w) * 255.0).round().clamp(0.0, 255.0) as u8;
-                                }
-                            }
-                        }
-                        blend_px(&mut bg, px, py, p);
-                    }
-                }
-            } else {
-                // Android-faithful Simple Speaker pixel shader (1:1 parity with `speaker_renderer.rs`):
-                // Stepped gunmetal flange, 8 countersunk Phillips screws, 3D toroidal rubber surround,
-                // and crisp Paper ribs / 2x2 Diagonal Kevlar Woven / Spun Brushed Aluminum cones.
-                let min_x = ((cx - half_q).floor() as i32).max(0);
-                let max_x = ((cx + half_q).ceil() as i32).min(STORY_WIDTH as i32 - 1);
-                let min_y = ((cy - half_q).floor() as i32).max(0);
-                let max_y = ((cy + half_q).ceil() as i32).min(STORY_HEIGHT as i32 - 1);
-                let (rn_rim, rn_ring_in, rn_lock, rn_cone_out, rn_dc) = (0.968f32, 0.900f32, 0.876f32, 0.714f32, 0.319f32);
-                let base_c = if req.speaker_color_mode == 0 { [0.30f32, 0.31, 0.33] } else { cone_tint };
-                let screws: [(f32, f32, f32, f32); 8] = std::array::from_fn(|k| {
-                    let sa = (22.5 + k as f32 * 45.0).to_radians();
-                    (sa.cos() * 0.934, sa.sin() * 0.934, (sa + 0.4).cos(), (sa + 0.4).sin())
-                });
-                let smooth = |e0: f32, e1: f32, v: f32| -> f32 {
-                    let t = ((v - e0) / (e1 - e0)).clamp(0.0, 1.0);
-                    t * t * (3.0 - 2.0 * t)
-                };
-                for py in min_y..=max_y {
-                    let uy = (py as f32 + 0.5 - cy) / half_q;
-                    for px in min_x..=max_x {
-                        let ux = (px as f32 + 0.5 - cx) / half_q;
-                        let r = ux.hypot(uy);
-                        if r > rn_rim + 0.008 { continue; }
-                        let alpha_f = ((rn_rim + 0.004 - r) * half_q).clamp(0.0, 1.0);
-                        if alpha_f <= 0.001 { continue; }
-                        let ang = uy.atan2(ux);
-                        let key = 0.72 + 0.28 * (ang + 2.18).cos();
-                        let mut col = [0.0f32; 3];
-
-                        if r >= rn_ring_in {
-                            let tf = ((r - rn_ring_in) / (rn_rim - rn_ring_in)).clamp(0.0, 1.0);
-                            let prof = if tf < 0.12 {
-                                0.42 + (tf / 0.12) * 0.50
-                            } else if tf < 0.78 {
-                                0.90 + 0.12 * (((tf - 0.12) / 0.66) * std::f32::consts::PI).sin()
-                            } else {
-                                1.06 - ((tf - 0.78) / 0.22) * 0.50
-                            };
-                            let mul = prof * (0.76 + 0.30 * (ang + 2.18).cos());
-                            let hi = (-((r - (rn_rim - 0.011)) / 0.0045).powi(2)).exp() * 0.11 * key
-                                   + (-((r - (rn_ring_in + 0.007)) / 0.0045).powi(2)).exp() * 0.07 * key;
-                            col = [0.155 * mul + hi, 0.158 * mul + hi, 0.178 * mul + hi];
-                        } else if r >= rn_lock {
-                            let tg = ((r - 0.886).abs() / 0.014).clamp(0.0, 1.0);
-                            let m = 0.75 + 0.55 * tg;
-                            col = [0.032 * m, 0.034 * m, 0.044 * m];
-                        } else if r >= rn_cone_out {
-                            let ts = ((r - rn_cone_out) / (rn_lock - rn_cone_out)).clamp(0.0, 1.0);
-                            let tor = (1.0 - (ts * 2.0 - 1.0).powi(2)).max(0.0).sqrt();
-                            let sp = (ang + 2.12).cos().max(0.0).powf(3.2) * tor.powi(4) * 0.20
-                                   + (ang - 0.92).cos().max(0.0).powf(4.0) * tor.powi(5) * 0.09;
-                            let ao = (0.24 + 0.76 * (ts * std::f32::consts::PI).sin()) * (0.70 + 0.48 * tor * key);
-                            let crev = (-((r - (rn_cone_out + 0.004)) / 0.007).powi(2)).exp()
-                                     + (-((r - (rn_lock - 0.004)) / 0.007).powi(2)).exp();
-                            let cm = 1.0 - (crev * 0.65).clamp(0.0, 0.82);
-                            col = [(0.095 * ao + sp) * cm, (0.097 * ao + sp) * cm, (0.112 * ao + sp) * cm];
-                        } else if r >= rn_dc {
-                            let ct = ((r - rn_dc) / (rn_cone_out - rn_dc)).clamp(0.0, 1.0);
-                            let dish = (0.62 + 0.46 * ct.powf(0.72)) * (1.0 - 0.22 * (ang + 2.18).cos() * ct);
-                            let ao = (1.0 - 0.50 * (-((r - rn_dc) / 0.020).powi(2)).exp())
-                                   * (1.0 - 0.44 * (-((r - rn_cone_out) / 0.020).powi(2)).exp());
-                            if req.speaker_cone_finish == 0 {
-                                let rb = 0.5 + 0.5 * (r * 255.0).sin();
-                                let gr = ((ux * 240.0 * 12.9898 + uy * 240.0 * 78.233).sin() * 43758.5453).fract() - 0.5;
-                                let fac = (0.85 + 0.16 * rb + 0.035 * gr) * dish * 0.88 * ao;
-                                col = [base_c[0] * fac, base_c[1] * fac, base_c[2] * fac];
-                            } else if req.speaker_cone_finish == 1 {
-                                let wu = (ux + uy) / 0.036;
-                                let wv = (ux - uy) / 0.036;
-                                let par = (wu * std::f32::consts::PI).sin() * (wv * std::f32::consts::PI).sin();
-                                let wr = if par > 0.0 {
-                                    0.58 + 0.50 * (0.5 + 0.5 * (wu * std::f32::consts::TAU).cos()).powf(0.72)
-                                } else {
-                                    0.48 + 0.44 * (0.5 + 0.5 * (wv * std::f32::consts::TAU).cos()).powf(0.72)
-                                };
-                                let fu = wu.rem_euclid(1.0);
-                                let fv = wv.rem_euclid(1.0);
-                                let sg = smooth(0.0, 0.14, fu.min(1.0 - fu)) * smooth(0.0, 0.14, fv.min(1.0 - fv));
-                                let an = 0.88 + 0.18 * (ang * 2.0 - 0.52).cos().abs().powi(2);
-                                let fac = (0.42 + 0.66 * (wr * (0.64 + 0.36 * sg))) * dish * an * 0.90 * ao;
-                                col = [base_c[0] * fac, base_c[1] * fac, base_c[2] * fac];
-                            } else {
-                                let spun = 0.92 + 0.07 * (r * 410.0).sin() + 0.025 * (r * 145.0).sin();
-                                let bow = (ang * 2.0 + 0.56).cos().abs().powf(2.8) * 0.52
-                                        + (ang - 2.35).cos().abs().powf(2.2) * 0.14;
-                                let mt = if req.speaker_color_mode == 0 {
-                                    [0.64f32, 0.65, 0.68]
-                                } else {
-                                    [base_c[0] * 0.48 + 0.76 * 0.52, base_c[1] * 0.48 + 0.77 * 0.52, base_c[2] * 0.48 + 0.80 * 0.52]
-                                };
-                                let m = spun * (0.52 * dish + 0.74 * bow);
-                                col = [(mt[0] * m + bow * 0.12) * ao, (mt[1] * m + bow * 0.12) * ao, (mt[2] * m + bow * 0.12) * ao];
-                            }
-                        } else {
-                            col = [0.09, 0.095, 0.115];
-                        }
-
-                        if r > rn_ring_in - 0.01 {
-                            for &(spx, spy, cs, sn) in &screws {
-                                let dvx = ux - spx;
-                                let dvy = uy - spy;
-                                let sd = dvx.hypot(dvy);
-                                if sd < 0.036 {
-                                    let rdx = dvx * cs + dvy * sn;
-                                    let rdy = -dvx * sn + dvy * cs;
-                                    let hm = 1.0 - smooth(0.021, 0.027, sd);
-                                    let rm = 1.0 - smooth(0.027, 0.035, sd);
-                                    let sp_s = (-(((dvx + 0.006) / 0.013).powi(2) + ((dvy + 0.006) / 0.013).powi(2))).exp() * 0.34;
-                                    let sl = ((1.0 - smooth(0.0026, 0.0046, rdy.abs())) * (1.0 - smooth(0.013, 0.017, rdx.abs())))
-                                        .max((1.0 - smooth(0.0026, 0.0046, rdx.abs())) * (1.0 - smooth(0.013, 0.017, rdy.abs())));
-                                    let s_mul = 1.0 - sl * 0.84;
-                                    let hc = [(0.46 + sp_s) * s_mul, (0.48 + sp_s) * s_mul, (0.52 + sp_s) * s_mul];
-                                    let sc = [
-                                        0.04 * (1.0 - hm) + hc[0] * hm,
-                                        0.04 * (1.0 - hm) + hc[1] * hm,
-                                        0.055 * (1.0 - hm) + hc[2] * hm,
-                                    ];
-                                    for ch in 0..3 {
-                                        col[ch] = col[ch] * (1.0 - rm) + sc[ch] * rm;
-                                    }
-                                }
-                            }
-                        }
-                        let p_out = Rgba([
-                            (col[0].clamp(0.0, 1.0) * 255.0).round() as u8,
-                            (col[1].clamp(0.0, 1.0) * 255.0).round() as u8,
-                            (col[2].clamp(0.0, 1.0) * 255.0).round() as u8,
-                            (alpha_f * 255.0).round() as u8,
-                        ]);
-                        blend_px(&mut bg, px, py, p_out);
-                    }
-                }
-            }
-
-            // Circular album art dust cap (clipped strictly to circle r_dc).
-            if let Some(src) = art_img {
-                let d = (r_dc * 2.0).ceil().max(4.0) as u32;
-                let cap = imageops::resize(src, d, d, imageops::FilterType::Lanczos3);
-                let ox = (cx - r_dc).round() as i32;
-                let oy = (cy - r_dc).round() as i32;
-                for sy in 0..d {
-                    let py = oy + sy as i32;
-                    if py < 0 || py >= STORY_HEIGHT as i32 { continue; }
-                    for sx in 0..d {
-                        let px = ox + sx as i32;
-                        if px < 0 || px >= STORY_WIDTH as i32 { continue; }
-                        let dist = (sx as f32 + 0.5 - r_dc).hypot(sy as f32 + 0.5 - r_dc);
-                        let cov = (r_dc - dist + 0.7).clamp(0.0, 1.0);
-                        if cov > 0.0 {
-                            let mut p = *cap.get_pixel(sx, sy);
-                            p[3] = (p[3] as f32 * cov).round() as u8;
-                            blend_px(&mut bg, px, py, p);
-                        }
-                    }
-                }
-            } else {
-                draw_aa_disc(&mut bg, cx, cy, r_dc, Rgba([24, 25, 30, 255]));
-            }
-            draw_aa_ring(&mut bg, cx, cy, r_dc, 5.0, Rgba([16, 17, 22, 255]));
-
-            // Track-adaptive circular outer-ring status bar (r = 0.8857 * half_q, 130° -> 410° CW)
-            // with subtle rim-blended unplayed track groove showing the exact stop point at 410°.
-            let r_arc = half_q * 0.8857;
-            let p_clamped = req.progress_01.clamp(0.0, 1.0);
-            let end_deg = 130.0 + p_clamped * 280.0;
-            let ac_r = req.accent_rgb[0];
-            let ac_g = req.accent_rgb[1];
-            let ac_b = req.accent_rgb[2];
-            let unplayed_col = Rgba([
-                ((ac_r as u16 + 150) / 2).min(255) as u8,
-                ((ac_g as u16 + 150) / 2).min(255) as u8,
-                ((ac_b as u16 + 160) / 2).min(255) as u8,
-                56,
-            ]);
-            let mut prev_bg = (
-                cx + 130.0f32.to_radians().cos() * r_arc,
-                cy + 130.0f32.to_radians().sin() * r_arc,
-            );
-            for i in 1..=120 {
-                let a = (130.0 + 280.0 * (i as f32 / 120.0)).to_radians();
-                let next_bg = (cx + a.cos() * r_arc, cy + a.sin() * r_arc);
-                draw_aa_segment(&mut bg, prev_bg.0, prev_bg.1, next_bg.0, next_bg.1, 7.0, Rgba([8, 10, 14, 108]));
-                draw_aa_segment(&mut bg, prev_bg.0, prev_bg.1, next_bg.0, next_bg.1, 4.2, unplayed_col);
-                prev_bg = next_bg;
-            }
-            if p_clamped > 0.004 {
-                let steps = ((p_clamped * 120.0).ceil() as usize).max(4);
-                let mut prev_pt = (
-                    cx + 130.0f32.to_radians().cos() * r_arc,
-                    cy + 130.0f32.to_radians().sin() * r_arc,
-                );
-                let halo_col = Rgba([
-                    ((ac_r as u16 * 82 + 46 * 18) / 100).min(255) as u8,
-                    ((ac_g as u16 * 82 + 46 * 18) / 100).min(255) as u8,
-                    ((ac_b as u16 * 82 + 54 * 18) / 100).min(255) as u8,
-                    92,
-                ]);
-                let core_col = Rgba([
-                    (ac_r as u16 * 65 / 100 + 92).min(255) as u8,
-                    (ac_g as u16 * 65 / 100 + 92).min(255) as u8,
-                    (ac_b as u16 * 65 / 100 + 92).min(255) as u8,
-                    215,
-                ]);
-                for i in 1..=steps {
-                    let a = (130.0 + (end_deg - 130.0) * (i as f32 / steps as f32)).to_radians();
-                    let next_pt = (cx + a.cos() * r_arc, cy + a.sin() * r_arc);
-                    draw_aa_segment(&mut bg, prev_pt.0, prev_pt.1, next_pt.0, next_pt.1, 12.0, halo_col);
-                    draw_aa_segment(&mut bg, prev_pt.0, prev_pt.1, next_pt.0, next_pt.1, 5.0, core_col);
-                    prev_pt = next_pt;
-                }
-            }
-            let ea = end_deg.to_radians();
-            let (bx, by) = (cx + ea.cos() * r_arc, cy + ea.sin() * r_arc);
-            let br = (half_q * 0.028).max(12.0);
-            draw_aa_disc(&mut bg, bx, by + 2.5, br * 1.15, Rgba([0, 0, 0, 145]));
-            draw_aa_disc(&mut bg, bx, by, br, Rgba([248, 246, 255, 255]));
-            draw_aa_ring(&mut bg, bx, by, br, 2.5, Rgba([ac_r, ac_g, ac_b, 200]));
-
+            let (mut bg_spk, quad_d, cx, cy) = render_speaker_story_base(req, art_img);
+            draw_speaker_story_progress_arc(&mut bg_spk, cx, cy, quad_d * 0.5, req.progress_01, req.accent_rgb);
             draw_player_chrome_and_text(&mut fg, req);
-            let mut full = bg.clone();
+            let mut full = bg_spk.clone();
             imageops::overlay(&mut full, &fg, 0, 0);
-            (bg, None, fg, full)
+            (bg_spk, None, fg, full)
         }
     }
+}
+
+/// Renders the static 1080x1920 Speaker Story canvas (backdrop, drop shadow,
+/// Photorealistic or Simple speaker, circular dust-cap art, and unplayed 280° rim groove)
+/// WITHOUT the active elapsed progress arc or foreground UI chrome.
+fn render_speaker_story_base(
+    req: &SnippetExportRequest,
+    art_img: Option<&RgbaImage>,
+) -> (RgbaImage, f32, f32, f32) {
+    let mut bg = paint_adaptive_backdrop(art_img, req.bg_top_rgb);
+    let (quad_d, cx, cy) = if req.speaker_whole_view {
+        (1064.0f32, STORY_WIDTH as f32 * 0.50, 536.0f32)
+    } else {
+        (1560.0f32, 200.0f32, 580.0f32)
+    };
+    let half_q = quad_d * 0.5;
+    let r_rim = half_q * 0.968;
+    let r_cone_out = half_q * 0.714;
+    let r_cone_in = half_q * 0.336;
+    let r_dc = half_q * 0.319;
+    draw_aa_disc(&mut bg, cx, cy + 16.0, r_rim + 10.0, Rgba([0, 0, 0, 140]));
+
+    let cone_tint: [f32; 3] = match req.speaker_color_mode {
+        0 => [0.27, 0.28, 0.30],
+        2 => req.speaker_custom_color,
+        _ => [
+            (req.accent_rgb[0] as f32 / 255.0 * 0.74 + 0.14).clamp(0.14, 0.90),
+            (req.accent_rgb[1] as f32 / 255.0 * 0.74 + 0.14).clamp(0.14, 0.90),
+            (req.accent_rgb[2] as f32 / 255.0 * 0.74 + 0.16).clamp(0.14, 0.92),
+        ],
+    };
+
+    let photo_loaded = if req.photorealistic_tonearm {
+        let raw = match req.speaker_cone_finish {
+            1 => SPEAKER_PHOTO_WOVEN_PNG,
+            2 => SPEAKER_PHOTO_ALU_PNG,
+            _ => SPEAKER_PHOTO_PAPER_PNG,
+        };
+        image::load_from_memory(raw).ok().map(|im| {
+            let side = quad_d.round() as u32;
+            im.resize_exact(side, side, imageops::FilterType::Lanczos3).to_rgba8()
+        })
+    } else {
+        None
+    };
+
+    if let Some(photo_sp) = photo_loaded {
+        let side = photo_sp.width();
+        let ox = (cx - half_q).round() as i32;
+        let oy = (cy - half_q).round() as i32;
+        for sy in 0..side {
+            let dy_px = sy as f32 - half_q;
+            let py = oy + sy as i32;
+            if py < 0 || py >= STORY_HEIGHT as i32 { continue; }
+            for sx in 0..side {
+                let px = ox + sx as i32;
+                if px < 0 || px >= STORY_WIDTH as i32 { continue; }
+                let mut p = *photo_sp.get_pixel(sx, sy);
+                if p[3] == 0 { continue; }
+                if req.speaker_color_mode != 0 {
+                    let dx_px = sx as f32 - half_q;
+                    let r_px = dx_px.hypot(dy_px);
+                    if r_px > r_cone_in && r_px < r_cone_out {
+                        let lum = (0.299 * p[0] as f32 + 0.587 * p[1] as f32 + 0.114 * p[2] as f32) / 255.0;
+                        let c_in = ((r_px - r_cone_in) / 14.0).clamp(0.0, 1.0);
+                        let c_out = ((r_cone_out - r_px) / 14.0).clamp(0.0, 1.0);
+                        let w = c_in * c_out * 0.86;
+                        for ch in 0..3 {
+                            let raw_t = if req.speaker_cone_finish == 2 {
+                                (lum / 0.54) * (cone_tint[ch] * 0.44 + 0.45)
+                            } else {
+                                (lum / 0.28) * cone_tint[ch] * 0.74
+                            };
+                            let soft_t = raw_t / (1.0 + (raw_t - 0.82).max(0.0) * 1.4);
+                            let orig = p[ch] as f32 / 255.0;
+                            p[ch] = ((orig * (1.0 - w) + soft_t.clamp(0.0, 1.0) * w) * 255.0).round().clamp(0.0, 255.0) as u8;
+                        }
+                    }
+                }
+                blend_px(&mut bg, px, py, p);
+            }
+        }
+    } else {
+        // Android-faithful Simple Speaker pixel shader (1:1 parity with `speaker_renderer.rs`).
+        let min_x = ((cx - half_q).floor() as i32).max(0);
+        let max_x = ((cx + half_q).ceil() as i32).min(STORY_WIDTH as i32 - 1);
+        let min_y = ((cy - half_q).floor() as i32).max(0);
+        let max_y = ((cy + half_q).ceil() as i32).min(STORY_HEIGHT as i32 - 1);
+        let (rn_rim, rn_ring_in, rn_lock, rn_cone_out, rn_dc) = (0.968f32, 0.900f32, 0.876f32, 0.714f32, 0.319f32);
+        let base_c = if req.speaker_color_mode == 0 { [0.30f32, 0.31, 0.33] } else { cone_tint };
+        let screws: [(f32, f32, f32, f32); 8] = std::array::from_fn(|k| {
+            let sa = (22.5 + k as f32 * 45.0).to_radians();
+            (sa.cos() * 0.934, sa.sin() * 0.934, (sa + 0.4).cos(), (sa + 0.4).sin())
+        });
+        let smooth = |e0: f32, e1: f32, v: f32| -> f32 {
+            let t = ((v - e0) / (e1 - e0)).clamp(0.0, 1.0);
+            t * t * (3.0 - 2.0 * t)
+        };
+        for py in min_y..=max_y {
+            let uy = (py as f32 + 0.5 - cy) / half_q;
+            for px in min_x..=max_x {
+                let ux = (px as f32 + 0.5 - cx) / half_q;
+                let r = ux.hypot(uy);
+                if r > rn_rim + 0.008 { continue; }
+                let alpha_f = ((rn_rim + 0.004 - r) * half_q).clamp(0.0, 1.0);
+                if alpha_f <= 0.001 { continue; }
+                let ang = uy.atan2(ux);
+                let key = 0.72 + 0.28 * (ang + 2.18).cos();
+                let mut col = [0.0f32; 3];
+
+                if r >= rn_ring_in {
+                    let tf = ((r - rn_ring_in) / (rn_rim - rn_ring_in)).clamp(0.0, 1.0);
+                    let prof = if tf < 0.12 {
+                        0.42 + (tf / 0.12) * 0.50
+                    } else if tf < 0.78 {
+                        0.90 + 0.12 * (((tf - 0.12) / 0.66) * std::f32::consts::PI).sin()
+                    } else {
+                        1.06 - ((tf - 0.78) / 0.22) * 0.50
+                    };
+                    let mul = prof * (0.76 + 0.30 * (ang + 2.18).cos());
+                    let hi = (-((r - (rn_rim - 0.011)) / 0.0045).powi(2)).exp() * 0.11 * key
+                           + (-((r - (rn_ring_in + 0.007)) / 0.0045).powi(2)).exp() * 0.07 * key;
+                    col = [0.155 * mul + hi, 0.158 * mul + hi, 0.178 * mul + hi];
+                } else if r >= rn_lock {
+                    let tg = ((r - 0.886).abs() / 0.014).clamp(0.0, 1.0);
+                    let m = 0.75 + 0.55 * tg;
+                    col = [0.032 * m, 0.034 * m, 0.044 * m];
+                } else if r >= rn_cone_out {
+                    let ts = ((r - rn_cone_out) / (rn_lock - rn_cone_out)).clamp(0.0, 1.0);
+                    let tor = (1.0 - (ts * 2.0 - 1.0).powi(2)).max(0.0).sqrt();
+                    let sp = (ang + 2.12).cos().max(0.0).powf(3.2) * tor.powi(4) * 0.20
+                           + (ang - 0.92).cos().max(0.0).powf(4.0) * tor.powi(5) * 0.09;
+                    let ao = (0.24 + 0.76 * (ts * std::f32::consts::PI).sin()) * (0.70 + 0.48 * tor * key);
+                    let crev = (-((r - (rn_cone_out + 0.004)) / 0.007).powi(2)).exp()
+                             + (-((r - (rn_lock - 0.004)) / 0.007).powi(2)).exp();
+                    let cm = 1.0 - (crev * 0.65).clamp(0.0, 0.82);
+                    col = [(0.095 * ao + sp) * cm, (0.097 * ao + sp) * cm, (0.112 * ao + sp) * cm];
+                } else if r >= rn_dc {
+                    let ct = ((r - rn_dc) / (rn_cone_out - rn_dc)).clamp(0.0, 1.0);
+                    let dish = (0.62 + 0.46 * ct.powf(0.72)) * (1.0 - 0.22 * (ang + 2.18).cos() * ct);
+                    let ao = (1.0 - 0.50 * (-((r - rn_dc) / 0.020).powi(2)).exp())
+                           * (1.0 - 0.44 * (-((r - rn_cone_out) / 0.020).powi(2)).exp());
+                    if req.speaker_cone_finish == 0 {
+                        let rb = 0.5 + 0.5 * (r * 255.0).sin();
+                        let gr = ((ux * 240.0 * 12.9898 + uy * 240.0 * 78.233).sin() * 43758.5453).fract() - 0.5;
+                        let fac = (0.85 + 0.16 * rb + 0.035 * gr) * dish * 0.88 * ao;
+                        col = [base_c[0] * fac, base_c[1] * fac, base_c[2] * fac];
+                    } else if req.speaker_cone_finish == 1 {
+                        let wu = (ux + uy) / 0.036;
+                        let wv = (ux - uy) / 0.036;
+                        let par = (wu * std::f32::consts::PI).sin() * (wv * std::f32::consts::PI).sin();
+                        let wr = if par > 0.0 {
+                            0.58 + 0.50 * (0.5 + 0.5 * (wu * std::f32::consts::TAU).cos()).powf(0.72)
+                        } else {
+                            0.48 + 0.44 * (0.5 + 0.5 * (wv * std::f32::consts::TAU).cos()).powf(0.72)
+                        };
+                        let fu = wu.rem_euclid(1.0);
+                        let fv = wv.rem_euclid(1.0);
+                        let sg = smooth(0.0, 0.14, fu.min(1.0 - fu)) * smooth(0.0, 0.14, fv.min(1.0 - fv));
+                        let an = 0.88 + 0.18 * (ang * 2.0 - 0.52).cos().abs().powi(2);
+                        let fac = (0.42 + 0.66 * (wr * (0.64 + 0.36 * sg))) * dish * an * 0.90 * ao;
+                        col = [base_c[0] * fac, base_c[1] * fac, base_c[2] * fac];
+                    } else {
+                        let spun = 0.92 + 0.07 * (r * 410.0).sin() + 0.025 * (r * 145.0).sin();
+                        let bow = (ang * 2.0 + 0.56).cos().abs().powf(2.8) * 0.52
+                                + (ang - 2.35).cos().abs().powf(2.2) * 0.14;
+                        let mt = if req.speaker_color_mode == 0 {
+                            [0.64f32, 0.65, 0.68]
+                        } else {
+                            [base_c[0] * 0.48 + 0.76 * 0.52, base_c[1] * 0.48 + 0.77 * 0.52, base_c[2] * 0.48 + 0.80 * 0.52]
+                        };
+                        let m = spun * (0.52 * dish + 0.74 * bow);
+                        col = [(mt[0] * m + bow * 0.12) * ao, (mt[1] * m + bow * 0.12) * ao, (mt[2] * m + bow * 0.12) * ao];
+                    }
+                } else {
+                    col = [0.09, 0.095, 0.115];
+                }
+
+                if r > rn_ring_in - 0.01 {
+                    for &(spx, spy, cs, sn) in &screws {
+                        let dvx = ux - spx;
+                        let dvy = uy - spy;
+                        let sd = dvx.hypot(dvy);
+                        if sd < 0.036 {
+                            let rdx = dvx * cs + dvy * sn;
+                            let rdy = -dvx * sn + dvy * cs;
+                            let hm = 1.0 - smooth(0.021, 0.027, sd);
+                            let rm = 1.0 - smooth(0.027, 0.035, sd);
+                            let sp_s = (-(((dvx + 0.006) / 0.013).powi(2) + ((dvy + 0.006) / 0.013).powi(2))).exp() * 0.34;
+                            let sl = ((1.0 - smooth(0.0026, 0.0046, rdy.abs())) * (1.0 - smooth(0.013, 0.017, rdx.abs())))
+                                .max((1.0 - smooth(0.0026, 0.0046, rdx.abs())) * (1.0 - smooth(0.013, 0.017, rdy.abs())));
+                            let s_mul = 1.0 - sl * 0.84;
+                            let hc = [(0.46 + sp_s) * s_mul, (0.48 + sp_s) * s_mul, (0.52 + sp_s) * s_mul];
+                            let sc = [
+                                0.04 * (1.0 - hm) + hc[0] * hm,
+                                0.04 * (1.0 - hm) + hc[1] * hm,
+                                0.055 * (1.0 - hm) + hc[2] * hm,
+                            ];
+                            for ch in 0..3 {
+                                col[ch] = col[ch] * (1.0 - rm) + sc[ch] * rm;
+                            }
+                        }
+                    }
+                }
+                let p_out = Rgba([
+                    (col[0].clamp(0.0, 1.0) * 255.0).round() as u8,
+                    (col[1].clamp(0.0, 1.0) * 255.0).round() as u8,
+                    (col[2].clamp(0.0, 1.0) * 255.0).round() as u8,
+                    (alpha_f * 255.0).round() as u8,
+                ]);
+                blend_px(&mut bg, px, py, p_out);
+            }
+        }
+    }
+
+    // Circular album art dust cap (clipped cleanly to circle r_dc).
+    if let Some(src) = art_img {
+        let d = (r_dc * 2.0).ceil().max(4.0) as u32;
+        let cap = imageops::resize(src, d, d, imageops::FilterType::Lanczos3);
+        let ox = (cx - r_dc).round() as i32;
+        let oy = (cy - r_dc).round() as i32;
+        for sy in 0..d {
+            let py = oy + sy as i32;
+            if py < 0 || py >= STORY_HEIGHT as i32 { continue; }
+            for sx in 0..d {
+                let px = ox + sx as i32;
+                if px < 0 || px >= STORY_WIDTH as i32 { continue; }
+                let dist = (sx as f32 + 0.5 - r_dc).hypot(sy as f32 + 0.5 - r_dc);
+                let cov = (r_dc - dist + 0.7).clamp(0.0, 1.0);
+                if cov > 0.0 {
+                    let mut p = *cap.get_pixel(sx, sy);
+                    p[3] = (p[3] as f32 * cov).round() as u8;
+                    blend_px(&mut bg, px, py, p);
+                }
+            }
+        }
+    } else {
+        draw_aa_disc(&mut bg, cx, cy, r_dc, Rgba([24, 25, 30, 255]));
+    }
+    draw_aa_ring(&mut bg, cx, cy, r_dc, 5.0, Rgba([16, 17, 22, 255]));
+
+    // Subtle rim-blended unplayed 280° circular track groove (r = 0.8857 * half_q, outside r_lock).
+    let r_arc = half_q * 0.8857;
+    let unplayed_col = Rgba([
+        ((req.accent_rgb[0] as u16 + 150) / 2).min(255) as u8,
+        ((req.accent_rgb[1] as u16 + 150) / 2).min(255) as u8,
+        ((req.accent_rgb[2] as u16 + 160) / 2).min(255) as u8,
+        56,
+    ]);
+    let mut prev_bg = (
+        cx + 130.0f32.to_radians().cos() * r_arc,
+        cy + 130.0f32.to_radians().sin() * r_arc,
+    );
+    for i in 1..=120 {
+        let a = (130.0 + 280.0 * (i as f32 / 120.0)).to_radians();
+        let next_bg = (cx + a.cos() * r_arc, cy + a.sin() * r_arc);
+        draw_aa_segment(&mut bg, prev_bg.0, prev_bg.1, next_bg.0, next_bg.1, 7.0, Rgba([8, 10, 14, 108]));
+        draw_aa_segment(&mut bg, prev_bg.0, prev_bg.1, next_bg.0, next_bg.1, 4.2, unplayed_col);
+        prev_bg = next_bg;
+    }
+
+    (bg, quad_d, cx, cy)
+}
+
+/// Draws the track-adaptive elapsed outer-ring arc and leading white scrubber bead at `progress_01`.
+fn draw_speaker_story_progress_arc(
+    canvas: &mut RgbaImage,
+    cx: f32,
+    cy: f32,
+    half_q: f32,
+    progress_01: f32,
+    accent_rgb: [u8; 3],
+) {
+    let r_arc = half_q * 0.8857;
+    let p_clamped = progress_01.clamp(0.0, 1.0);
+    let end_deg = 130.0 + p_clamped * 280.0;
+    let (ac_r, ac_g, ac_b) = (accent_rgb[0], accent_rgb[1], accent_rgb[2]);
+    if p_clamped > 0.004 {
+        let steps = ((p_clamped * 120.0).ceil() as usize).max(4);
+        let mut prev_pt = (
+            cx + 130.0f32.to_radians().cos() * r_arc,
+            cy + 130.0f32.to_radians().sin() * r_arc,
+        );
+        let halo_col = Rgba([
+            ((ac_r as u16 * 82 + 46 * 18) / 100).min(255) as u8,
+            ((ac_g as u16 * 82 + 46 * 18) / 100).min(255) as u8,
+            ((ac_b as u16 * 82 + 54 * 18) / 100).min(255) as u8,
+            92,
+        ]);
+        let core_col = Rgba([
+            (ac_r as u16 * 65 / 100 + 92).min(255) as u8,
+            (ac_g as u16 * 65 / 100 + 92).min(255) as u8,
+            (ac_b as u16 * 65 / 100 + 92).min(255) as u8,
+            215,
+        ]);
+        for i in 1..=steps {
+            let a = (130.0 + (end_deg - 130.0) * (i as f32 / steps as f32)).to_radians();
+            let next_pt = (cx + a.cos() * r_arc, cy + a.sin() * r_arc);
+            draw_aa_segment(canvas, prev_pt.0, prev_pt.1, next_pt.0, next_pt.1, 12.0, halo_col);
+            draw_aa_segment(canvas, prev_pt.0, prev_pt.1, next_pt.0, next_pt.1, 5.0, core_col);
+            prev_pt = next_pt;
+        }
+    }
+    let ea = end_deg.to_radians();
+    let (bx, by) = (cx + ea.cos() * r_arc, cy + ea.sin() * r_arc);
+    let br = (half_q * 0.028).max(12.0);
+    draw_aa_disc(canvas, bx, by + 2.5, br * 1.15, Rgba([0, 0, 0, 145]));
+    draw_aa_disc(canvas, bx, by, br, Rgba([248, 246, 255, 255]));
+    draw_aa_ring(canvas, bx, by, br, 2.5, Rgba([ac_r, ac_g, ac_b, 200]));
+}
+
+struct SpeakerFlexPx {
+    dst_off: usize,
+    dx: f32,
+    dy: f32,
+    r_norm: f32,
+    flex_w: f32,
+    rclip: f32,
+}
+
+struct SparseFgPx {
+    dst_off: usize,
+    r: u8,
+    g: u8,
+    b: u8,
+    a: u8,
+}
+
+/// Streams real-time 30 FPS animated Speaker Story frames directly to FFmpeg's stdin
+/// (`-f rawvideo -pixel_format rgba`), reproducing live playback cone excursion,
+/// expanding white boom circles synced to the clip's real bass & BPM beats, and
+/// advancing circular outer-ring status arc.
+#[allow(clippy::too_many_arguments)]
+fn export_animated_speaker_story_mp4(
+    req: &SnippetExportRequest,
+    art_img: Option<&RgbaImage>,
+    audio_in: &Path,
+    clamped_start: f64,
+    dur: u32,
+    start_arg: &str,
+    dur_arg: &str,
+    af_filter: &str,
+    out_path: &Path,
+) -> bool {
+    let (speaker_rest_bg, quad_d, cx, cy) = render_speaker_story_base(req, art_img);
+    let mut fg = RgbaImage::from_pixel(STORY_WIDTH, STORY_HEIGHT, Rgba([0, 0, 0, 0]));
+    draw_player_chrome_and_text(&mut fg, req);
+
+    let mut base_frame = speaker_rest_bg.clone();
+    imageops::overlay(&mut base_frame, &fg, 0, 0);
+
+    let half_q = quad_d * 0.5;
+    let w_usize = STORY_WIDTH as usize;
+    let h_usize = STORY_HEIGHT as usize;
+    let max_r_px = half_q * 0.915;
+    let min_x = ((cx - max_r_px).floor() as i32).max(0) as usize;
+    let max_x = ((cx + max_r_px).ceil() as i32).min(STORY_WIDTH as i32 - 1) as usize;
+    let min_y = ((cy - max_r_px).floor() as i32).max(0) as usize;
+    let max_y = ((cy + max_r_px).ceil() as i32).min(STORY_HEIGHT as i32 - 1) as usize;
+
+    let mut flex_lut: Vec<SpeakerFlexPx> = Vec::with_capacity(700_000);
+    let mut fg_over_flex: Vec<SparseFgPx> = Vec::new();
+    let fg_raw = fg.as_raw();
+
+    for py in min_y..=max_y {
+        let dy = py as f32 + 0.5 - cy;
+        for px in min_x..=max_x {
+            let dx = px as f32 + 0.5 - cx;
+            let r_norm = dx.hypot(dy) / half_q;
+            if r_norm > 0.912 {
+                continue;
+            }
+            let tf = ((0.876 - r_norm) / (0.876 - 0.714)).clamp(0.0, 1.0);
+            let flex_w = tf * tf * (3.0 - 2.0 * tf);
+            let tc = ((0.912 - r_norm) / (0.912 - 0.882)).clamp(0.0, 1.0);
+            let rclip = tc * tc * (3.0 - 2.0 * tc);
+            let dst_off = (py * w_usize + px) * 4;
+            flex_lut.push(SpeakerFlexPx { dst_off, dx, dy, r_norm, flex_w, rclip });
+            let fa = fg_raw[dst_off + 3];
+            if fa > 0 {
+                fg_over_flex.push(SparseFgPx {
+                    dst_off,
+                    r: fg_raw[dst_off],
+                    g: fg_raw[dst_off + 1],
+                    b: fg_raw[dst_off + 2],
+                    a: fa,
+                });
+            }
+        }
+    }
+
+    // Analyze real audio beats on the track file being shared (matches live Speaker physics!).
+    let beat_profile = if audio_in.is_file() {
+        crate::audio::beat_tracker::analyze_track_beats(req.track.id.clone(), audio_in)
+    } else {
+        None
+    };
+
+    let size_arg = format!("{}x{}", STORY_WIDTH, STORY_HEIGHT);
+    let mut child = match hidden_command("ffmpeg")
+        .args([
+            "-y", "-hide_banner", "-loglevel", "error",
+            "-f", "rawvideo", "-pixel_format", "rgba",
+            "-video_size", &size_arg, "-framerate", "30",
+            "-i", "pipe:0",
+            "-ss", start_arg, "-t", dur_arg, "-i", &audio_in.to_string_lossy(),
+            "-map", "0:v:0", "-map", "1:a:0",
+            "-c:v", "libx264", "-preset", "veryfast", "-pix_fmt", "yuv420p", "-r", "30",
+            "-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-af", af_filter,
+            "-movflags", "+faststart", "-shortest",
+            &out_path.to_string_lossy(),
+        ])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+    {
+        Ok(c) => c,
+        Err(_) => return false,
+    };
+
+    let Some(stdin) = child.stdin.take() else {
+        let _ = child.kill();
+        let _ = child.wait();
+        return false;
+    };
+    let mut writer = BufWriter::with_capacity(w_usize * h_usize * 4, stdin);
+
+    let rest_raw = speaker_rest_bg.as_raw();
+    let base_raw = base_frame.as_raw();
+    let mut frame_img = RgbaImage::from_pixel(STORY_WIDTH, STORY_HEIGHT, Rgba([0, 0, 0, 255]));
+    let max_sx = (STORY_WIDTH - 2) as i32;
+    let max_sy = (STORY_HEIGHT - 2) as i32;
+
+    let fps = 30u32;
+    let total_frames = dur * fps;
+    let dt = 1.0_f32 / fps as f32;
+    let mut bass_env = 0.0_f32;
+    let mut write_ok = true;
+
+    for f_idx in 0..total_frames {
+        let t_clip = f_idx as f32 * dt;
+        let pos_secs = clamped_start as f32 + t_clip;
+
+        // Compute live excursion & boom wave identical to `SpeakerEngine::update_physics_with_audio`.
+        let (boom_p, boom_s) = if let Some(ref bt) = beat_profile {
+            let raw_bass = bt.sample_bass(pos_secs);
+            let shaped_bass = if raw_bass < 0.07 {
+                0.0
+            } else {
+                ((raw_bass - 0.07) / 0.93).powf(1.25).clamp(0.0, 1.0)
+            };
+            let beat_info = bt.recent_beat_age(pos_secs).or_else(|| {
+                let p = (60.0 / bt.bpm.clamp(70.0, 172.0)).clamp(0.35, 0.85);
+                Some((pos_secs % p, p))
+            });
+            if let Some((age, period)) = beat_info {
+                let wave_dur = (period * 0.82).clamp(0.28, 0.56);
+                let kick_attack = if age < 0.055 {
+                    (age / 0.055).powf(0.6)
+                } else {
+                    (-((age - 0.055) / (period * 0.42).max(0.14)) * 2.8).exp()
+                };
+                let target_exc = (shaped_bass * 0.65 + kick_attack * (0.35 + 0.35 * shaped_bass)).clamp(0.0, 1.0);
+                let rate = if target_exc > bass_env { 30.0 } else { 12.0 };
+                bass_env += (target_exc - bass_env) * (dt * rate).min(1.0);
+                if age <= wave_dur {
+                    let wp = (age / wave_dur).clamp(0.0, 1.0);
+                    let fade_in = (wp / 0.10).min(1.0);
+                    let fade_out = (1.0 - ((wp - 0.24) / 0.76).max(0.0)).powf(1.35);
+                    (wp, (fade_in * fade_out * (0.55 + 0.45 * shaped_bass)).clamp(0.0, 1.0))
+                } else {
+                    (-1.0_f32, 0.0_f32)
+                }
+            } else {
+                let rate = if shaped_bass > bass_env { 24.0 } else { 10.0 };
+                bass_env += (shaped_bass * 0.75 - bass_env) * (dt * rate).min(1.0);
+                (-1.0_f32, 0.0_f32)
+            }
+        } else {
+            let period = 0.50_f32;
+            let beat_t = (t_clip % period) / period;
+            let target = if beat_t < 0.20 {
+                (beat_t / 0.20).powf(0.65)
+            } else if beat_t < 0.76 {
+                (-((beat_t - 0.20) / 0.56) * 2.8).exp()
+            } else {
+                0.0
+            };
+            let rate = if target > bass_env { 22.0 } else { 10.0 };
+            bass_env += (target * 0.78 - bass_env) * (dt * rate).min(1.0);
+            if beat_t <= 0.80 {
+                let wp = (beat_t / 0.80).clamp(0.0, 1.0);
+                let fade_in = (wp / 0.10).min(1.0);
+                let fade_out = (1.0 - ((wp - 0.24) / 0.76).max(0.0)).powf(1.35);
+                (wp, (fade_in * fade_out * 0.65).clamp(0.0, 1.0))
+            } else {
+                (-1.0_f32, 0.0_f32)
+            }
+        };
+
+        let boom_active = (0.0..=1.0).contains(&boom_p) && boom_s > 0.002;
+        let (wr, inv_sig_core, inv_sig_halo) = if boom_active {
+            let ease = 1.0 - (1.0 - boom_p).powf(1.65);
+            let wr = 0.319 * 0.98 + ease * (0.876 * 1.01 - 0.319 * 0.98);
+            let sig = 0.021 + ease * 0.030;
+            (wr, 1.0 / (sig * 0.45), 1.0 / (sig * 1.35))
+        } else {
+            (0.0, 1.0, 1.0)
+        };
+        let exc_pos = bass_env.max(0.0);
+
+        let dst_raw = frame_img.as_mut();
+        dst_raw.copy_from_slice(base_raw);
+
+        for p in &flex_lut {
+            let scale_cone = (1.0 + 0.115 * bass_env * p.flex_w).max(0.78);
+            let inv_sc = 1.0 / scale_cone;
+            let sx = cx + p.dx * inv_sc - 0.5;
+            let sy = cy + p.dy * inv_sc - 0.5;
+            let x0 = (sx.floor() as i32).clamp(0, max_sx) as usize;
+            let y0 = (sy.floor() as i32).clamp(0, max_sy) as usize;
+            let fx = (sx - x0 as f32).clamp(0.0, 1.0);
+            let fy = (sy - y0 as f32).clamp(0.0, 1.0);
+            let o00 = (y0 * w_usize + x0) * 4;
+            let o10 = o00 + 4;
+            let o01 = o00 + w_usize * 4;
+            let o11 = o01 + 4;
+            let w00 = (1.0 - fx) * (1.0 - fy);
+            let w10 = fx * (1.0 - fy);
+            let w01 = (1.0 - fx) * fy;
+            let w11 = fx * fy;
+
+            let lift = 1.0 + 0.06 * exc_pos * p.flex_w;
+            let mut r_f = (rest_raw[o00] as f32 * w00 + rest_raw[o10] as f32 * w10 + rest_raw[o01] as f32 * w01 + rest_raw[o11] as f32 * w11) * lift;
+            let mut g_f = (rest_raw[o00 + 1] as f32 * w00 + rest_raw[o10 + 1] as f32 * w10 + rest_raw[o01 + 1] as f32 * w01 + rest_raw[o11 + 1] as f32 * w11) * lift;
+            let mut b_f = (rest_raw[o00 + 2] as f32 * w00 + rest_raw[o10 + 2] as f32 * w10 + rest_raw[o01 + 2] as f32 * w01 + rest_raw[o11 + 2] as f32 * w11) * lift;
+
+            if boom_active {
+                let d_w = p.r_norm - wr;
+                let core = (-(d_w * inv_sig_core).powi(2)).exp();
+                let halo = (-(d_w * inv_sig_halo).powi(2)).exp() * 0.45;
+                let wa = ((core * 0.82 + halo * 0.42) * boom_s * p.rclip).clamp(0.0, 0.88);
+                if wa > 0.002 {
+                    r_f = r_f * (1.0 - wa) + 255.0 * wa;
+                    g_f = g_f * (1.0 - wa) + 255.0 * wa;
+                    b_f = b_f * (1.0 - wa) + 255.0 * wa;
+                }
+            }
+
+            dst_raw[p.dst_off] = r_f.clamp(0.0, 255.0) as u8;
+            dst_raw[p.dst_off + 1] = g_f.clamp(0.0, 255.0) as u8;
+            dst_raw[p.dst_off + 2] = b_f.clamp(0.0, 255.0) as u8;
+            dst_raw[p.dst_off + 3] = 255;
+        }
+
+        // Re-overlay any sparse foreground UI chrome pixels inside the flexing region.
+        for fp in &fg_over_flex {
+            let sa = fp.a as f32 / 255.0;
+            let inv = 1.0 - sa;
+            let o = fp.dst_off;
+            dst_raw[o] = (fp.r as f32 * sa + dst_raw[o] as f32 * inv).clamp(0.0, 255.0) as u8;
+            dst_raw[o + 1] = (fp.g as f32 * sa + dst_raw[o + 1] as f32 * inv).clamp(0.0, 255.0) as u8;
+            dst_raw[o + 2] = (fp.b as f32 * sa + dst_raw[o + 2] as f32 * inv).clamp(0.0, 255.0) as u8;
+        }
+
+        // Draw advancing circular outer-ring status bar + white bead for this frame!
+        let progress_t = if req.track.duration_secs > 1.0 {
+            (pos_secs / req.track.duration_secs as f32).clamp(0.0, 1.0)
+        } else {
+            (req.progress_01 + t_clip / 180.0).clamp(0.0, 1.0)
+        };
+        draw_speaker_story_progress_arc(&mut frame_img, cx, cy, half_q, progress_t, req.accent_rgb);
+
+        if writer.write_all(frame_img.as_raw()).is_err() {
+            write_ok = false;
+            break;
+        }
+    }
+
+    let flush_ok = writer.flush().is_ok();
+    drop(writer);
+    let status_ok = child.wait().map(|s| s.success()).unwrap_or(false);
+    write_ok
+        && flush_ok
+        && status_ok
+        && out_path.is_file()
+        && out_path.metadata().map(|m| m.len() > 10_000).unwrap_or(false)
 }
 
 pub fn compose_story_card_rgba(
@@ -2098,30 +2392,11 @@ pub fn export_story_snippet_mp4(req: SnippetExportRequest) -> Result<SnippetExpo
 
     let audio_in = find_audio_input(&req.track)?;
     let art_img = resolve_cover_image(&req);
-    let (bg_img, wheels_opt, fg_img, full_img) = build_story_layers(&req, art_img.as_ref());
 
     let stamp = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_nanos())
         .unwrap_or(1);
-    let pid = std::process::id();
-    let tmp_dir = std::env::temp_dir();
-    let bg_png = tmp_dir.join(format!("rechord_story_{pid}_{stamp}_bg.png"));
-    let wh1_png = tmp_dir.join(format!("rechord_story_{pid}_{stamp}_wh1.png"));
-    let wh2_png = tmp_dir.join(format!("rechord_story_{pid}_{stamp}_wh2.png"));
-    let fg_png = tmp_dir.join(format!("rechord_story_{pid}_{stamp}_fg.png"));
-    let full_png = tmp_dir.join(format!("rechord_story_{pid}_{stamp}_full.png"));
-
-    let cleanup = |paths: &[&Path]| {
-        for p in paths {
-            let _ = std::fs::remove_file(p);
-        }
-    };
-
-    full_img
-        .save(&full_png)
-        .map_err(|e| format!("Failed to write story PNG: {e}"))?;
-
     let base_name = format!(
         "{} - {} ({}s Story)",
         safe_slug(&req.track.artist),
@@ -2145,6 +2420,46 @@ pub fn export_story_snippet_mp4(req: SnippetExportRequest) -> Result<SnippetExpo
     let dur_arg = format!("{dur}");
     let fade_out_start = (dur as f64 - 0.5).max(0.0);
     let af_filter = format!("afade=t=in:st=0:d=0.35,afade=t=out:st={fade_out_start:.3}:d=0.5");
+
+    // True 30 FPS animated Speaker Story export (live beat-synced cone excursion + white boom circles + advancing rim arc).
+    if req.frame_style == SnippetFrameStyle::Speaker
+        && export_animated_speaker_story_mp4(
+            &req,
+            art_img.as_ref(),
+            &audio_in,
+            clamped_start,
+            dur,
+            &start_arg,
+            &dur_arg,
+            &af_filter,
+            &out_path,
+        )
+    {
+        return Ok(SnippetExportResult {
+            output_path: out_path,
+            duration_secs: dur,
+        });
+    }
+
+    let (bg_img, wheels_opt, fg_img, full_img) = build_story_layers(&req, art_img.as_ref());
+
+    let pid = std::process::id();
+    let tmp_dir = std::env::temp_dir();
+    let bg_png = tmp_dir.join(format!("rechord_story_{pid}_{stamp}_bg.png"));
+    let wh1_png = tmp_dir.join(format!("rechord_story_{pid}_{stamp}_wh1.png"));
+    let wh2_png = tmp_dir.join(format!("rechord_story_{pid}_{stamp}_wh2.png"));
+    let fg_png = tmp_dir.join(format!("rechord_story_{pid}_{stamp}_fg.png"));
+    let full_png = tmp_dir.join(format!("rechord_story_{pid}_{stamp}_full.png"));
+
+    let cleanup = |paths: &[&Path]| {
+        for p in paths {
+            let _ = std::fs::remove_file(p);
+        }
+    };
+
+    full_img
+        .save(&full_png)
+        .map_err(|e| format!("Failed to write story PNG: {e}"))?;
 
     let mut animated_ok = false;
     if let Some((ref w1, ref w2_opt)) = wheels_opt {
