@@ -1,20 +1,17 @@
-# Merge Guide — `ReChord-Desktop v1.18` (Unified Web Browser Sign-On for Qobuz, TIDAL PKCE & Deezer)
+# Merge Guide — `ReChord-Desktop v1.18` (Manual WASAPI Exclusive Toggle + Reliable CDP Web Sign-In for Qobuz, TIDAL PKCE & Deezer)
 
-Built **directly on top of `ReChord-Desktop-main.zip` (29,900,692 bytes)** with **zero `Cargo.toml` / `Cargo.lock` changes**.
-Only **6 Rust source files** + `MERGE_GUIDE.md` changed; every other file is **100% byte-identical**.
+Built directly on top of `ReChord-Desktop-v1.18-UnifiedBrowserAuth-PKCE-Verified.zip` with **zero `Cargo.toml` / `Cargo.lock` changes**.
 
-## Changed Files
-1. **`src/platform/process_utils.rs`**:
-   - Replaced `explorer.exe` in `open_url_in_browser()` on Windows with Win32 `ShellExecuteW(..., "open", url, ..., SW_SHOWNORMAL)` via `#[link(name = "shell32")]` so long OAuth 2.0 PKCE URLs containing `?` and `&` (TIDAL) open reliably in the default web browser just like Deezer and Qobuz.
-2. **`src/integrations/cookie_extract.rs`**:
-   - Added `extract_qobuz_auth_token_from_browser()` and `scan_bytes_for_qobuz_token()` to detect Qobuz's web session from browser cookies (`qobuz.com`), Chromium `Local Storage/leveldb`, and Firefox `play.qobuz.com` LocalStorage after signing in on `https://play.qobuz.com/login`.
-3. **`src/integrations/streaming.rs`**:
-   - `tidal_oauth_pkce_loopback()` binds preferred loopback `127.0.0.1:43951` (fallback `127.0.0.1:0`) and opens `https://login.tidal.com/authorize` via `ShellExecuteW`.
-4. **`src/ui/addons_view.rs`**:
-   - Enforces `registry.sync_account_states(vault)` on every render so signed-out Qobuz/TIDAL/Deezer add-ons can never show `ON` before authenticating.
-   - Added `.title_bar(false)` to the account modal `egui::Window` (eliminating the overlapping floating title bar).
-   - Replaced Qobuz's inline email/password form with web browser sign-on (`Sign in with Qobuz` → `https://play.qobuz.com/login` + `Finish sign-in`), matching TIDAL PKCE and Deezer.
-5. **`src/main.rs`**:
-   - Wired `a_act.qobuz_browser_sign_in` (opens `https://play.qobuz.com/login` + 2s auto-poll → `qobuz::verify_user_auth_token`), `a_act.qobuz_finish_sign_in`, and `a_act.tidal_finish_sign_in`.
-6. **`tests/spec_verification.rs`**:
-   - Added `unified_browser_sign_in_qobuz_scanner_and_toggle_lock_spec`.
+## Summary of Changes
+1. **Manual WASAPI Exclusive Settings Toggle + Nested Options (`src/storage/persistence.rs`, `src/ui/settings_view.rs`, `src/main.rs`):**
+   - Added `AppConfig::wasapi_exclusive_enabled` (`#[serde(default = "default_true")]`) and `AppConfig::effective_prefer_exclusive_usb()`.
+   - Rendered a manual **`WASAPI Exclusive`** ON/OFF pill toggle in `Settings` with the two checkboxes nested cleanly underneath when ON:
+     - `"Prefer WASAPI Exclusive Bit-Perfect Mode for External USB DACs"`
+     - `"Auto-Release Exclusive USB DAC Lock When Paused/Stopped"`
+   - Toggling WASAPI Exclusive ON or OFF updates `PlayerController` and re-acquires the active audio sink immediately via `switch_output_device()` without losing track playback position.
+2. **Real WebView-Style CDP Sign-In Engine (`src/integrations/web_auth.rs`, `src/integrations/mod.rs`, `src/integrations/streaming.rs`, `src/ui/addons_view.rs`, `src/main.rs`):**
+   - Launches an isolated `--app=<login_url>` Microsoft Edge / Chrome / Brave sign-in window with `--remote-debugging-port` and connects via existing `tungstenite 0.24` (zero new Cargo dependencies).
+   - **Qobuz:** Opens `https://play.qobuz.com/login`, intercepts `X-User-Auth-Token` + `X-App-Id` directly from live web-player requests (1:1 Android `QobuzLoginScreen.kt` parity), verifies via `/user/get`, closes the popup automatically, and enables the add-on.
+   - **TIDAL:** Opens `https://listen.tidal.com/` so TIDAL's own official web PKCE flow runs (eliminating Error `11102`), captures the verified Bearer `access_token` + `refresh_token` from `auth.tidal.com/v1/oauth2/token` / `api.tidal.com`, verifies live against `api.tidal.com/v1/sessions`, and **removes the bogus `cookie.len() > 60` false-positive fallback** so TIDAL can never falsely mark itself signed in.
+   - **Deezer:** Opens `https://www.deezer.com/login` and reads the decrypted `arl` HttpOnly cookie directly via CDP `Network.getAllCookies` (completely bypassing Windows Chrome/Edge `v20` App-Bound Encryption!), verifies live against `deezer.getUserData` (`USER_ID > 0`), closes the popup, and enables the add-on.
+   - Displays live sign-in status and red `auth_error` feedback right inside the modal so the banner never gets stuck.

@@ -5,4 +5,5 @@ pub mod discord_rpc;
 pub mod listen_together;
 pub mod spotify;
 pub mod streaming;
+pub mod web_auth;
 pub mod youtube_music;

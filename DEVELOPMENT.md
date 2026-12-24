@@ -3716,3 +3716,19 @@ The output is `target\release\rechord.exe`.
 - Release artifact: `ReChord-PC-v1.18.exe` (28,530,176 bytes, SHA-256 `6144F4F35AF2646CC01F24D467819EFCB1ADF2810B36FD486CA86972E2F237C3`; not committed, `*.exe` gitignored). `ReChord-PC-v1.17.exe` and `ReChord-PC-v1.16.exe` retained.
 - **End task:** pruned `target/debug` and `target/tmp`; `target/release` retained (live build generation only); `target` now holds `release`, `.rustc_info.json`, `CACHEDIR.TAG`.
 
+## WasapiToggle + WebViewCDPAuth merge (2026-12-25, v1.18 rebuild)
+
+- Merged `ReChord-Desktop-v1.18-WasapiToggle-WebViewCDPAuth` and deleted the temporary tree. Sub was built on top of the UnifiedBrowserAuth-PKCE tree; `src/audio/wasapi_engine.rs` content-identical (line-endings only) and `cookie_extract.rs` / `process_utils.rs` already matched. Sub's `DEVELOPMENT.md` was stale (pre-UnifiedBrowserAuth) and was NOT copied — this section is appended instead.
+- **Manual WASAPI Exclusive toggle** (`src/storage/persistence.rs`, `src/ui/settings_view.rs`, `src/main.rs`): `AppConfig::wasapi_exclusive_enabled` (`#[serde(default = "default_true")]`) + `effective_prefer_exclusive_usb()`; a **`WASAPI Exclusive`** ON/OFF pill in Settings with the two nested checkboxes (`Prefer WASAPI Exclusive Bit-Perfect Mode for External USB DACs`, `Auto-Release Exclusive USB DAC Lock When Paused/Stopped`) shown only when ON; toggling updates `PlayerController` and re-acquires the audio sink via `switch_output_device()` without losing playback position.
+- **Real WebView-style CDP sign-in engine** (new `src/integrations/web_auth.rs`, +`pub mod web_auth;` in `integrations/mod.rs`): launches an isolated `--app=<login_url>` Edge/Chrome/Brave window with `--remote-debugging-port` and connects over the existing `tungstenite 0.24` (zero new Cargo dependencies).
+  - **Qobuz:** opens `play.qobuz.com/login`, intercepts `X-User-Auth-Token` + `X-App-Id` from live web-player requests, verifies via `/user/get`, closes the popup, enables the add-on.
+  - **TIDAL:** opens `listen.tidal.com` so TIDAL's own official web PKCE flow runs (eliminates Error `11102`), captures verified `access_token`/`refresh_token` from `auth.tidal.com/v1/oauth2/token`, verifies against `api.tidal.com/v1/sessions`, and **removes the bogus `cookie.len() > 60` false-positive fallback**.
+  - **Deezer:** opens `deezer.com/login`, reads the decrypted `arl` HttpOnly cookie via CDP `Network.getAllCookies` (bypassing Windows Chrome/Edge v20 App-Bound Encryption), verifies via `deezer.getUserData` (`USER_ID > 0`), closes the popup, enables the add-on.
+  - Live sign-in status + red `auth_error` feedback shown inside the modal.
+- `src/main.rs`: the old `*_finish_sign_in` poll handlers are replaced by `web_auth::qobuz_browser_cdp_sign_in` / `tidal_browser_cdp_sign_in` / `deezer_browser_cdp_sign_in`.
+- `tests/spec_verification.rs`: +57 (new spec).
+- Fixes applied during merge: none (sub compiled as delivered).
+- `cargo test --all-targets`: **61 tests passed**. `cargo build --release`: success.
+- Release artifact: `ReChord-PC-v1.18.exe` (28,449,792 bytes, SHA-256 `21B8FFB4B146BBC1ACB56A5BBB78995CC200671F10C6EC3CC1B134F7B3F45586`; not committed, `*.exe` gitignored). `ReChord-PC-v1.17.exe` and `ReChord-PC-v1.16.exe` retained.
+- **End task:** pruned `target/debug` and `target/tmp`; `target/release` retained (live build generation only); `target` now holds `release`, `.rustc_info.json`, `CACHEDIR.TAG`.
+

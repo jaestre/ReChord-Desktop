@@ -250,13 +250,32 @@ pub fn show_settings_view(
             // under Appearance > Theme.
             ui.add_space(6.0);
 
-            // 7. Windows WASAPI Exclusive Bit-Perfect USB DAC Transport
-            ui.label(egui::RichText::new("Windows WASAPI Exclusive USB DAC Transport").size(12.5).strong().color(theme_t.text_primary));
-            if ui.checkbox(&mut config.prefer_exclusive_usb, "Prefer WASAPI Exclusive Bit-Perfect Mode for External USB DACs").changed() {
-                actions.config_changed = true;
-            }
-            if ui.checkbox(&mut config.release_exclusive_on_pause, "Auto-Release Exclusive USB DAC Lock When Paused / Stopped").changed() {
-                actions.config_changed = true;
+            // 7. Windows WASAPI Exclusive Bit-Perfect USB DAC Transport (master toggle + nested options)
+            ui.horizontal(|ui| {
+                ui.label(egui::RichText::new("WASAPI Exclusive").size(13.0).strong().color(theme_t.text_primary));
+                ui.add_space(6.0);
+                if paint_addon_toggle_switch(ui, config.wasapi_exclusive_enabled) {
+                    config.wasapi_exclusive_enabled = !config.wasapi_exclusive_enabled;
+                    actions.config_changed = true;
+                }
+                ui.add_space(6.0);
+                let mode_note = if config.wasapi_exclusive_enabled {
+                    "Enabled · Bit-Perfect USB DAC Exclusive available"
+                } else {
+                    "Disabled · Using Windows Shared OS Mixer"
+                };
+                ui.label(egui::RichText::new(mode_note).size(11.5).color(if config.wasapi_exclusive_enabled { palette.accent_soft } else { theme_t.text_muted }));
+            });
+            if config.wasapi_exclusive_enabled {
+                ui.add_space(4.0);
+                ui.indent("wasapi_exclusive_nested_opts", |ui| {
+                    if ui.checkbox(&mut config.prefer_exclusive_usb, "Prefer WASAPI Exclusive Bit-Perfect Mode for External USB DACs").changed() {
+                        actions.config_changed = true;
+                    }
+                    if ui.checkbox(&mut config.release_exclusive_on_pause, "Auto-Release Exclusive USB DAC Lock When Paused/Stopped").changed() {
+                        actions.config_changed = true;
+                    }
+                });
             }
             ui.horizontal(|ui| {
                 ui.label("USB DAC Sample-Rate Switch Lead-in Silence:");

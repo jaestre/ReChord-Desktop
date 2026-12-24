@@ -1674,25 +1674,18 @@ pub fn tidal_browser_sign_in_detect() -> Result<TidalNativeSession, String> {
         .call();
     if let Ok(r) = resp {
         if let Ok(val) = r.into_json::<Value>() {
-            let country = val.get("countryCode").and_then(|v| v.as_str()).unwrap_or("US").to_string();
-            let uid = val.get("userId").and_then(|v| v.as_i64()).map(|n| format!("TIDAL User #{n}")).unwrap_or_else(|| "TIDAL Account".into());
-            return Ok(TidalNativeSession {
-                access_token: format!("cookie::{cookie}"),
-                refresh_token: String::new(),
-                user_label: format!("{uid} ({country})"),
-                country_code: country,
-                expires_epoch: 0,
-            });
+            let uid_num = val.get("userId").and_then(|v| v.as_i64()).unwrap_or(0);
+            if uid_num > 0 {
+                let country = val.get("countryCode").and_then(|v| v.as_str()).unwrap_or("US").to_string();
+                return Ok(TidalNativeSession {
+                    access_token: format!("cookie::{cookie}"),
+                    refresh_token: String::new(),
+                    user_label: format!("TIDAL User #{uid_num} ({country})"),
+                    country_code: country,
+                    expires_epoch: 0,
+                });
+            }
         }
     }
-    if cookie.to_ascii_lowercase().contains("session") || cookie.len() > 60 {
-        return Ok(TidalNativeSession {
-            access_token: format!("cookie::{cookie}"),
-            refresh_token: String::new(),
-            user_label: "TIDAL Linked (Browser Session)".into(),
-            country_code: "US".into(),
-            expires_epoch: 0,
-        });
-    }
-    Err("No active TIDAL browser session found — finish signing in at listen.tidal.com and click Finish sign-in.".into())
+    Err("No verified TIDAL user session found — sign in via the TIDAL browser window.".into())
 }

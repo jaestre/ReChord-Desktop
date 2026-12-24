@@ -117,6 +117,10 @@ pub struct SavedPeqPreset { pub name: String, pub path: PathBuf, pub content: St
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AppConfig {
     pub active_device_id: Option<String>,
+    /// Master manual toggle for Windows WASAPI Exclusive Bit-Perfect mode.
+    /// When OFF, playback always uses Shared OS Mixer regardless of nested USB DAC options.
+    #[serde(default = "default_true")]
+    pub wasapi_exclusive_enabled: bool,
     pub prefer_exclusive_usb: bool,
     #[serde(default = "default_true")]
     pub release_exclusive_on_pause: bool,
@@ -261,7 +265,7 @@ fn default_display_name() -> String { "ReChord Listener".into() }
 impl Default for AppConfig {
     fn default() -> Self {
         Self {
-            active_device_id: None, prefer_exclusive_usb: true, release_exclusive_on_pause: true,
+            active_device_id: None, wasapi_exclusive_enabled: true, prefer_exclusive_usb: true, release_exclusive_on_pause: true,
             per_dac_volume: HashMap::new(), dac_lead_in_silence_ms: 400,
             dsd_transition_mode: crate::audio::dsd::DsdTransitionMode::HybridSmart,
             dsd_lpf_cutoff: crate::audio::dsd::DsdLowPassCutoff::Hz30k,
@@ -287,6 +291,12 @@ impl Default for AppConfig {
 }
 
 impl AppConfig {
+    /// Returns true only when BOTH the master WASAPI Exclusive toggle is ON and
+    /// "Prefer WASAPI Exclusive Bit-Perfect Mode for External USB DACs" is checked.
+    pub fn effective_prefer_exclusive_usb(&self) -> bool {
+        self.wasapi_exclusive_enabled && self.prefer_exclusive_usb
+    }
+
     pub fn migrate_legacy_secrets_into(&mut self, vault: &mut SecureSecrets) -> bool {
         let mut migrated = false;
         if !self.ytm_cookie_header.trim().is_empty() && vault.ytm_cookie_header.is_empty() { vault.ytm_cookie_header = std::mem::take(&mut self.ytm_cookie_header); migrated = true; }

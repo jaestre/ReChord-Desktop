@@ -585,3 +585,60 @@ fn unified_browser_sign_in_qobuz_scanner_and_toggle_lock_spec() {
     assert!(!reg.any_downloads_enabled_for_vault(&vault));
     assert!(!reg.is_account_addon_active(AccountProvider::Qobuz, &vault));
 }
+
+
+#[test]
+fn wasapi_exclusive_master_toggle_and_cdp_web_auth_parsers_spec() {
+    use rechord_pc::integrations::web_auth::{
+        extract_deezer_arl_from_cdp_cookies, extract_qobuz_from_cdp_request,
+        extract_tidal_bearer_from_cdp_request, parse_tidal_pkce_body,
+    };
+    use rechord_pc::storage::persistence::AppConfig;
+
+    // 1. Master WASAPI Exclusive toggle gates nested `prefer_exclusive_usb` cleanly
+    let mut cfg = AppConfig::default();
+    assert!(cfg.wasapi_exclusive_enabled);
+    assert!(cfg.effective_prefer_exclusive_usb());
+    cfg.wasapi_exclusive_enabled = false;
+    assert!(!cfg.effective_prefer_exclusive_usb(), "Master OFF must disable WASAPI Exclusive even if nested checkbox is true");
+    cfg.wasapi_exclusive_enabled = true;
+    cfg.prefer_exclusive_usb = false;
+    assert!(!cfg.effective_prefer_exclusive_usb());
+
+    // 2. Qobuz CDP header interception (Android WebView parity)
+    let qb_params = serde_json::json!({
+        "request": {
+            "url": "https://www.qobuz.com/api.json/0.2/user/get",
+            "headers": { "X-User-Auth-Token": "qbz_tok_abcdef1234567890", "X-App-Id": "798273057" }
+        }
+    });
+    assert_eq!(
+        extract_qobuz_from_cdp_request(&qb_params),
+        Some(("qbz_tok_abcdef1234567890".into(), "798273057".into()))
+    );
+
+    // 3. TIDAL CDP Bearer + PKCE token body parsing (zero false cookie acceptance!)
+    let td_params = serde_json::json!({
+        "request": {
+            "url": "https://api.tidal.com/v1/sessions",
+            "headers": { "Authorization": "Bearer eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9.payload.sig" }
+        }
+    });
+    assert!(extract_tidal_bearer_from_cdp_request(&td_params).is_some());
+    let pkce_body = r#"{"access_token":"eyJhbGciOiJSUzI1NiJ9.abc1234567890123456789","refresh_token":"rt_xyz987","expires_in":86400}"#;
+    let (acc, refr, exp) = parse_tidal_pkce_body(pkce_body).expect("PKCE body parses");
+    assert!(acc.starts_with("eyJ"));
+    assert_eq!(refr, "rt_xyz987");
+    assert_eq!(exp, 86400);
+
+    // 4. Deezer CDP decrypted cookie extraction (bypasses Windows Chrome v20 ABE)
+    let dz_res = serde_json::json!({
+        "cookies": [
+            { "domain": ".deezer.com", "name": "arl", "value": "0123456789abcdef0123456789abcdef0123456789abcdef" }
+        ]
+    });
+    assert_eq!(
+        extract_deezer_arl_from_cdp_cookies(&dz_res).as_deref(),
+        Some("0123456789abcdef0123456789abcdef0123456789abcdef")
+    );
+}

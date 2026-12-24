@@ -17,10 +17,8 @@ pub struct AddonsUiState {
     pub active_auth_modal: Option<AccountProvider>,
     pub advanced_tidal_client_id: String,
     pub show_advanced_pkce: bool,
-    pub pending_qobuz_browser: bool,
-    pub pending_tidal_browser: bool,
-    pub pending_deezer_browser: bool,
     pub auth_busy_label: Option<String>,
+    pub auth_error: Option<String>,
 }
 
 impl Default for AddonsUiState {
@@ -36,10 +34,8 @@ impl Default for AddonsUiState {
             active_auth_modal: None,
             advanced_tidal_client_id: String::new(),
             show_advanced_pkce: false,
-            pending_qobuz_browser: false,
-            pending_tidal_browser: false,
-            pending_deezer_browser: false,
             auth_busy_label: None,
+            auth_error: None,
         }
     }
 }
@@ -49,11 +45,9 @@ pub struct AddonsViewActions {
     pub config_changed: bool,
     pub registry_changed: bool,
     pub qobuz_browser_sign_in: bool,
-    pub qobuz_finish_sign_in: bool,
-    pub tidal_pkce_sign_in: Option<String>,
-    pub tidal_finish_sign_in: bool,
+    pub tidal_web_pkce_sign_in: bool,
+    pub tidal_custom_pkce_sign_in: Option<String>,
     pub deezer_browser_sign_in: bool,
-    pub deezer_finish_sign_in: bool,
     pub sign_out_provider: Option<AccountProvider>,
 }
 
@@ -536,70 +530,65 @@ pub fn show_addons_view(
                         match prov {
                             AccountProvider::Qobuz => {
                                 ui.label(
-                                    egui::RichText::new("Opens play.qobuz.com/login in your web browser (supports Email, SSO & 2FA) and automatically verifies your authenticated session before enabling streaming and FLAC downloads. Note: if Qobuz is unavailable in your region, enable a VPN for initial sign-in.")
+                                    egui::RichText::new("Opens play.qobuz.com/login in a dedicated sign-in window (supports Email, SSO & 2FA). Once authenticated, ReChord automatically verifies your Qobuz account, seals the session in Windows DPAPI, closes the window, and unlocks streaming + FLAC downloads. (If Qobuz is geo-blocked in your country, enable a VPN first.)")
                                         .size(11.5)
                                         .color(theme_t.text_muted),
                                 );
                                 ui.add_space(10.0);
                                 ui.horizontal(|ui| {
                                     if ui.add_enabled(!busy, egui::Button::new(egui::RichText::new("Sign in with Qobuz").strong().color(theme_t.accent_ink)).fill(palette.accent).corner_radius(CornerRadius::same(10))).clicked() {
-                                        state.pending_qobuz_browser = true;
+                                        state.auth_error = None;
+                                        state.auth_busy_label = Some("Sign-in window opened — complete Qobuz login to verify & activate...".into());
                                         actions.qobuz_browser_sign_in = true;
-                                    }
-                                    if state.pending_qobuz_browser && ui.button("Finish sign-in").clicked() {
-                                        state.auth_busy_label = Some("Verifying Qobuz web session...".into());
-                                        actions.qobuz_finish_sign_in = true;
                                     }
                                     if ui.button("Cancel").clicked() { keep_open = false; }
                                 });
                             }
                             AccountProvider::Tidal => {
                                 ui.label(
-                                    egui::RichText::new("Opens login.tidal.com in your web browser using OAuth 2.0 Authorization Code + PKCE (RFC 7636) with a local 127.0.0.1 callback. ReChord never sees your TIDAL password and seals tokens in Windows DPAPI.")
+                                    egui::RichText::new("Opens listen.tidal.com in a dedicated sign-in window using TIDAL's official web OAuth 2.0 PKCE flow (supports Email, SSO & 2FA). ReChord captures the verified PKCE session automatically, seals it in Windows DPAPI, closes the window, and unlocks streaming + FLAC downloads.")
                                         .size(11.5)
                                         .color(theme_t.text_muted),
                                 );
                                 ui.add_space(10.0);
                                 ui.horizontal(|ui| {
                                     if ui.add_enabled(!busy, egui::Button::new(egui::RichText::new("Sign in with TIDAL (PKCE)").strong().color(theme_t.accent_ink)).fill(palette.accent).corner_radius(CornerRadius::same(10))).clicked() {
+                                        state.auth_error = None;
                                         let custom_cid = state.advanced_tidal_client_id.trim().to_string();
-                                        vault.tidal_client_id = custom_cid.clone();
-                                        let _ = save_vault(vault);
-                                        state.pending_tidal_browser = true;
-                                        state.auth_busy_label = Some("Browser opened — complete TIDAL PKCE sign-in to unlock streaming & FLAC downloads...".into());
-                                        actions.tidal_pkce_sign_in = Some(custom_cid);
-                                    }
-                                    if state.pending_tidal_browser && ui.button("Finish sign-in").clicked() {
-                                        state.auth_busy_label = Some("Checking TIDAL web session...".into());
-                                        actions.tidal_finish_sign_in = true;
+                                        if state.show_advanced_pkce && !custom_cid.is_empty() {
+                                            vault.tidal_client_id = custom_cid.clone();
+                                            let _ = save_vault(vault);
+                                            state.auth_busy_label = Some("Waiting for custom TIDAL PKCE loopback callback...".into());
+                                            actions.tidal_custom_pkce_sign_in = Some(custom_cid);
+                                        } else {
+                                            state.auth_busy_label = Some("Sign-in window opened — complete TIDAL web PKCE login to verify & activate...".into());
+                                            actions.tidal_web_pkce_sign_in = true;
+                                        }
                                     }
                                     if ui.button("Cancel").clicked() { keep_open = false; }
                                 });
                                 ui.add_space(8.0);
-                                if ui.small_button(if state.show_advanced_pkce { "▾ Hide Advanced" } else { "▸ Advanced (Custom Client ID)" }).clicked() {
+                                if ui.small_button(if state.show_advanced_pkce { "▾ Hide Advanced" } else { "▸ Advanced (Custom Developer Client ID)" }).clicked() {
                                     state.show_advanced_pkce = !state.show_advanced_pkce;
                                 }
                                 if state.show_advanced_pkce {
                                     ui.add_space(4.0);
-                                    ui.label(egui::RichText::new("Optional: leave blank to use built-in PKCE Client ID:").size(11.0).color(theme_t.text_muted));
-                                    ui.add(egui::TextEdit::singleline(&mut state.advanced_tidal_client_id).hint_text("Built-in public PKCE Client ID").desired_width(340.0));
+                                    ui.label(egui::RichText::new("Optional: enter your own registered TIDAL Developer Client ID (leave blank for automatic web PKCE):").size(11.0).color(theme_t.text_muted));
+                                    ui.add(egui::TextEdit::singleline(&mut state.advanced_tidal_client_id).hint_text("Leave blank for automatic web PKCE").desired_width(350.0));
                                 }
                             }
                             AccountProvider::Deezer => {
                                 ui.label(
-                                    egui::RichText::new("Opens deezer.com in your browser and automatically detects & verifies your authenticated session via deezer.getUserData (no manual ARL paste required).")
+                                    egui::RichText::new("Opens deezer.com/login in a dedicated sign-in window. Once you sign in, ReChord automatically reads the verified session, seals it in Windows DPAPI, closes the window, and unlocks streaming + FLAC downloads.")
                                         .size(11.5)
                                         .color(theme_t.text_muted),
                                 );
                                 ui.add_space(10.0);
                                 ui.horizontal(|ui| {
                                     if ui.add_enabled(!busy, egui::Button::new(egui::RichText::new("Sign in with Deezer").strong().color(theme_t.accent_ink)).fill(palette.accent).corner_radius(CornerRadius::same(10))).clicked() {
-                                        state.pending_deezer_browser = true;
+                                        state.auth_error = None;
+                                        state.auth_busy_label = Some("Sign-in window opened — complete Deezer login to verify & activate...".into());
                                         actions.deezer_browser_sign_in = true;
-                                    }
-                                    if state.pending_deezer_browser && ui.button("Finish sign-in").clicked() {
-                                        state.auth_busy_label = Some("Verifying Deezer browser session...".into());
-                                        actions.deezer_finish_sign_in = true;
                                     }
                                     if ui.button("Cancel").clicked() { keep_open = false; }
                                 });
@@ -609,12 +598,17 @@ pub fn show_addons_view(
                             ui.add_space(8.0);
                             ui.label(egui::RichText::new(bmsg).size(12.0).color(palette.accent_soft));
                         }
+                        if let Some(ref emsg) = state.auth_error {
+                            ui.add_space(6.0);
+                            ui.label(egui::RichText::new(emsg).size(12.0).color(Color32::from_rgb(255, 118, 118)));
+                        }
                     }
                 });
             });
         if !keep_open {
             state.active_auth_modal = None;
             state.auth_busy_label = None;
+            state.auth_error = None;
         }
     }
     actions
