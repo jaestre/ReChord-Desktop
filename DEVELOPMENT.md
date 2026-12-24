@@ -3657,3 +3657,17 @@ The output is `target\release\rechord.exe`.
 - Release artifact: `ReChord-PC-v1.17.exe` (28,110,336 bytes, SHA-256 `02A9C72067361EC2551A01A6A72AA10B6586E8731D3E369972850903E162D53C`; not committed, `*.exe` gitignored).
 - **End task:** pruned `target/debug` and `target/tmp`; `target/release` retained (live build generation only); `target` now holds `release`, `.rustc_info.json`, `CACHEDIR.TAG`.
 
+## Library Classify + Lyrics Fixes merge (2026-12-24, v1.17 rebuild)
+
+- Merged `ReChord-Desktop-v1.17-Library-Classify-Lyrics-Fixes` and deleted the temporary tree.
+- `src/ui/right_drawer.rs`: `FullscreenLyricsActions` gains `offset_delta_ms`; top-right controls gain `+100ms` / `-100ms` nudge buttons (advance/delay lyrics by 100 ms for the current track).
+- `src/main.rs`: handles `fs_act.offset_delta_ms` (clamps to ±10,000 ms and updates the lyrics cache offset).
+- `src/library/genre_tagger.rs`, `src/library/mod.rs`, `src/lyrics/cjk_romanizer.rs`, `src/lyrics/mod.rs`, `src/ui/library_view.rs`: library classify/tag fixes and lyrics fixes (see the sub-tree's `MERGE_GUIDE.md`).
+- `tests/spec_verification.rs`: +33 (new spec).
+- `MERGE_GUIDE.md` updated.
+- `src/audio/wasapi_engine.rs` unchanged (only line-ending differences vs the sub).
+- Fixes applied during merge: none beyond the copied files.
+- `cargo test --all-targets`: **55 tests passed**. `cargo build --release`: success.
+- Release artifact: `ReChord-PC-v1.17.exe` (28,142,080 bytes, SHA-256 `E2E9E6E81131DCD744EB677908DCC9131114F6ADF35AFA0C7005F86EA72F1E9E`; not committed, `*.exe` gitignored).
+- **End task:** pruned `target/debug` and `target/tmp`; `target/release` retained (live build generation only); `target` now holds `release`, `.rustc_info.json`, `CACHEDIR.TAG`.
+

@@ -369,3 +369,36 @@ fn instrumental_embedded_validation_and_indexed_romanizer_spec() {
     assert!(!contains_cjk_script(&pure_love), "Residual foreign char in Pure Love Ingot: {pure_love}");
     assert!(pure_love.to_ascii_lowercase().starts_with("jun"), "First char 純 should romanize to jun: {pure_love}");
 }
+
+
+#[test]
+fn bilingual_lyrics_romanizer_colloquial_and_recently_played_scan_spec() {
+    use rechord_pc::lyrics::cjk_romanizer::{contains_cjk_script, pre_normalize_lyric_for_romanization, romanize_cjk_line};
+    use rechord_pc::lyrics::titles_match_strict;
+
+    // 1. Bilingual title matching: matches native or English half while STILL blocking sequels!
+    assert!(titles_match_strict("純恋愛のインゴット - Pure Love Ingot", "純恋愛のインゴット"));
+    assert!(titles_match_strict("純恋愛のインゴット - Pure Love Ingot", "Pure Love Ingot"));
+    assert!(!titles_match_strict("仮面ライダーBLACK", "仮面ライダーBLACK RX"));
+    assert!(!titles_match_strict("紅蓮華", "紅蓮華 -Instrumental-"));
+
+    // 2. Colloquial `奴` -> `やつ` ("yatsu", NOT "yakko"), `エスパー` / fullwidth `ｅｓｐｅｒ` -> "esper", zero Greek/CJK!
+    let pre_yatsu = pre_normalize_lyric_for_romanization("あの奴はエスパー");
+    assert!(pre_yatsu.contains("やつ"), "Expected やつ in {pre_yatsu}");
+    assert!(pre_yatsu.contains("esper"), "Expected esper in {pre_yatsu}");
+    let rom_yatsu = romanize_cjk_line("あの奴はｅｓｐｅｒ");
+    assert!(!contains_cjk_script(&rom_yatsu), "Leaked foreign script: {rom_yatsu}");
+    assert!(rom_yatsu.to_ascii_lowercase().contains("yatsu"), "Expected yatsu in {rom_yatsu}");
+    assert!(rom_yatsu.to_ascii_lowercase().contains("esper"), "Expected esper in {rom_yatsu}");
+    // Compound `奴隷` stays intact (not rewritten to やつ隷)
+    assert!(pre_normalize_lyric_for_romanization("奴隷").contains("奴隷"));
+
+    // 3. increment_play_count matches normalized file path even when invoked with drop:: prefix
+    let mut lib = MediaLibrary::default();
+    let mut tr = make_test_track("local::C:\\Music\\KamenRider\\01.flac", "仮面ライダーBLACK", "倉田てつを", "BLACK", "", 0, 0, true, Some(16), 44_100);
+    tr.file_path = Some("C:\\Music\\KamenRider\\01.flac".into());
+    lib.tracks.push(tr);
+    lib.increment_play_count("drop::C:/Music/KamenRider/01.flac");
+    assert_eq!(lib.recently_played_tracks().len(), 1);
+    assert_eq!(lib.tracks[0].play_count, 1);
+}

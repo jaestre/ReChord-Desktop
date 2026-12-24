@@ -384,14 +384,23 @@ pub fn show_library_view(ui: &mut Ui, library: &mut MediaLibrary, ui_state: &mut
             egui::ScrollArea::vertical().id_salt(salt).show(ui, |ui| {
                 for (key, n) in counts {
                     if browse_row(ui, IconKind::LibraryGrid, &key, &format!("{n} track{}", if n == 1 { "" } else { "s" }), palette).clicked() {
-                        if ui_state.browse_genres { ui_state.genre_filter = Some(key.clone()); }
-                        if ui_state.browse_years { ui_state.year_filter = Some(key.clone()); }
-                        if ui_state.browse_folders { ui_state.folder_filter = Some(key); }
+                        let target_sec = if ui_state.browse_genres {
+                            ui_state.genre_filter = Some(key.clone());
+                            LibrarySection::Genres
+                        } else if ui_state.browse_years {
+                            ui_state.year_filter = Some(key.clone());
+                            LibrarySection::Years
+                        } else {
+                            ui_state.folder_filter = Some(key);
+                            LibrarySection::Folders
+                        };
+                        ui_state.hi_res_only = false;
+                        ui_state.smart_filter = None;
                         ui_state.browse_genres = false;
                         ui_state.browse_years = false;
                         ui_state.browse_folders = false;
                         ui_state.browse_landing = false;
-                        ui_state.section = LibrarySection::Songs;
+                        ui_state.section = target_sec;
                     }
                     ui.add_space(6.0);
                 }
@@ -463,18 +472,18 @@ pub fn show_library_view(ui: &mut Ui, library: &mut MediaLibrary, ui_state: &mut
                 }
                 if let Some(idx) = picked {
                     match idx {
-                        0 => { ui_state.section = LibrarySection::Songs; ui_state.browse_landing = false; }
-                        1 => { ui_state.section = LibrarySection::Songs; ui_state.hi_res_only = true; ui_state.browse_landing = false; }
-                        2 => { ui_state.section = LibrarySection::Albums; ui_state.browse_landing = false; }
-                        3 => { ui_state.section = LibrarySection::Artists; ui_state.browse_landing = false; }
-                        4 => { ui_state.section = LibrarySection::AlbumArtists; ui_state.browse_landing = false; }
-                        5 => { ui_state.section = LibrarySection::Genres; ui_state.browse_landing = false; }
-                        6 => { ui_state.browse_years = true; }
-                        7 => { ui_state.browse_folders = true; }
-                        8 => { ui_state.section = LibrarySection::Playlists; ui_state.browse_landing = false; }
-                        9 => { ui_state.section = LibrarySection::RecentlyAdded; ui_state.smart_filter = Some(SmartFilter::RecentlyAdded); ui_state.browse_landing = false; }
-                        10 => { ui_state.section = LibrarySection::RecentlyPlayed; ui_state.smart_filter = Some(SmartFilter::RecentlyPlayed); ui_state.browse_landing = false; }
-                        _ => { ui_state.section = LibrarySection::MostPlayed; ui_state.smart_filter = Some(SmartFilter::MostPlayed); ui_state.browse_landing = false; }
+                        0 => { ui_state.section = LibrarySection::Songs; ui_state.hi_res_only = false; ui_state.smart_filter = None; ui_state.folder_filter = None; ui_state.year_filter = None; ui_state.browse_landing = false; }
+                        1 => { ui_state.section = LibrarySection::Songs; ui_state.hi_res_only = true; ui_state.smart_filter = None; ui_state.folder_filter = None; ui_state.year_filter = None; ui_state.browse_landing = false; }
+                        2 => { ui_state.section = LibrarySection::Albums; ui_state.hi_res_only = false; ui_state.browse_landing = false; }
+                        3 => { ui_state.section = LibrarySection::Artists; ui_state.hi_res_only = false; ui_state.browse_landing = false; }
+                        4 => { ui_state.section = LibrarySection::AlbumArtists; ui_state.hi_res_only = false; ui_state.browse_landing = false; }
+                        5 => { ui_state.section = LibrarySection::Genres; ui_state.hi_res_only = false; ui_state.browse_landing = false; }
+                        6 => { ui_state.hi_res_only = false; ui_state.browse_years = true; }
+                        7 => { ui_state.hi_res_only = false; ui_state.browse_folders = true; }
+                        8 => { ui_state.section = LibrarySection::Playlists; ui_state.hi_res_only = false; ui_state.browse_landing = false; }
+                        9 => { ui_state.section = LibrarySection::RecentlyAdded; ui_state.hi_res_only = false; ui_state.smart_filter = Some(SmartFilter::RecentlyAdded); ui_state.browse_landing = false; }
+                        10 => { ui_state.section = LibrarySection::RecentlyPlayed; ui_state.hi_res_only = false; ui_state.smart_filter = Some(SmartFilter::RecentlyPlayed); ui_state.browse_landing = false; }
+                        _ => { ui_state.section = LibrarySection::MostPlayed; ui_state.hi_res_only = false; ui_state.smart_filter = Some(SmartFilter::MostPlayed); ui_state.browse_landing = false; }
                     }
                 }
                 ui.add_space(10.0);
@@ -534,6 +543,7 @@ pub fn show_library_view(ui: &mut Ui, library: &mut MediaLibrary, ui_state: &mut
             ui_state.year_filter = None;
             ui_state.folder_filter = None;
             ui_state.smart_filter = None;
+            ui_state.hi_res_only = false;
         }
         egui::Frame::new()
             .fill(theme_t.control_fill)
@@ -593,10 +603,35 @@ pub fn show_library_view(ui: &mut Ui, library: &mut MediaLibrary, ui_state: &mut
     match ui_state.section {
         LibrarySection::Songs => {
             let mut filtered = library.filter_and_sort_tracks(&ui_state.search_query, ui_state.favorites_only, ui_state.hi_res_only, false, ui_state.min_stars, None, ui_state.sort_mode);
-            if let Some(g) = ui_state.genre_filter.clone() {
-                filtered.retain(|t| t.genre.eq_ignore_ascii_case(&g));
+            if let Some(f) = ui_state.folder_filter.clone() {
+                filtered.retain(|t| {
+                    t.file_path
+                        .as_deref()
+                        .and_then(|p| std::path::Path::new(p).parent())
+                        .map(|p| p.to_string_lossy().eq_ignore_ascii_case(&f))
+                        .unwrap_or(false)
+                });
                 ui.horizontal(|ui| {
-                    ui.label(egui::RichText::new(format!("Genre: {g}")).size(13.0).color(palette.accent));
+                    ui.label(egui::RichText::new(format!("Folder: {f} ({} tracks)", filtered.len())).size(13.0).color(palette.accent));
+                    if ui.small_button("Clear").clicked() { ui_state.folder_filter = None; }
+                });
+            }
+            if let Some(y) = ui_state.year_filter.clone() {
+                filtered.retain(|t| t.year.as_deref().unwrap_or("").trim() == y.trim());
+                ui.horizontal(|ui| {
+                    ui.label(egui::RichText::new(format!("Year: {y} ({} tracks)", filtered.len())).size(13.0).color(palette.accent));
+                    if ui.small_button("Clear").clicked() { ui_state.year_filter = None; }
+                });
+            }
+            if let Some(g) = ui_state.genre_filter.clone() {
+                if g == "__UNTAGGED__" {
+                    filtered.retain(|t| t.genre.trim().is_empty());
+                } else {
+                    filtered.retain(|t| t.genre.eq_ignore_ascii_case(&g));
+                }
+                ui.horizontal(|ui| {
+                    let lbl = if g == "__UNTAGGED__" { "Untagged".to_string() } else { format!("Genre: {g}") };
+                    ui.label(egui::RichText::new(lbl).size(13.0).color(palette.accent));
                     if ui.small_button("Clear").clicked() { ui_state.genre_filter = None; }
                 });
             }
@@ -604,18 +639,40 @@ pub fn show_library_view(ui: &mut Ui, library: &mut MediaLibrary, ui_state: &mut
         }
         LibrarySection::Genres => {
             if let Some(g) = ui_state.genre_filter.clone() {
+                let is_untagged_view = g == "__UNTAGGED__";
+                let mut filtered = library.filter_and_sort_tracks(&ui_state.search_query, ui_state.favorites_only, ui_state.hi_res_only, false, ui_state.min_stars, None, ui_state.sort_mode);
+                if is_untagged_view {
+                    filtered.retain(|t| !t.is_video() && t.genre.trim().is_empty());
+                } else {
+                    filtered.retain(|t| t.genre.trim().eq_ignore_ascii_case(g.trim()));
+                }
                 ui.horizontal(|ui| {
                     if ui.small_button("‹ All Genres").clicked() { ui_state.genre_filter = None; }
-                    ui.label(egui::RichText::new(format!("Genre: {g}")).size(14.0).strong().color(palette.accent));
+                    let heading = if is_untagged_view {
+                        format!("Untagged ({} songs)", filtered.len())
+                    } else {
+                        format!("Genre: {g} ({} songs)", filtered.len())
+                    };
+                    ui.label(egui::RichText::new(heading).size(14.0).strong().color(palette.accent));
+                    if is_untagged_view && !filtered.is_empty() {
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if ui.add(
+                                egui::Button::new(egui::RichText::new(format!("Classify ({})", filtered.len())).strong().color(theme_t.accent_ink))
+                                    .fill(palette.accent)
+                                    .corner_radius(CornerRadius::same(10)),
+                            ).clicked() {
+                                actions.request_genre_automap = true;
+                            }
+                        });
+                    }
                 });
                 ui.add_space(6.0);
-                let mut filtered = library.filter_and_sort_tracks(&ui_state.search_query, ui_state.favorites_only, ui_state.hi_res_only, false, ui_state.min_stars, None, ui_state.sort_mode);
-                filtered.retain(|t| t.genre.trim().eq_ignore_ascii_case(g.trim()));
                 show_track_list(ui, &filtered, active_track_id, ui_state, badges, palette, &mut actions, &playlist_names, library, false);
             } else {
                 let mut counts: std::collections::BTreeMap<String, (usize, std::collections::HashSet<String>)> = std::collections::BTreeMap::new();
                 let mut untagged = 0usize;
                 for t in &library.tracks {
+                    if t.is_video() { continue; }
                     let g = t.genre.trim();
                     if g.is_empty() { untagged += 1; } else {
                         let entry = counts.entry(g.to_string()).or_default();
@@ -625,23 +682,33 @@ pub fn show_library_view(ui: &mut Ui, library: &mut MediaLibrary, ui_state: &mut
                 }
                 ui.horizontal(|ui| {
                     ui.label(egui::RichText::new(format!("{} genres", counts.len())).size(14.0).strong().color(theme_t.text_primary));
-                    if untagged > 0 { ui.label(egui::RichText::new(format!("· {untagged} untagged")).size(12.0).color(theme_t.text_muted)); }
+                    if untagged > 0 {
+                        if ui.small_button(format!("View {untagged} untagged")).on_hover_text("Inspect all songs missing a genre tag").clicked() {
+                            ui_state.genre_filter = Some("__UNTAGGED__".to_string());
+                        }
+                    }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         let btn_label = if untagged > 0 { format!("Classify ({untagged})") } else { "Classify".to_string() };
                         if ui.add(
                             egui::Button::new(egui::RichText::new(btn_label).strong().color(theme_t.accent_ink))
                                 .fill(palette.accent)
                                 .corner_radius(CornerRadius::same(10)),
-                        ).on_hover_text("Scan Manage Media Library folders for songs without a genre tag, look them up online, and update their file properties in batches.").clicked() {
+                        ).on_hover_text("Scan untagged songs, look up genres online (iTunes, Deezer, MusicBrainz), and write tags losslessly.").clicked() {
                             actions.request_genre_automap = true;
                         }
                     });
                 });
                 ui.add_space(6.0);
-                if counts.is_empty() {
+                if counts.is_empty() && untagged == 0 {
                     ui.label(egui::RichText::new("No genres tagged yet — click \"Classify\" to look up and tag untagged songs in your Manage Media Library folders.").size(13.0).color(theme_t.text_muted));
                 } else {
                     egui::ScrollArea::vertical().id_salt("library_genres_list").show(ui, |ui| {
+                        if untagged > 0 {
+                            if browse_row(ui, IconKind::GenreCluster, "Untagged Songs", &format!("{untagged} songs awaiting classification"), palette).clicked() {
+                                ui_state.genre_filter = Some("__UNTAGGED__".to_string());
+                            }
+                            ui.add_space(6.0);
+                        }
                         let mut sorted: Vec<(String, usize, usize)> = counts.into_iter().map(|(k, (n, arts))| (k, n, arts.len())).collect();
                         sorted.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
                         for (g, n, arts) in sorted {
@@ -699,7 +766,7 @@ pub fn show_library_view(ui: &mut Ui, library: &mut MediaLibrary, ui_state: &mut
                     .map(|p| p.to_string_lossy().to_string())
                     .unwrap_or_default() == f);
             }
-            if ui_state.year_filter.is_some() || ui_state.folder_filter.is_some() || active_smart.is_some() {
+            if ui_state.year_filter.is_some() || ui_state.folder_filter.is_some() || active_smart.is_some() || ui_state.hi_res_only {
                 ui.horizontal(|ui| {
                     let name = if let Some(sf) = active_smart {
                         match sf {
@@ -715,6 +782,11 @@ pub fn show_library_view(ui: &mut Ui, library: &mut MediaLibrary, ui_state: &mut
                         String::new()
                     };
                     ui.label(egui::RichText::new(name).size(13.0).strong().color(palette.accent));
+                    if ui_state.hi_res_only {
+                        if ui.small_button("Hi-Res/DSD only ×").on_hover_text("Show all 16-bit and Hi-Res songs").clicked() {
+                            ui_state.hi_res_only = false;
+                        }
+                    }
                     if ui_state.year_filter.is_some() || ui_state.folder_filter.is_some() {
                         if ui.small_button("Clear").clicked() {
                             ui_state.year_filter = None;
