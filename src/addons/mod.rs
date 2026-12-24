@@ -958,7 +958,7 @@ impl AddonRegistry {
             if !secret.api_key.is_empty() { req = req.set("Authorization", &format!("Bearer {}", secret.api_key)); }
             if let Ok(resp) = req.call() {
                 if let Ok(val) = resp.into_json::<Value>() {
-                    for key in ["syncedLyrics", "synced_lyrics", "lyrics", "plainLyrics", "text"] {
+                    for key in ["syncedLyrics", "synced_lyrics", "lrc", "lyrics", "plainLyrics", "text"] {
                         if let Some(s) = val.get(key).and_then(|v| v.as_str()) {
                             let t = s.trim();
                             if !t.is_empty() { return Some((t.to_string(), format!("Add-on: {}", addon.name))); }
@@ -974,7 +974,9 @@ impl AddonRegistry {
             let base = crate::integrations::tidal::tidal_base_url(&secret.endpoint_url, &secret.manifest_json);
             if base.is_empty() { continue; }
             if let Ok(items) = crate::integrations::tidal::tidal_search_with_hints(&base, title, artist) {
-                if let Some(best) = items.first() {
+                if let Some(best) = items.iter().find(|it| {
+                    crate::lyrics::strict_recording_match(title, artist, &it.title, &it.artist, it.duration_secs, 0.0)
+                }) {
                     let meta = crate::integrations::tidal::tidal_fetch_metadata(&base, &best.opaque_id);
                     if !meta.lyrics.trim().is_empty() {
                         return Some((meta.lyrics, format!("Add-on ({}): metadata", addon.name)));
