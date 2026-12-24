@@ -1095,3 +1095,245 @@ mod naming_tests {
         assert_eq!(tags.get("REPLAYGAIN_TRACK_GAIN").map(String::as_str), Some("-11.5"));
     }
 }
+
+
+// =============================================================================
+// Native TIDAL Account Auth (OAuth2 PKCE Loopback + Direct Access Token Verify)
+// =============================================================================
+
+#[derive(Debug, Clone)]
+pub struct TidalNativeSession {
+    pub access_token: String,
+    pub refresh_token: String,
+    pub user_label: String,
+    pub country_code: String,
+}
+
+/// Validates a TIDAL Bearer access token against `api.tidal.com/v1/sessions`
+/// (with fallback to `openapi.tidal.com/v2/users/me`).
+pub fn tidal_verify_access_token(raw_token: &str) -> Result<TidalNativeSession, String> {
+    let tok = raw_token
+        .trim()
+        .strip_prefix("Bearer ")
+        .or_else(|| raw_token.trim().strip_prefix("bearer "))
+        .unwrap_or(raw_token.trim())
+        .trim()
+        .to_string();
+    if tok.len() < 16 {
+        return Err("Invalid or empty TIDAL access token.".into());
+    }
+    if let Ok(resp) = ureq::get("https://api.tidal.com/v1/sessions")
+        .timeout(Duration::from_secs(8))
+        .set("Authorization", &format!("Bearer {tok}"))
+        .set("Accept", "application/json")
+        .call()
+    {
+        if let Ok(val) = resp.into_json::<Value>() {
+            let country = val.get("countryCode").and_then(|v| v.as_str()).unwrap_or("US").to_string();
+            let uid = val.get("userId").and_then(|v| v.as_i64()).map(|n| format!("TIDAL User #{n}")).unwrap_or_else(|| "TIDAL HiFi".into());
+            return Ok(TidalNativeSession {
+                access_token: tok,
+                refresh_token: String::new(),
+                user_label: format!("{uid} ({country})"),
+                country_code: country,
+            });
+        }
+    }
+    let resp2 = ureq::get("https://openapi.tidal.com/v2/users/me")
+        .timeout(Duration::from_secs(8))
+        .set("Authorization", &format!("Bearer {tok}"))
+        .set("Accept", "application/vnd.api+json")
+        .call();
+    match resp2 {
+        Ok(r) => {
+            let val: Value = r.into_json().unwrap_or(Value::Null);
+            let uname = val
+                .pointer("/data/attributes/username")
+                .or_else(|| val.pointer("/data/attributes/firstName"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("TIDAL Account");
+            let country = val
+                .pointer("/data/attributes/country")
+                .and_then(|v| v.as_str())
+                .unwrap_or("US")
+                .to_string();
+            Ok(TidalNativeSession {
+                access_token: tok,
+                refresh_token: String::new(),
+                user_label: format!("{uname} ({country})"),
+                country_code: country,
+            })
+        }
+        Err(ureq::Error::Status(code, _)) => Err(format!("TIDAL rejected access token (HTTP {code}).")),
+        Err(e) => Err(format!("Cannot reach TIDAL auth server: {e}")),
+    }
+}
+
+/// Runs a native OAuth 2.0 Authorization Code + PKCE flow via `login.tidal.com/authorize`
+/// and a temporary local loopback listener on `127.0.0.1` (zero third-party servers!).
+pub fn tidal_oauth_pkce_loopback(client_id: &str) -> Result<TidalNativeSession, String> {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+
+    let cid = client_id.trim();
+    if cid.is_empty() {
+        return Err("Enter your TIDAL Developer Client ID (from developer.tidal.com) or paste a TIDAL Access Token.".into());
+    }
+    let listener = TcpListener::bind("127.0.0.1:0")
+        .map_err(|e| format!("Cannot bind local OAuth callback port: {e}"))?;
+    let port = listener.local_addr().map_err(|e| e.to_string())?.port();
+    let redirect_uri = format!("http://127.0.0.1:{port}/callback");
+
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(1);
+    let verifier = format!("rechord_pkce_{nanos:032x}_{:016x}", std::process::id() as u64 ^ 0x9e37_79b9_7f4a_7c15);
+    let challenge = b64url_no_pad(&sha256_bytes(verifier.as_bytes()));
+    let state = format!("rc_{:012x}", nanos & 0xffff_ffff_ffff);
+
+    let auth_url = format!(
+        "https://login.tidal.com/authorize?response_type=code&client_id={}&redirect_uri={}&scope=user.read%20collection.read%20playlists.read&code_challenge_method=S256&code_challenge={}&state={}",
+        crate::addons::url_encode_simple(cid),
+        crate::addons::url_encode_simple(&redirect_uri),
+        crate::addons::url_encode_simple(&challenge),
+        crate::addons::url_encode_simple(&state),
+    );
+    crate::platform::process_utils::open_url_in_browser(&auth_url);
+
+    let _ = listener.set_nonblocking(true);
+    let deadline = std::time::Instant::now() + Duration::from_secs(180);
+    let mut auth_code: Option<String> = None;
+    while std::time::Instant::now() < deadline {
+        match listener.accept() {
+            Ok((mut stream, _)) => {
+                let _ = stream.set_read_timeout(Some(Duration::from_secs(3)));
+                let mut buf = [0u8; 4096];
+                let n = stream.read(&mut buf).unwrap_or(0);
+                let req_str = String::from_utf8_lossy(&buf[..n]);
+                let first_line = req_str.lines().next().unwrap_or("");
+                let path = first_line.split_whitespace().nth(1).unwrap_or("");
+                if let Some(q) = path.split_once('?').map(|(_, q)| q) {
+                    for pair in q.split('&') {
+                        if let Some((k, v)) = pair.split_once('=') {
+                            if k == "code" && !v.is_empty() {
+                                auth_code = Some(v.to_string());
+                            }
+                        }
+                    }
+                }
+                let html = "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nConnection: close\r\n\r\n<html><body style=\"background:#0d1117;color:#f0f6fc;font-family:sans-serif;text-align:center;padding:48px\"><h2>ReChord Desktop · TIDAL Connected</h2><p>You can close this browser tab and return to ReChord.</p></body></html>";
+                let _ = stream.write_all(html.as_bytes());
+                let _ = stream.flush();
+                break;
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                std::thread::sleep(Duration::from_millis(120));
+            }
+            Err(e) => return Err(format!("OAuth loopback error: {e}")),
+        }
+    }
+
+    let code = auth_code.ok_or_else(|| "Timed out waiting for TIDAL OAuth callback in browser.".to_string())?;
+    let tok_resp = ureq::post("https://auth.tidal.com/v1/oauth2/token")
+        .timeout(Duration::from_secs(10))
+        .send_form(&[
+            ("grant_type", "authorization_code"),
+            ("client_id", cid),
+            ("code", &code),
+            ("redirect_uri", &redirect_uri),
+            ("code_verifier", &verifier),
+        ])
+        .map_err(|e| format!("TIDAL OAuth token exchange failed: {e}"))?;
+    let val: Value = tok_resp
+        .into_json()
+        .map_err(|e| format!("Invalid TIDAL token JSON: {e}"))?;
+    let access = val
+        .get("access_token")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| "TIDAL token response missing access_token.".to_string())?
+        .to_string();
+    let refresh = val
+        .get("refresh_token")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    let mut sess = tidal_verify_access_token(&access).unwrap_or(TidalNativeSession {
+        access_token: access,
+        refresh_token: String::new(),
+        user_label: "TIDAL Linked".into(),
+        country_code: "US".into(),
+    });
+    sess.refresh_token = refresh;
+    Ok(sess)
+}
+
+fn b64url_no_pad(bytes: &[u8]) -> String {
+    const TBL: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+    let mut out = String::with_capacity((bytes.len() * 4 + 2) / 3);
+    let mut i = 0;
+    while i < bytes.len() {
+        let b0 = bytes[i] as u32;
+        let b1 = if i + 1 < bytes.len() { bytes[i + 1] as u32 } else { 0 };
+        let b2 = if i + 2 < bytes.len() { bytes[i + 2] as u32 } else { 0 };
+        let n = (b0 << 16) | (b1 << 8) | b2;
+        out.push(TBL[((n >> 18) & 63) as usize] as char);
+        out.push(TBL[((n >> 12) & 63) as usize] as char);
+        if i + 1 < bytes.len() { out.push(TBL[((n >> 6) & 63) as usize] as char); }
+        if i + 2 < bytes.len() { out.push(TBL[(n & 63) as usize] as char); }
+        i += 3;
+    }
+    out
+}
+
+fn sha256_bytes(input: &[u8]) -> [u8; 32] {
+    const K: [u32; 64] = [
+        0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+        0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+        0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+        0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+        0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+        0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+        0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+        0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
+    ];
+    let mut h: [u32; 8] = [
+        0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a,
+        0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19,
+    ];
+    let mut msg = input.to_vec();
+    let bit_len = (input.len() as u64).wrapping_mul(8);
+    msg.push(0x80);
+    while (msg.len() % 64) != 56 { msg.push(0); }
+    msg.extend_from_slice(&bit_len.to_be_bytes());
+    for chunk in msg.chunks_exact(64) {
+        let mut w = [0u32; 64];
+        for i in 0..16 {
+            w[i] = u32::from_be_bytes([chunk[i * 4], chunk[i * 4 + 1], chunk[i * 4 + 2], chunk[i * 4 + 3]]);
+        }
+        for i in 16..64 {
+            let s0 = w[i - 15].rotate_right(7) ^ w[i - 15].rotate_right(18) ^ (w[i - 15] >> 3);
+            let s1 = w[i - 2].rotate_right(17) ^ w[i - 2].rotate_right(19) ^ (w[i - 2] >> 10);
+            w[i] = w[i - 16].wrapping_add(s0).wrapping_add(w[i - 7]).wrapping_add(s1);
+        }
+        let [mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut hh] = h;
+        for i in 0..64 {
+            let s1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
+            let ch = (e & f) ^ ((!e) & g);
+            let t1 = hh.wrapping_add(s1).wrapping_add(ch).wrapping_add(K[i]).wrapping_add(w[i]);
+            let s0 = a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22);
+            let maj = (a & b) ^ (a & c) ^ (b & c);
+            let t2 = s0.wrapping_add(maj);
+            hh = g; g = f; f = e; e = d.wrapping_add(t1);
+            d = c; c = b; b = a; a = t1.wrapping_add(t2);
+        }
+        let vals = [a, b, c, d, e, f, g, hh];
+        for i in 0..8 { h[i] = h[i].wrapping_add(vals[i]); }
+    }
+    let mut out = [0u8; 32];
+    for (i, word) in h.iter().enumerate() {
+        out[i * 4..i * 4 + 4].copy_from_slice(&word.to_be_bytes());
+    }
+    out
+}

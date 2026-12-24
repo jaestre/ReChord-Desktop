@@ -402,3 +402,100 @@ fn bilingual_lyrics_romanizer_colloquial_and_recently_played_scan_spec() {
     assert_eq!(lib.recently_played_tracks().len(), 1);
     assert_eq!(lib.tracks[0].play_count, 1);
 }
+
+
+#[test]
+fn katakana_shield_qobuz_bundle_and_native_auth_spec() {
+    use rechord_pc::integrations::deezer::normalize_arl;
+    use rechord_pc::integrations::qobuz::{md5_hex, normalize_auth_token, parse_qobuz_bundle, sign_get_file_url};
+    use rechord_pc::lyrics::cjk_romanizer::{
+        contains_cjk_script, restore_katakana_spans, romanize_cjk_line, shield_katakana_spans,
+    };
+
+    // 1. Katakana shielding preserves phonetic Katakana cleanly without Google mistranslation
+    let (sh, spans) = shield_katakana_spans("黒いライダーのヒーロー・タイム");
+    assert_eq!(spans.len(), 2);
+    assert!(spans[0].contains("raidaa"), "Expected raidaa, got {:?}", spans[0]);
+    assert!(spans[1].contains("hiiroo"), "Expected hiiroo, got {:?}", spans[1]);
+    let restored = restore_katakana_spans(&sh, &spans);
+    assert!(restored.contains("raidaa") && restored.contains("hiiroo"));
+
+    // Extended Katakana digraphs (ヴァ/ヴィ/ヴェ/ヴォ, ジェ, ティ, デュ, ツァ)
+    let ext = romanize_cjk_line("ヴァイオリン・ジェネレーション・デュエット");
+    assert!(!contains_cjk_script(&ext));
+    assert!(ext.contains("vaiorin") && ext.contains("jenereesho") && ext.contains("dyuetto"), "Got: {ext}");
+
+    // 2. Qobuz RFC 1321 MD5 & request signature match standard vectors
+    assert_eq!(md5_hex(b""), "d41d8cd98f00b204e9800998ecf8427e");
+    assert_eq!(md5_hex(b"hello"), "5d41402abc4b2a76b9719d911017c592");
+    let sig = sign_get_file_url("5966783", 5, 1700000000, "secret123");
+    assert_eq!(sig.len(), 32);
+    assert_eq!(normalize_auth_token(" \"abc123\" "), Some("abc123".to_string()));
+    assert_eq!(normalize_auth_token("null"), None);
+
+    // Pure Qobuz bundle parser smoke test (44 trailing chars dropped, base64 decoded -> "my_secret")
+    let b64_secret = "bXlfc2VjcmV0"; // "my_secret"
+    let pad44 = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
+    let fake_bundle = format!(
+        r#"production:{{api:{{appId:"123456789",appSecret:""}}}} a.initialSeed("{b64_secret}",window.utimezone.berlin) name:"Europe/Berlin",info:"{pad}",extras:"" "#,
+        pad = pad44
+    );
+    let parsed = parse_qobuz_bundle(&fake_bundle).expect("bundle should parse");
+    assert_eq!(parsed.0, "123456789");
+    assert_eq!(parsed.1, vec!["my_secret".to_string()]);
+
+    // 3. Deezer ARL normalizer
+    let sample_arl = "a".repeat(64);
+    assert_eq!(normalize_arl(&format!("arl={sample_arl}")), Some(sample_arl));
+    assert_eq!(normalize_arl("short"), None);
+}
+
+
+#[test]
+fn android_karaoke_background_vocals_yrc_ttml_and_providers_spec() {
+    use rechord_pc::lyrics::{
+        looks_like_yrc_or_qrc, parse_yrc_qrc_lyrics, strip_outer_parens, LyricsProviderId, SyncedLyrics,
+    };
+
+    // 1. Trailing bracket background vocal ("Yeah, yeah") splits cleanly & appears ONLY during its window!
+    let lrc = SyncedLyrics::parse_lrc(
+        "[00:10.00] <00:10.00>You're <00:10.30>stuck <00:10.60>in <00:10.80>the <00:11.00>middle <00:11.80>(Yeah, <00:12.20>yeah)\n[00:16.00] And the pain is thunder",
+        "YouLyPlus (LyricsPlus)",
+    );
+    assert_eq!(lrc.lines[0].text, "You're stuck in the middle");
+    let bg = lrc.lines[0].background.as_ref().expect("background vocal expected");
+    assert_eq!(strip_outer_parens(&bg.text), "Yeah, yeah");
+    // Before 11.80s - 250ms = 11.55s: hidden!
+    assert!(lrc.active_background_cue(0, 10_500, 0, false).is_none());
+    // During 11.80s..12.60s: visible!
+    let (bg_words, open_01, _) = lrc.active_background_cue(0, 12_100, 0, false).expect("bg cue should be visible");
+    assert_eq!(bg_words.len(), 2);
+    assert_eq!(bg_words[0].0, "Yeah,");
+    assert_eq!(bg_words[1].0, "yeah");
+    assert!(open_01 > 0.5);
+    // Well after end_ms + 450ms close fade: disappeared completely!
+    assert!(lrc.active_background_cue(0, 14_500, 0, false).is_none());
+
+    // 2. Apple TTML `ttm:role="x-bg"` parses into `background` without leaking into lead text
+    let ttml = r#"<tt><body><div><p begin="10.000" end="13.500"><span begin="10.000" end="10.500">Too</span> <span begin="10.500" end="11.000">low</span><span ttm:role="x-bg"><span begin="11.500" end="12.000">(Yeah,</span> <span begin="12.000" end="12.600">yeah)</span></span></p></div></body></tt>"#;
+    let parsed_ttml = SyncedLyrics::parse_lrc(ttml, "lrc.red");
+    assert_eq!(parsed_ttml.lines.len(), 1);
+    assert_eq!(parsed_ttml.lines[0].text, "Too low");
+    let ttml_bg = parsed_ttml.lines[0].background.as_ref().expect("TTML x-bg expected");
+    assert_eq!(strip_outer_parens(&ttml_bg.text), "Yeah, yeah");
+
+    // 3. NetEase YRC word-synced parser
+    let yrc = "[10000,3000](10000,400,0)And (10400,400,0)the (10800,600,0)pain (11400,400,0)is (11800,900,0)thunder";
+    assert!(looks_like_yrc_or_qrc(yrc));
+    let yrc_lines = parse_yrc_qrc_lyrics(yrc);
+    assert_eq!(yrc_lines.len(), 1);
+    assert_eq!(yrc_lines[0].words.len(), 5);
+    assert_eq!(yrc_lines[0].words[4].text, "thunder");
+
+    // 4. All 14 Android-parity providers are registered
+    assert!(LyricsProviderId::ALL.len() >= 14);
+    assert!(LyricsProviderId::YouLyPlus.is_word_synced_capable());
+    assert!(LyricsProviderId::LrcRed.is_word_synced_capable());
+    assert!(LyricsProviderId::NetEase.is_word_synced_capable());
+    assert!(LyricsProviderId::Deezer.is_word_synced_capable());
+}

@@ -24,6 +24,35 @@ pub struct SecureSecrets {
     /// Last trusted HTTPS network UTC epoch timestamp (OS-vault encrypted, anti-clock-tamper anchor).
     #[serde(default)]
     pub last_verified_net_utc: u64,
+    /// Native Qobuz account session (Android-parity dynamic app_id/app_secret + user_auth_token).
+    #[serde(default)]
+    pub qobuz_user_auth_token: String,
+    #[serde(default)]
+    pub qobuz_user_id: String,
+    #[serde(default)]
+    pub qobuz_display_name: String,
+    #[serde(default)]
+    pub qobuz_subscription: String,
+    #[serde(default)]
+    pub qobuz_app_id: String,
+    #[serde(default)]
+    pub qobuz_app_secret: String,
+    /// Native TIDAL OAuth2 PKCE / direct access session.
+    #[serde(default)]
+    pub tidal_access_token: String,
+    #[serde(default)]
+    pub tidal_refresh_token: String,
+    #[serde(default)]
+    pub tidal_client_id: String,
+    #[serde(default)]
+    pub tidal_user_label: String,
+    /// Native Deezer ARL cookie session.
+    #[serde(default)]
+    pub deezer_arl: String,
+    #[serde(default)]
+    pub deezer_user_label: String,
+    #[serde(default)]
+    pub deezer_tier: String,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -40,6 +69,18 @@ impl SecureSecrets {
 
     pub fn has_spotify(&self) -> bool {
         !self.spotify_access_token.trim().is_empty()
+    }
+
+    pub fn has_qobuz(&self) -> bool {
+        !self.qobuz_user_auth_token.trim().is_empty()
+    }
+
+    pub fn has_tidal(&self) -> bool {
+        !self.tidal_access_token.trim().is_empty()
+    }
+
+    pub fn has_deezer(&self) -> bool {
+        !self.deezer_arl.trim().is_empty()
     }
 
     pub fn effective_discord_id(&self) -> &str {

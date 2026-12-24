@@ -219,6 +219,8 @@ pub struct AppConfig {
     #[serde(default)]
     pub blur_unfocused_lyrics: bool,
     #[serde(default)]
+    pub lyrics_scrolling_karaoke: bool,
+    #[serde(default)]
     pub disable_blend_effects: bool,
     #[serde(default = "default_true")]
     pub glass_ui_enabled: bool,
@@ -278,7 +280,7 @@ impl Default for AppConfig {
             tidal_manifest_url: crate::integrations::tidal::DEFAULT_TIDAL_MANIFEST_URL.into(),
             tidal_addon_json: crate::integrations::tidal::DEFAULT_TIDAL_MANIFEST_JSON.into(),
             active_peq: PeqConfig::peace_10_band_flat(), smart_shuffle_history: Vec::new(),
-            blur_unfocused_lyrics: false, disable_blend_effects: false, glass_ui_enabled: true, theme_mode: ThemeMode::System, animated_glass_backdrop: false, glass_blur_intensity: 2.15, android_ui: false, android_ui_intro: false,
+            blur_unfocused_lyrics: false, lyrics_scrolling_karaoke: false, disable_blend_effects: false, glass_ui_enabled: true, theme_mode: ThemeMode::System, animated_glass_backdrop: false, glass_blur_intensity: 2.15, android_ui: false, android_ui_intro: false,
             ytm_cookie_header: String::new(), spotify_access_token: String::new(), discord_client_id: String::new(),
         }
     }
