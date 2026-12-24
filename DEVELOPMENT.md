@@ -3612,3 +3612,14 @@ The output is `target\release\rechord.exe`.
 - Data cleanup performed on this machine: deleted poisoned thumbnails `what_is_love__twice__be9cd585.img` and `music_unknown_artist__dc0208e4.img`, deleted stray `Downloads\Music\cover.jpg` (duplicate of the Masked Rider album cover), removed one duplicate `drop::` library entry and migrated its history event.
 - Tests: `cargo test --all-targets` PASS (46 tests; new `parse_metadata_reads_tidal_dl_ng_fields`, `flac_tags_match_tidal_dl_ng_set`). `cargo build --release` PASS. Artifact updated: `ReChord-PC-v1.16-TidalFix.exe` (27,770,368 bytes).
 
+## See Lyrics full-screen mode + enhanced romanization (2026-12-24, v1.17)
+
+- Merged `ReChord-Desktop-v1.16-LyricsMode-Romanizer-Verified` into the working tree and deleted the temporary tree.
+- Renamed the lyrics entry points: bottom/vinyl/android `"Toggle Synced Lyrics"` -> `"See Lyrics"`; overflow `"Lyrics offset"` -> `"Lyrics settings"` (opens the modal with offset +/- buttons, reset, CJK romanization and blur toggles, and refetch).
+- Added `show_fullscreen_lyrics` and `show_lyrics_settings` state. `"See Lyrics"` now enters a full-stage lyrics view (`show_fullscreen_lyrics_stage` in `src/ui/right_drawer.rs`) with the selected player face on the left and large word-highlighted kinetic lyrics on the right, top-left `← Back`, top-right `Lyrics settings`, and Escape to exit; clicked lines seek with offset compensation.
+- Enhanced `src/lyrics/mod.rs` with `LyricWord`, enhanced-LRC `<mm:ss.xx>` word timestamps, synthesized per-word timings for plain LRC, `line_words_for_display`, kana digraphs/sokuon/choonpu, Hangul liaison, and a CJK compound reading table. Reverted an unrelated `wasapi_engine.rs` telemetry-reset deletion from the merged tree.
+- Version bumped to **1.17** (`BUILD_TITLE`, `Cargo.toml`/`Cargo.lock`, `build.rs`, `genre_tagger` user agent); `PRODUCTION_CLEAN_BUILD` stays 103 (no cold reset).
+- `cargo test --all-targets`: **52 tests passed**. `cargo build --release`: success.
+- Release artifact: `ReChord-PC-v1.17.exe` (27,583,488 bytes, SHA-256 `27A7487BBA8065FB0ADE45759FCC8CDB523DC206E5CCE06D12EB3112BEE1C0D8`; not committed, `*.exe` gitignored). `ReChord-PC-v1.16.exe` retained locally.
+- **End task:** `target/debug` (5.81 GB) and `target/tmp` pruned; `target/release` re-evaluated (single live `rechord-pc` build-script generation, 0 MB stale).
+

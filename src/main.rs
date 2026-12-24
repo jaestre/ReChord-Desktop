@@ -46,7 +46,7 @@ use rechord_pc::ui::listen_together_modal::{
 use rechord_pc::ui::overflow_menu::show_overflow_menu;
 use rechord_pc::ui::peq_panel::{show_peq_full_view, PeqUiState};
 use rechord_pc::ui::poster_layout::show_poster_now_playing;
-use rechord_pc::ui::right_drawer::{show_lyrics_panel, show_queue_panel, RightDrawerActions};
+use rechord_pc::ui::right_drawer::{show_fullscreen_lyrics_stage, show_lyrics_panel, show_lyrics_settings_modal, show_queue_panel, RightDrawerActions};
 use rechord_pc::ui::search_view::{show_search_view, SearchUiState};
 use rechord_pc::ui::settings_view::{show_settings_view, SettingsUiState};
 use rechord_pc::ui::setup_view::{show_setup_page, SetupUiState};
@@ -95,9 +95,9 @@ fn load_window_icon() -> std::sync::Arc<egui::IconData> {
 }
 
 #[cfg(feature = "tts")]
-const BUILD_TITLE: &str = "ReChord PC v1.16";
+const BUILD_TITLE: &str = "ReChord PC v1.17";
 #[cfg(not(feature = "tts"))]
-const BUILD_TITLE: &str = "ReChord PC v1.16";
+const BUILD_TITLE: &str = "ReChord PC v1.17";
 
 fn install_gl_debug_guard(gl: &glow::Context) {
     use eframe::glow::HasContext;
@@ -307,6 +307,8 @@ struct ReChordApp {
  layout: PlayerLayout,
 
  show_lyrics_drawer: bool,
+ show_lyrics_settings: bool,
+ show_fullscreen_lyrics: bool,
  show_queue_drawer: bool,
  /// v1.08b redesign: the permanent Classic Now Playing column.
  narrow_drawer_prefer_queue: bool,
@@ -570,6 +572,8 @@ impl ReChordApp {
  nav_forward: Vec::new(),
  layout,
  show_lyrics_drawer: false,
+ show_lyrics_settings: false,
+ show_fullscreen_lyrics: false,
  show_queue_drawer: false,
  narrow_drawer_prefer_queue: false,
  prev_dual_drawers: false,
@@ -1663,7 +1667,7 @@ impl ReChordApp {
  resp.clicked()
  };
  if btn(ui, 0, IconKind::Headphones, true, "Audio Output") { act.open_audio_output = true; }
- if btn(ui, 1, IconKind::LyricsBubble, false, "Synced Lyrics") { act.toggle_lyrics_drawer = true; }
+ if btn(ui, 1, IconKind::LyricsBubble, false, "See Lyrics") { act.toggle_lyrics_drawer = true; }
  if btn(ui, 2, IconKind::PeopleGroup, false, "Listening Room") { act.open_listen_together = true; }
  if btn(ui, 3, IconKind::QueueList, false, "Play Queue") { act.toggle_queue_drawer = true; }
  ui.add_space(10.0);
@@ -4288,6 +4292,10 @@ impl eframe::App for ReChordApp {
  let dt = ctx.input(|i| i.unstable_dt).clamp(0.0, 0.05);
  self.elapsed_anim_secs += dt;
 
+ if ctx.input(|i| i.key_pressed(egui::Key::Escape)) && self.show_fullscreen_lyrics {
+     self.show_fullscreen_lyrics = false;
+ }
+
  self.player.poll_frame();
 
  // Theme is the single appearance switch: Glass turns the glass stage on
@@ -4749,7 +4757,8 @@ impl eframe::App for ReChordApp {
  }
  }
  if bar_act.toggle_lyrics_drawer {
- self.show_lyrics_drawer = !self.show_lyrics_drawer;
+ self.show_fullscreen_lyrics = !self.show_fullscreen_lyrics;
+ if self.show_fullscreen_lyrics { self.show_lyrics_drawer = false; }
  self.narrow_drawer_prefer_queue = false;
  }
  if bar_act.toggle_queue_drawer {
@@ -4866,7 +4875,7 @@ impl eframe::App for ReChordApp {
  if self.show_lyrics_drawer && self.show_queue_drawer {
  ui.horizontal(|ui| {
  if ui
- .selectable_label(!self.narrow_drawer_prefer_queue, "Synced Lyrics")
+ .selectable_label(!self.narrow_drawer_prefer_queue, "See Lyrics")
  .clicked()
  {
  self.narrow_drawer_prefer_queue = false;
@@ -5478,11 +5487,72 @@ impl eframe::App for ReChordApp {
  // open_video_file intentionally unwired: videos open from Media Library > Videos.
  } else {
 
+ if self.show_fullscreen_lyrics && !video_fullscreen {
+     let fs_act = show_fullscreen_lyrics_stage(
+         ui,
+         &self.lyrics,
+         self.lyrics_loading,
+         pos_ms,
+         self.config.lyrics_offset_ms,
+         self.config.romanize_cjk_lyrics,
+         self.config.blur_unfocused_lyrics,
+         self.player.is_playing,
+         cur_title,
+         cur_artist,
+         &self.palette,
+         |left_ui, _rect| {
+             let (lyric_lead, lyric_rest) = if self.lyrics.lines.is_empty() {
+                 (String::new(), "♪".into())
+             } else {
+                 self.lyrics.active_preview_split(pos_ms, self.config.lyrics_offset_ms, self.config.romanize_cjk_lyrics)
+             };
+             let meta = TrackDisplayMeta {
+                 title: cur_title, artist: cur_artist, album: cur_album, source_subtitle: cur_source,
+                 active_lyric_lead: &lyric_lead, active_lyric_rest: &lyric_rest,
+                 is_playing: self.player.is_playing,
+                 is_liked: cur_track.as_ref().map(|t| t.favorite).unwrap_or(false),
+                 star_rating: cur_track.as_ref().map(|t| t.star_rating).unwrap_or(0),
+                 shuffle: self.player.shuffle, repeat_mode: self.player.repeat, progress_01,
+                 elapsed_str: &elapsed_str, duration_str: &duration_str, volume_01: self.player.volume_01,
+                 full_disc_mode: self.config.vinyl_full_disc_mode,
+                 cassette_full_art: self.vinyl.cassette_full_art,
+                 show_star_rating_bar: self.config.desktop_star_rating_bar,
+                 listen_together_active: self.listen_together.role != ListenRole::Idle,
+             };
+             match self.layout {
+                 PlayerLayout::Vinyl => { let _ = show_vinyl_now_playing(left_ui, &self.vinyl, &self.palette, &meta, &snap_clone, self.album_gl_tex, &self.badges, false); }
+                 PlayerLayout::Cassette => { let _ = show_vinyl_now_playing(left_ui, &self.vinyl, &self.palette, &meta, &snap_clone, self.album_gl_tex, &self.badges, true); }
+                 PlayerLayout::Speaker => { let _ = show_speaker_now_playing(left_ui, &self.speaker, &self.palette, &meta, &snap_clone, self.album_gl_tex, &self.badges); }
+                 PlayerLayout::Poster => { let _ = show_poster_now_playing(left_ui, &self.palette, &meta, &snap_clone, self.album_egui_tex.as_ref().map(|t| t.id()), self.elapsed_anim_secs, &self.badges); }
+             }
+         },
+     );
+     if fs_act.exit_fullscreen {
+         self.show_fullscreen_lyrics = false;
+     }
+     if fs_act.open_lyrics_settings {
+         self.show_lyrics_settings = true;
+     }
+     if fs_act.toggle_play {
+         self.player.toggle_play_pause();
+         self.sync_discord_presence();
+     }
+     if fs_act.prev_track {
+         self.player.prev_track();
+     }
+     if fs_act.next_track {
+         self.player.next_track();
+     }
+     if let Some(ts) = fs_act.seek_to_ms {
+         let total_offset = self.config.lyrics_offset_ms as i64 + self.lyrics.per_track_offset_ms as i64;
+         self.player.seek_to_ms((ts as i64 - total_offset).max(0) as u64);
+     }
+ } else {
  self.page_header(ui, "Now Playing", true);
  let (lyric_lead, lyric_rest) = if self.lyrics.lines.is_empty() {
  (
  String::new(),
- if cur_track.is_some() { "Tap to open Synced Lyrics".into() } else { "Open Media Library or Explore to play songs".into() },
+ if cur_track.is_some() { "Tap to See Lyrics".into() } else { "Open Media Library or Explore to play songs".into() },
  )
  } else {
  self.lyrics.active_preview_split(pos_ms, self.config.lyrics_offset_ms, self.config.romanize_cjk_lyrics)
@@ -5553,7 +5623,8 @@ impl eframe::App for ReChordApp {
  }
  }
  if actions.toggle_lyrics_drawer {
- self.show_lyrics_drawer = !self.show_lyrics_drawer;
+ self.show_fullscreen_lyrics = !self.show_fullscreen_lyrics;
+ if self.show_fullscreen_lyrics { self.show_lyrics_drawer = false; }
  self.narrow_drawer_prefer_queue = false;
  }
  if actions.toggle_queue_drawer {
@@ -5590,6 +5661,7 @@ impl eframe::App for ReChordApp {
  }
  if let Some(p) = actions.seek_changed {
  self.player.seek_to_fraction(p);
+ }
  }
  }
  }
@@ -6173,7 +6245,37 @@ impl eframe::App for ReChordApp {
                     ctx.copy_text(snap_clone.tech_strip_line());
                 }
                 if menu_act.lyrics_offset {
- self.show_lyrics_drawer = true;
+ self.show_lyrics_settings = true;
+ }
+
+ let lset_act = show_lyrics_settings_modal(
+ ctx,
+ &mut self.show_lyrics_settings,
+ self.config.lyrics_offset_ms,
+ &mut self.config.romanize_cjk_lyrics,
+ &mut self.config.blur_unfocused_lyrics,
+ &self.palette,
+ );
+ if lset_act.reset_offset || lset_act.offset_delta_ms != 0 {
+     if lset_act.reset_offset {
+         self.config.lyrics_offset_ms = 0;
+     } else {
+         self.config.lyrics_offset_ms = (self.config.lyrics_offset_ms + lset_act.offset_delta_ms).clamp(-10_000, 10_000);
+     }
+     if let Some(cur) = self.player.current_track() {
+         let mut lcache = LyricsTimingCache::load();
+         lcache.update_offset(&cur.title, &cur.artist, self.config.lyrics_offset_ms);
+         let _ = lcache.save();
+     }
+     self.persist_config();
+ }
+ if lset_act.config_changed {
+ self.persist_config();
+ }
+ if lset_act.refetch_lyrics {
+ if let Some(t) = self.player.current_track().cloned() {
+ self.spawn_lyrics_fetch(&t);
+ }
  }
 
  let active_dev_id = self.player.active_device_id.clone().unwrap_or_default();
