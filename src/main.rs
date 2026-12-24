@@ -493,7 +493,7 @@ impl ReChordApp {
 
  let shared_peq = Arc::new(RwLock::new(config.active_peq.clone()));
  let mut player = PlayerController::new(Arc::clone(&shared_peq));
- player.prefer_exclusive = config.prefer_exclusive_usb;
+ player.prefer_exclusive = config.effective_prefer_exclusive_usb();
  player.release_exclusive_on_pause = config.release_exclusive_on_pause;
  player.lead_in_silence_ms = config.dac_lead_in_silence_ms;
     player.dsd_transition_mode = config.dsd_transition_mode;
@@ -534,7 +534,7 @@ impl ReChordApp {
  snap.device_brand = chosen_dev.brand.clone();
  snap.device_name = chosen_dev.display_label.clone();
  snap.is_external_usb_dac = chosen_dev.is_external_usb_dac;
- snap.backend = if chosen_dev.is_external_usb_dac && config.prefer_exclusive_usb {
+ snap.backend = if chosen_dev.is_external_usb_dac && config.effective_prefer_exclusive_usb() {
  OutputBackend::WasapiExclusivePolled
  } else {
  OutputBackend::SharedOsMixer
@@ -2266,7 +2266,7 @@ impl ReChordApp {
  .unwrap_or(if dev.is_external_usb_dac { 1.0 } else { 0.72 });
  self.player.set_volume(target_vol);
 
- let use_exclusive = dev.is_external_usb_dac && self.config.prefer_exclusive_usb;
+ let use_exclusive = dev.is_external_usb_dac && self.config.effective_prefer_exclusive_usb();
  if let Ok(mut snap) = self.player.telemetry.write() {
  snap.device_brand = dev.brand.clone();
  snap.device_name = dev.display_label.clone();
@@ -3426,9 +3426,9 @@ BgTaskResult::HostTrackResolved {
  }
  BgTaskResult::QobuzAuthDone(res) => {
  self.addons_ui.auth_busy_label = None;
- self.addons_ui.pending_qobuz_browser = false;
  match res {
  Ok(sess) => {
+ self.addons_ui.auth_error = None;
  self.vault.qobuz_user_auth_token = sess.user_auth_token;
  self.vault.qobuz_user_id = sess.user_id;
  self.vault.qobuz_display_name = sess.display_name.clone();
@@ -3449,6 +3449,7 @@ BgTaskResult::HostTrackResolved {
  }
  Err(e) => {
  let msg = format!("Qobuz sign-in failed: {e}");
+ self.addons_ui.auth_error = Some(msg.clone());
  self.addons_ui.banner = msg.clone();
  self.settings_ui.status_notice = msg;
  }
@@ -3456,9 +3457,9 @@ BgTaskResult::HostTrackResolved {
  }
  BgTaskResult::TidalAuthDone(res) => {
  self.addons_ui.auth_busy_label = None;
- self.addons_ui.pending_tidal_browser = false;
  match res {
  Ok(sess) => {
+ self.addons_ui.auth_error = None;
  self.vault.tidal_access_token = sess.access_token;
  if !sess.refresh_token.is_empty() {
  self.vault.tidal_refresh_token = sess.refresh_token;
@@ -3479,7 +3480,8 @@ BgTaskResult::HostTrackResolved {
  self.settings_ui.status_notice = msg;
  }
  Err(e) => {
- let msg = format!("TIDAL PKCE sign-in failed: {e}");
+ let msg = format!("TIDAL sign-in failed: {e}");
+ self.addons_ui.auth_error = Some(msg.clone());
  self.addons_ui.banner = msg.clone();
  self.settings_ui.status_notice = msg;
  }
@@ -3487,9 +3489,9 @@ BgTaskResult::HostTrackResolved {
  }
  BgTaskResult::DeezerAuthDone(res) => {
  self.addons_ui.auth_busy_label = None;
- self.addons_ui.pending_deezer_browser = false;
  match res {
  Ok(sess) => {
+ self.addons_ui.auth_error = None;
  self.vault.deezer_arl = sess.arl;
  self.vault.deezer_api_token = sess.api_token;
  self.vault.deezer_user_label = sess.display_name.clone();
@@ -3503,7 +3505,8 @@ BgTaskResult::HostTrackResolved {
  self.settings_ui.status_notice = msg;
  }
  Err(e) => {
- let msg = format!("Deezer sign-in: {e}");
+ let msg = format!("Deezer sign-in failed: {e}");
+ self.addons_ui.auth_error = Some(msg.clone());
  self.addons_ui.banner = msg.clone();
  self.settings_ui.status_notice = msg;
  }
@@ -6496,70 +6499,35 @@ impl eframe::App for ReChordApp {
  self.search_ui.addon_error = None;
  }
  if a_act.qobuz_browser_sign_in {
- rechord_pc::platform::process_utils::open_url_in_browser("https://play.qobuz.com/login");
- self.addons_ui.banner = "Sign in to Qobuz in your browser — ReChord will verify your web session automatically (or click Finish sign-in).".into();
+ self.addons_ui.banner = "Opening Qobuz web sign-in window...".into();
  let tx = self.bg_tx.clone();
  let aid = self.vault.qobuz_app_id.clone();
  let asec = self.vault.qobuz_app_secret.clone();
  thread::spawn(move || {
- let deadline = std::time::Instant::now() + std::time::Duration::from_secs(120);
- while std::time::Instant::now() < deadline {
- if let Ok(tok) = rechord_pc::integrations::cookie_extract::extract_qobuz_auth_token_from_browser() {
- if let Ok(sess) = rechord_pc::integrations::qobuz::verify_user_auth_token(&tok, &aid, &asec) {
- let _ = tx.send(BgTaskResult::QobuzAuthDone(Ok(sess)));
- return;
- }
- }
- std::thread::sleep(std::time::Duration::from_secs(2));
- }
- });
- }
- if a_act.qobuz_finish_sign_in {
- let tx = self.bg_tx.clone();
- let aid = self.vault.qobuz_app_id.clone();
- let asec = self.vault.qobuz_app_secret.clone();
- thread::spawn(move || {
- let res = rechord_pc::integrations::cookie_extract::extract_qobuz_auth_token_from_browser()
- .and_then(|tok| rechord_pc::integrations::qobuz::verify_user_auth_token(&tok, &aid, &asec));
+ let res = rechord_pc::integrations::web_auth::qobuz_browser_cdp_sign_in(&aid, &asec);
  let _ = tx.send(BgTaskResult::QobuzAuthDone(res));
  });
  }
- if let Some(cid) = a_act.tidal_pkce_sign_in {
+ if a_act.tidal_web_pkce_sign_in {
+ self.addons_ui.banner = "Opening TIDAL web PKCE sign-in window...".into();
+ let tx = self.bg_tx.clone();
+ thread::spawn(move || {
+ let res = rechord_pc::integrations::web_auth::tidal_browser_cdp_sign_in();
+ let _ = tx.send(BgTaskResult::TidalAuthDone(res));
+ });
+ }
+ if let Some(cid) = a_act.tidal_custom_pkce_sign_in {
  let tx = self.bg_tx.clone();
  thread::spawn(move || {
  let res = rechord_pc::integrations::streaming::tidal_oauth_pkce_loopback(&cid);
  let _ = tx.send(BgTaskResult::TidalAuthDone(res));
  });
  }
- if a_act.tidal_finish_sign_in {
- let tx = self.bg_tx.clone();
- thread::spawn(move || {
- let res = rechord_pc::integrations::streaming::tidal_browser_sign_in_detect();
- let _ = tx.send(BgTaskResult::TidalAuthDone(res));
- });
- }
  if a_act.deezer_browser_sign_in {
- rechord_pc::platform::process_utils::open_url_in_browser("https://www.deezer.com/login");
- self.addons_ui.banner = "Sign in to Deezer in your browser — ReChord will detect your session automatically (or click Finish sign-in).".into();
+ self.addons_ui.banner = "Opening Deezer web sign-in window...".into();
  let tx = self.bg_tx.clone();
  thread::spawn(move || {
- let deadline = std::time::Instant::now() + std::time::Duration::from_secs(120);
- while std::time::Instant::now() < deadline {
- if let Ok(arl) = rechord_pc::integrations::cookie_extract::extract_deezer_arl_from_browser() {
- if let Ok(sess) = rechord_pc::integrations::deezer::verify_deezer_arl(&arl) {
- let _ = tx.send(BgTaskResult::DeezerAuthDone(Ok(sess)));
- return;
- }
- }
- std::thread::sleep(std::time::Duration::from_secs(2));
- }
- });
- }
- if a_act.deezer_finish_sign_in {
- let tx = self.bg_tx.clone();
- thread::spawn(move || {
- let res = rechord_pc::integrations::cookie_extract::extract_deezer_arl_from_browser()
- .and_then(|arl| rechord_pc::integrations::deezer::verify_deezer_arl(&arl));
+ let res = rechord_pc::integrations::web_auth::deezer_browser_cdp_sign_in();
  let _ = tx.send(BgTaskResult::DeezerAuthDone(res));
  });
  }
@@ -6615,9 +6583,24 @@ impl eframe::App for ReChordApp {
  }
  if s_act.open_addons_page { self.navigate_to(AppTab::Addons); }
  if s_act.config_changed {
- self.player.prefer_exclusive = self.config.prefer_exclusive_usb;
+ let prev_excl = self.player.prefer_exclusive;
+ let next_excl = self.config.effective_prefer_exclusive_usb();
+ self.player.prefer_exclusive = next_excl;
  self.player.release_exclusive_on_pause =
  self.config.release_exclusive_on_pause;
+ if prev_excl != next_excl {
+ if let Ok(mut snap) = self.player.telemetry.write() {
+ snap.backend = if snap.is_external_usb_dac && next_excl {
+ OutputBackend::WasapiExclusivePolled
+ } else {
+ OutputBackend::SharedOsMixer
+ };
+ }
+ if self.player.current_index.is_some() {
+ let dev_id = self.player.active_device_id.clone();
+ self.player.switch_output_device(dev_id, next_excl);
+ }
+ }
  self.player.lead_in_silence_ms = self.config.dac_lead_in_silence_ms;
         self.player.dsd_transition_mode = self.config.dsd_transition_mode;
         self.player.dsd_lpf_cutoff = self.config.dsd_lpf_cutoff;
