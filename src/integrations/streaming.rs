@@ -1246,7 +1246,8 @@ pub fn tidal_oauth_pkce_loopback(custom_client_id: &str) -> Result<TidalNativeSe
     } else {
         custom_client_id.trim()
     };
-    let listener = TcpListener::bind("127.0.0.1:0")
+    let listener = TcpListener::bind("127.0.0.1:43951")
+        .or_else(|_| TcpListener::bind("127.0.0.1:0"))
         .map_err(|e| format!("Cannot bind local OAuth callback port: {e}"))?;
     let port = listener.local_addr().map_err(|e| e.to_string())?.port();
     let redirect_uri = format!("http://127.0.0.1:{port}/callback");

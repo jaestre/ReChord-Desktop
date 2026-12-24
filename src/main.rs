@@ -3426,6 +3426,7 @@ BgTaskResult::HostTrackResolved {
  }
  BgTaskResult::QobuzAuthDone(res) => {
  self.addons_ui.auth_busy_label = None;
+ self.addons_ui.pending_qobuz_browser = false;
  match res {
  Ok(sess) => {
  self.vault.qobuz_user_auth_token = sess.user_auth_token;
@@ -3455,6 +3456,7 @@ BgTaskResult::HostTrackResolved {
  }
  BgTaskResult::TidalAuthDone(res) => {
  self.addons_ui.auth_busy_label = None;
+ self.addons_ui.pending_tidal_browser = false;
  match res {
  Ok(sess) => {
  self.vault.tidal_access_token = sess.access_token;
@@ -6493,10 +6495,32 @@ impl eframe::App for ReChordApp {
  if self.addons.has_active_audio_addon(&self.config.tidal_manifest_url, &self.config.tidal_addon_json) {
  self.search_ui.addon_error = None;
  }
- if let Some((email, pass)) = a_act.qobuz_sign_in {
+ if a_act.qobuz_browser_sign_in {
+ rechord_pc::platform::process_utils::open_url_in_browser("https://play.qobuz.com/login");
+ self.addons_ui.banner = "Sign in to Qobuz in your browser — ReChord will verify your web session automatically (or click Finish sign-in).".into();
  let tx = self.bg_tx.clone();
+ let aid = self.vault.qobuz_app_id.clone();
+ let asec = self.vault.qobuz_app_secret.clone();
  thread::spawn(move || {
- let res = rechord_pc::integrations::qobuz::login_with_email_password(&email, &pass);
+ let deadline = std::time::Instant::now() + std::time::Duration::from_secs(120);
+ while std::time::Instant::now() < deadline {
+ if let Ok(tok) = rechord_pc::integrations::cookie_extract::extract_qobuz_auth_token_from_browser() {
+ if let Ok(sess) = rechord_pc::integrations::qobuz::verify_user_auth_token(&tok, &aid, &asec) {
+ let _ = tx.send(BgTaskResult::QobuzAuthDone(Ok(sess)));
+ return;
+ }
+ }
+ std::thread::sleep(std::time::Duration::from_secs(2));
+ }
+ });
+ }
+ if a_act.qobuz_finish_sign_in {
+ let tx = self.bg_tx.clone();
+ let aid = self.vault.qobuz_app_id.clone();
+ let asec = self.vault.qobuz_app_secret.clone();
+ thread::spawn(move || {
+ let res = rechord_pc::integrations::cookie_extract::extract_qobuz_auth_token_from_browser()
+ .and_then(|tok| rechord_pc::integrations::qobuz::verify_user_auth_token(&tok, &aid, &asec));
  let _ = tx.send(BgTaskResult::QobuzAuthDone(res));
  });
  }
@@ -6504,6 +6528,13 @@ impl eframe::App for ReChordApp {
  let tx = self.bg_tx.clone();
  thread::spawn(move || {
  let res = rechord_pc::integrations::streaming::tidal_oauth_pkce_loopback(&cid);
+ let _ = tx.send(BgTaskResult::TidalAuthDone(res));
+ });
+ }
+ if a_act.tidal_finish_sign_in {
+ let tx = self.bg_tx.clone();
+ thread::spawn(move || {
+ let res = rechord_pc::integrations::streaming::tidal_browser_sign_in_detect();
  let _ = tx.send(BgTaskResult::TidalAuthDone(res));
  });
  }

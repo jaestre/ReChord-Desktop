@@ -15,10 +15,10 @@ pub struct AddonsUiState {
     pub banner: String,
     pub bulk_failures: Vec<String>,
     pub active_auth_modal: Option<AccountProvider>,
-    pub email_input: String,
-    pub password_input: String,
     pub advanced_tidal_client_id: String,
     pub show_advanced_pkce: bool,
+    pub pending_qobuz_browser: bool,
+    pub pending_tidal_browser: bool,
     pub pending_deezer_browser: bool,
     pub auth_busy_label: Option<String>,
 }
@@ -34,10 +34,10 @@ impl Default for AddonsUiState {
             banner: String::new(),
             bulk_failures: Vec::new(),
             active_auth_modal: None,
-            email_input: String::new(),
-            password_input: String::new(),
             advanced_tidal_client_id: String::new(),
             show_advanced_pkce: false,
+            pending_qobuz_browser: false,
+            pending_tidal_browser: false,
             pending_deezer_browser: false,
             auth_busy_label: None,
         }
@@ -48,8 +48,10 @@ impl Default for AddonsUiState {
 pub struct AddonsViewActions {
     pub config_changed: bool,
     pub registry_changed: bool,
-    pub qobuz_sign_in: Option<(String, String)>,
+    pub qobuz_browser_sign_in: bool,
+    pub qobuz_finish_sign_in: bool,
     pub tidal_pkce_sign_in: Option<String>,
+    pub tidal_finish_sign_in: bool,
     pub deezer_browser_sign_in: bool,
     pub deezer_finish_sign_in: bool,
     pub sign_out_provider: Option<AccountProvider>,
@@ -83,6 +85,7 @@ pub fn show_addons_view(
 ) -> AddonsViewActions {
     let theme_t = crate::ui::theme::theme_tokens(ui.ctx());
     let mut actions = AddonsViewActions::default();
+    registry.sync_account_states(vault);
     registry.normalize_priorities();
     ui.add_space(6.0);
     ui.horizontal_wrapped(|ui| {
@@ -502,6 +505,7 @@ pub fn show_addons_view(
         egui::Window::new(format!("{} · Account", prov.display_name()))
             .order(egui::Order::Foreground)
             .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
+            .title_bar(false)
             .collapsible(false)
             .resizable(false)
             .frame(egui::Frame::NONE)
@@ -532,41 +536,26 @@ pub fn show_addons_view(
                         match prov {
                             AccountProvider::Qobuz => {
                                 ui.label(
-                                    egui::RichText::new("Signs in directly via play.qobuz.com (dynamic bundle app_id/app_secret extraction). Password is hashed locally via MD5 and never stored. Note: if Qobuz is unavailable in your region, enable a VPN for initial sign-in.")
+                                    egui::RichText::new("Opens play.qobuz.com/login in your web browser (supports Email, SSO & 2FA) and automatically verifies your authenticated session before enabling streaming and FLAC downloads. Note: if Qobuz is unavailable in your region, enable a VPN for initial sign-in.")
                                         .size(11.5)
                                         .color(theme_t.text_muted),
                                 );
-                                ui.add_space(8.0);
-                                ui.horizontal(|ui| {
-                                    ui.label("Email:");
-                                    ui.add(egui::TextEdit::singleline(&mut state.email_input).hint_text("you@example.com").desired_width(290.0));
-                                });
-                                ui.add_space(4.0);
-                                ui.horizontal(|ui| {
-                                    ui.label("Password:");
-                                    ui.add(egui::TextEdit::singleline(&mut state.password_input).password(true).desired_width(270.0));
-                                });
                                 ui.add_space(10.0);
                                 ui.horizontal(|ui| {
-                                    if ui.add_enabled(!busy, egui::Button::new(egui::RichText::new("Sign in to Qobuz").strong().color(theme_t.accent_ink)).fill(palette.accent).corner_radius(CornerRadius::same(10))).clicked() {
-                                        let em = state.email_input.trim().to_string();
-                                        let pw = std::mem::take(&mut state.password_input);
-                                        if em.is_empty() || pw.is_empty() {
-                                            state.banner = "Enter both Qobuz email and password.".into();
-                                        } else {
-                                            state.auth_busy_label = Some("Signing in to Qobuz...".into());
-                                            actions.qobuz_sign_in = Some((em, pw));
-                                        }
+                                    if ui.add_enabled(!busy, egui::Button::new(egui::RichText::new("Sign in with Qobuz").strong().color(theme_t.accent_ink)).fill(palette.accent).corner_radius(CornerRadius::same(10))).clicked() {
+                                        state.pending_qobuz_browser = true;
+                                        actions.qobuz_browser_sign_in = true;
                                     }
-                                    if ui.button("Cancel").clicked() {
-                                        state.password_input.clear();
-                                        keep_open = false;
+                                    if state.pending_qobuz_browser && ui.button("Finish sign-in").clicked() {
+                                        state.auth_busy_label = Some("Verifying Qobuz web session...".into());
+                                        actions.qobuz_finish_sign_in = true;
                                     }
+                                    if ui.button("Cancel").clicked() { keep_open = false; }
                                 });
                             }
                             AccountProvider::Tidal => {
                                 ui.label(
-                                    egui::RichText::new("Uses secure OAuth 2.0 Authorization Code + PKCE (RFC 7636) with a local 127.0.0.1 callback. ReChord never sees your TIDAL password and seals tokens in Windows DPAPI.")
+                                    egui::RichText::new("Opens login.tidal.com in your web browser using OAuth 2.0 Authorization Code + PKCE (RFC 7636) with a local 127.0.0.1 callback. ReChord never sees your TIDAL password and seals tokens in Windows DPAPI.")
                                         .size(11.5)
                                         .color(theme_t.text_muted),
                                 );
@@ -576,8 +565,13 @@ pub fn show_addons_view(
                                         let custom_cid = state.advanced_tidal_client_id.trim().to_string();
                                         vault.tidal_client_id = custom_cid.clone();
                                         let _ = save_vault(vault);
-                                        state.auth_busy_label = Some("Waiting for TIDAL PKCE sign-in in your browser...".into());
+                                        state.pending_tidal_browser = true;
+                                        state.auth_busy_label = Some("Browser opened — complete TIDAL PKCE sign-in to unlock streaming & FLAC downloads...".into());
                                         actions.tidal_pkce_sign_in = Some(custom_cid);
+                                    }
+                                    if state.pending_tidal_browser && ui.button("Finish sign-in").clicked() {
+                                        state.auth_busy_label = Some("Checking TIDAL web session...".into());
+                                        actions.tidal_finish_sign_in = true;
                                     }
                                     if ui.button("Cancel").clicked() { keep_open = false; }
                                 });

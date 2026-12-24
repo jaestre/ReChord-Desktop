@@ -3702,3 +3702,17 @@ The output is `target\release\rechord.exe`.
 - Release artifact: `ReChord-PC-v1.18.exe` (28,732,928 bytes, SHA-256 `A9C67DA57CCA3AF81E292B86698B1DADA20FD97CEAFDFD0536E12CFF83014D2C`; not committed, `*.exe` gitignored). `ReChord-PC-v1.17.exe` and `ReChord-PC-v1.16.exe` retained.
 - **End task:** pruned `target/debug` and `target/tmp`; `target/release` retained (live build generation only); `target` now holds `release`, `.rustc_info.json`, `CACHEDIR.TAG`.
 
+## UnifiedBrowserAuth-PKCE merge (2026-12-24, v1.18 rebuild)
+
+- Merged `ReChord-Desktop-v1.18-UnifiedBrowserAuth-PKCE` and deleted the temporary tree. Sub was built on the current `main`; only 6 Rust files + `MERGE_GUIDE.md` differed (`src/audio/wasapi_engine.rs` content-identical, line-endings only).
+- `src/platform/process_utils.rs`: `open_url_in_browser()` on Windows now uses Win32 `ShellExecuteW(..., "open", url, ..., SW_SHOWNORMAL)` (`#[link(name = "shell32")]`) instead of `explorer.exe`, so long OAuth 2.0 PKCE URLs with `?`/`&` (TIDAL) open in the default browser reliably.
+- `src/integrations/cookie_extract.rs`: added `extract_qobuz_auth_token_from_browser()` / `scan_bytes_for_qobuz_token()` — detects Qobuz web sessions from browser cookies (`qobuz.com`), Chromium `Local Storage/leveldb`, and Firefox `play.qobuz.com` LocalStorage after signing in at `https://play.qobuz.com/login`.
+- `src/integrations/streaming.rs`: `tidal_oauth_pkce_loopback()` binds preferred loopback `127.0.0.1:43951` (fallback `:0`) and opens `https://login.tidal.com/authorize` via `ShellExecuteW`.
+- `src/ui/addons_view.rs`: `registry.sync_account_states(vault)` enforced on every render (signed-out Qobuz/TIDAL/Deezer add-ons can never show ON before authenticating); `.title_bar(false)` on the account modal; Qobuz inline email/password form replaced with web browser sign-on (`Sign in with Qobuz` → `https://play.qobuz.com/login` + `Finish sign-in`), matching TIDAL PKCE and Deezer.
+- `src/main.rs`: wired `a_act.qobuz_browser_sign_in` (opens login page + 2 s auto-poll → `qobuz::verify_user_auth_token`), `a_act.qobuz_finish_sign_in`, `a_act.tidal_finish_sign_in`.
+- `tests/spec_verification.rs`: new spec `unified_browser_sign_in_qobuz_scanner_and_toggle_lock_spec`.
+- Fixes applied during merge: none (sub compiled as delivered).
+- `cargo test --all-targets`: **60 tests passed**. `cargo build --release`: success.
+- Release artifact: `ReChord-PC-v1.18.exe` (28,530,176 bytes, SHA-256 `6144F4F35AF2646CC01F24D467819EFCB1ADF2810B36FD486CA86972E2F237C3`; not committed, `*.exe` gitignored). `ReChord-PC-v1.17.exe` and `ReChord-PC-v1.16.exe` retained.
+- **End task:** pruned `target/debug` and `target/tmp`; `target/release` retained (live build generation only); `target` now holds `release`, `.rustc_info.json`, `CACHEDIR.TAG`.
+
