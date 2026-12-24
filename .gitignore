@@ -4,6 +4,7 @@
 *.exe
 ReChord-Desktop-*.zip
 
+installer/Output/
 .claude/
 
 server/target/

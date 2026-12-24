@@ -1,12 +1,3 @@
-This is the portable build of ReChord for macOS.
-
-While this file sits inside ReChord.app (Contents/Resources/portable.txt) or next to
-ReChord.app, ReChord stores its settings, library database, Peace PEQ presets, and caches
-in a "data" folder right beside ReChord.app. Account sign-in secrets remain protected by
-your local OS credential store / Login Keychain.
-
-IMPORTANT (macOS Gatekeeper App Translocation):
-Move ReChord.app out of your Downloads folder (for example to Desktop, Music, Applications,
-or an external USB drive) in Finder before launching it. If launched directly inside
-Downloads while quarantined, macOS mounts the app read-only under /AppTranslocation/ and
-ReChord will temporarily fall back to ~/Library/Application Support/ReChordPC until moved.
+This is the portable bitchord. While this file is inside bitchord.app (Contents/Resources),
+the app keeps its settings and caches in the "data" folder beside bitchord.app, and
+updates itself in place. Sign-ins are kept in your login Keychain.

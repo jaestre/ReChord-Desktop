@@ -5,7 +5,7 @@ body:
   - type: markdown
     attributes:
       value: |
-        Thanks for reporting. Please [search the open issues](https://github.com/jaestre/ReChord-Desktop/issues) first, and make the title say what goes wrong ("Songs stop after a minute when signed in", not "Playback broken").
+        Thanks for reporting. Please [search the open issues](https://github.com/loserdenji/bitchord-desktop-revived/issues) first, and make the title say what goes wrong ("Songs stop after a minute when signed in", not "Playback broken").
   - type: textarea
     id: what
     attributes:
@@ -27,9 +27,9 @@ body:
   - type: input
     id: version
     attributes:
-      label: ReChord version
+      label: bitchord version
       description: Under Settings › About. Please check it still happens on the latest release.
-      placeholder: "1.14"
+      placeholder: "0.2.34"
     validations:
       required: true
   - type: dropdown
@@ -37,7 +37,7 @@ body:
     attributes:
       label: How it's installed
       options:
-        - Installer (Windows setup)
+        - Installer (Windows setup, macOS dmg, Linux install.sh, .deb or .rpm)
         - Portable
         - Built from source
         - Other (say which below)
@@ -47,8 +47,8 @@ body:
     id: os
     attributes:
       label: Operating system
-      description: Include the Windows version and build.
-      placeholder: "Windows 11 24H2"
+      description: On Linux, add the distro, the desktop, and X11 or Wayland.
+      placeholder: "Windows 11 24H2 / macOS 15 on Apple silicon / Fedora 42, KDE Plasma 6, Wayland"
     validations:
       required: true
   - type: dropdown
@@ -67,9 +67,12 @@ body:
     attributes:
       label: Log
       description: |
-        Paste any error output or log text from around when it happened. Have a look through it before posting and take out anything you'd rather keep private.
+        Paste the part of `bitchord.log` from around when it happened. If you've restarted the app since, it's in `bitchord.prev.log` instead. Have a look through it before posting and take out anything you'd rather keep private.
 
-        - Windows profile: `%APPDATA%\ReChordPC`
+        - Windows: `%APPDATA%\bitchord\data`
+        - macOS: `~/Library/Application Support/bitchord`
+        - Linux: `~/.local/share/bitchord`
+        - Before 2.0.3: the same paths named `ytm-rs` instead
         - Portable: the `data` folder beside the app
       render: text
   - type: textarea
