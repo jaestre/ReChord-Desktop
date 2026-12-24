@@ -20,7 +20,7 @@ use rechord_pc::integrations::listen_together::{
     normalize_room_code, ListenTogetherManager, DEFAULT_RELAY_URL,
 };
 use rechord_pc::integrations::spotify::extract_playlist_id;
-use rechord_pc::integrations::tidal::{
+use rechord_pc::integrations::streaming::{
     extract_edition_tags, is_edition_compatible, is_lossless_codec, is_lossy_codec,
     item_rank_full, interactive_filter_results, strict_filter_results_with_context, tidal_format_label,
     tidal_resolve_stream_with_policy, TidalResolved, TidalSearchItem,
@@ -498,4 +498,60 @@ fn android_karaoke_background_vocals_yrc_ttml_and_providers_spec() {
     assert!(LyricsProviderId::LrcRed.is_word_synced_capable());
     assert!(LyricsProviderId::NetEase.is_word_synced_capable());
     assert!(LyricsProviderId::Deezer.is_word_synced_capable());
+}
+
+
+#[test]
+fn unified_streaming_naming_and_default_downloads_disabled_spec() {
+    use rechord_pc::addons::AddonRegistry;
+    use rechord_pc::integrations::streaming::streaming_file_stem;
+
+    // 1. Unified filename standard across ALL streaming platforms: `{artist_name} - {track_title}{track_explicit}`
+    assert_eq!(streaming_file_stem("Michael Jackson", "Wanna Be Startin' Somethin'", false), "Michael Jackson - Wanna Be Startin' Somethin'");
+    assert_eq!(streaming_file_stem("Kendrick Lamar", "Not Like Us", true), "Kendrick Lamar - Not Like Us (Explicit)");
+
+    // 2. Downloads MUST be disabled by default until a download-capable add-on is loaded!
+    let reg = AddonRegistry::default_with_lrclib();
+    assert!(!reg.any_downloads_enabled(), "Downloads must default to DISABLED with only built-in LRCLIB");
+}
+
+
+#[test]
+fn addons_account_auth_pkce_and_download_unlock_spec() {
+    use rechord_pc::addons::{AccountProvider, AddonRegistry};
+    use rechord_pc::integrations::streaming::generate_pkce_pair;
+    use rechord_pc::storage::secure_vault::SecureSecrets;
+
+    // 1. Fresh install seeds Qobuz, TIDAL (PKCE), Deezer OFF -> downloads stay DISABLED!
+    let mut vault = SecureSecrets::default();
+    let mut reg = AddonRegistry::default_with_lrclib();
+    reg.ensure_builtin_streaming_addons(&vault);
+    assert!(!reg.any_downloads_enabled(), "Signed-out built-in add-ons must keep downloads DISABLED");
+    assert!(!reg.any_downloads_enabled_for_vault(&vault));
+    assert!(reg.addons.iter().any(|a| a.account_provider == Some(AccountProvider::Qobuz) && !a.enabled));
+    assert!(reg.addons.iter().any(|a| a.account_provider == Some(AccountProvider::Tidal) && !a.enabled));
+    assert!(reg.addons.iter().any(|a| a.account_provider == Some(AccountProvider::Deezer) && !a.enabled));
+
+    // 2. Signing into TIDAL PKCE turns builtin-tidal ON and unlocks downloads automatically!
+    vault.tidal_access_token = "pkce_access_token_sample_123456".into();
+    vault.tidal_user_label = "TIDAL HiFi (US)".into();
+    reg.on_account_auth_changed(AccountProvider::Tidal, true, &vault);
+    assert!(reg.is_account_addon_active(AccountProvider::Tidal, &vault));
+    assert!(reg.any_downloads_enabled_for_vault(&vault));
+
+    // 3. Signing out turns it back OFF and disables downloads again!
+    vault.clear_tidal();
+    reg.on_account_auth_changed(AccountProvider::Tidal, false, &vault);
+    assert!(!reg.is_account_addon_active(AccountProvider::Tidal, &vault));
+    assert!(!reg.any_downloads_enabled_for_vault(&vault));
+
+    // 4. Hardened RFC 7636 PKCE verifier/challenge/state generator produces valid lengths & unique entropy
+    let (v1, c1, s1) = generate_pkce_pair();
+    let (v2, c2, s2) = generate_pkce_pair();
+    assert_eq!(v1.len(), 43);
+    assert_eq!(c1.len(), 43);
+    assert!(s1.len() >= 20);
+    assert_ne!(v1, v2);
+    assert_ne!(c1, c2);
+    assert_ne!(s1, s2);
 }

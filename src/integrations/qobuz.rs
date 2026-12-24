@@ -43,6 +43,8 @@ pub struct QobuzTrack {
     pub duration_secs: f64,
     pub max_bit_depth: u8,
     pub max_sample_rate_hz: u32,
+    pub explicit: bool,
+    pub artwork_url: Option<String>,
 }
 
 /// Sanitizes tokens captured from browser or pasted manually.
@@ -493,4 +495,89 @@ pub fn md5_hex(input: &[u8]) -> String {
         }
     }
     out
+}
+
+
+/// Searches Qobuz's Hi-Res FLAC catalog using the signed-in user's native session (stream-only).
+pub fn search_tracks(
+    query: &str,
+    user_auth_token: &str,
+    app_id: &str,
+    limit: usize,
+) -> Result<Vec<QobuzTrack>, String> {
+    let q = query.trim();
+    if q.is_empty() || user_auth_token.trim().is_empty() || app_id.trim().is_empty() {
+        return Ok(Vec::new());
+    }
+    let resp = ureq::get(&format!("{QOBUZ_API_BASE}/track/search"))
+        .timeout(Duration::from_secs(8))
+        .set("X-App-Id", app_id.trim())
+        .set("X-User-Auth-Token", user_auth_token.trim())
+        .set("User-Agent", QOBUZ_UA)
+        .query("query", q)
+        .query("limit", &limit.clamp(1, 30).to_string())
+        .call()
+        .map_err(|e| format!("Qobuz search failed: {e}"))?;
+    let val: Value = resp.into_json().map_err(|e| format!("Qobuz search JSON error: {e}"))?;
+    let items = val.pointer("/tracks/items").and_then(|v| v.as_array()).cloned().unwrap_or_default();
+    let mut out = Vec::with_capacity(items.len());
+    for it in items {
+        let id = it.get("id").and_then(|v| v.as_i64().map(|n| n.to_string()).or_else(|| v.as_str().map(str::to_string))).unwrap_or_default();
+        let title = it.get("title").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
+        if id.is_empty() || title.is_empty() { continue; }
+        let artist = it.pointer("/performer/name").or_else(|| it.pointer("/album/artist/name")).and_then(|v| v.as_str()).unwrap_or("Unknown Artist").trim().to_string();
+        let album = it.pointer("/album/title").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
+        let duration_secs = it.get("duration").and_then(|v| v.as_f64()).unwrap_or(0.0);
+        let max_bit_depth = it.get("maximum_bit_depth").and_then(|v| v.as_u64()).unwrap_or(16) as u8;
+        let sr_khz = it.get("maximum_sampling_rate").and_then(|v| v.as_f64()).unwrap_or(44.1);
+        let explicit = it.get("parental_warning").and_then(|v| v.as_bool()).unwrap_or(false);
+        let artwork_url = it.pointer("/album/image/large")
+            .or_else(|| it.pointer("/album/image/small"))
+            .and_then(|v| v.as_str())
+            .filter(|s| s.starts_with("http"))
+            .map(str::to_string);
+        out.push(QobuzTrack { id, title, artist, album, duration_secs, max_bit_depth, max_sample_rate_hz: (sr_khz * 1000.0).round() as u32, explicit, artwork_url });
+    }
+    Ok(out)
+}
+
+
+/// Downloads a Qobuz Hi-Res FLAC stream via the signed-in Qobuz Add-on and finalizes it
+/// through `streaming::finalize_streaming_download_to_flac` (`{artist_name} - {track_title}{track_explicit}.flac`
+/// with album art and embedded synced lyrics).
+pub fn download_track_to_flac(
+    item: &QobuzTrack,
+    user_auth_token: &str,
+    app_id: &str,
+    app_secret: &str,
+    dest_dir: &std::path::Path,
+) -> Result<std::path::PathBuf, String> {
+    let url = get_track_stream_url(&item.id, user_auth_token, app_id, app_secret)?;
+    std::fs::create_dir_all(dest_dir).map_err(|e| format!("Cannot create downloads folder: {e}"))?;
+    let tmp = dest_dir.join(format!(".qobuz_dl_{}_{}.flac", item.id, std::process::id()));
+    let mut reader = ureq::get(&url)
+        .timeout(Duration::from_secs(45))
+        .set("User-Agent", QOBUZ_UA)
+        .call()
+        .map_err(|e| format!("Qobuz audio fetch failed: {e}"))?
+        .into_reader();
+    if let Err(e) = std::fs::File::create(&tmp).and_then(|mut f| std::io::copy(&mut reader, &mut f)) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(format!("Qobuz temp write failed: {e}"));
+    }
+    let spec = crate::integrations::streaming::StreamingDownloadSpec {
+        artist: item.artist.clone(),
+        title: item.title.clone(),
+        album: item.album.clone(),
+        explicit: item.explicit,
+        duration_secs: item.duration_secs,
+        cover_url: item.artwork_url.clone(),
+        lyrics_lrc: None,
+        year: None,
+        track_number: None,
+        source_url: None,
+    };
+    let final_path = crate::integrations::streaming::finalize_streaming_download_to_flac(&tmp, dest_dir, &spec);
+    let _ = std::fs::remove_file(&tmp);
+    final_path
 }

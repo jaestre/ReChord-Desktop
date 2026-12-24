@@ -507,17 +507,22 @@ pub fn tidal_find_and_download_exact(base: &str, title: &str, artist: &str, albu
 pub fn sanitize_filename(s: &str) -> String {
     let c: String = s.chars().map(|ch| if matches!(ch, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*') || ch.is_control() { ' ' } else { ch }).collect();
     let t = c.trim();
-    if t.is_empty() { "tidal_track".into() } else { t.into() }
+    if t.is_empty() { "stream_track".into() } else { t.into() }
 }
 
-/// TIDAL-Downloader-NG's default track template:
-/// `{artist_name} - {track_title}{track_explicit}` where the explicit marker
-/// is `" (Explicit)"`. No quality tag or opaque TIDAL id is appended.
+/// Unified ReChord streaming download filename standard for ALL streaming sites
+/// (YouTube Music, TIDAL, Qobuz, Deezer, Spotify, and any installed download add-on):
+/// `{artist_name} - {track_title}{track_explicit}` where `{track_explicit}` is `" (Explicit)"`.
+pub fn streaming_file_stem(artist: &str, title: &str, explicit: bool) -> String {
+    let a = sanitize_filename(artist);
+    let t = sanitize_filename(title);
+    let exp = if explicit { " (Explicit)" } else { "" };
+    format!("{a} - {t}{exp}")
+}
+
+/// Backward-compatible alias backed by `streaming_file_stem`.
 pub fn tidal_file_stem(item: &TidalSearchItem) -> String {
-    let artist = sanitize_filename(&item.artist);
-    let title = sanitize_filename(&item.title);
-    let explicit = if item.explicit { " (Explicit)" } else { "" };
-    format!("{artist} - {title}{explicit}")
+    streaming_file_stem(&item.artist, &item.title, item.explicit)
 }
 
 /// Decodes XML entities (`&amp;` etc.) that appear inside MPD attribute values.
@@ -871,20 +876,31 @@ pub fn tidal_download_to_policy(base: &str, item: &TidalSearchItem, dest_dir: &P
     std::fs::create_dir_all(dest_dir).map_err(|e| format!("Cannot create destination folder: {e}"))?;
     let meta = (resolved.codec().to_string(), resolved.sample_rate(), resolved.bit_depth(), resolved.bitrate_kbps());
     let downloaded = |path: PathBuf| TidalDownloaded { path, codec: meta.0.clone(), sample_rate: meta.1, bit_depth: meta.2, bitrate_kbps: meta.3 };
-    let stem = tidal_file_stem(item);
+    let stem = streaming_file_stem(&item.artist, &item.title, item.explicit);
     let lossless = is_lossless_codec(resolved.codec());
-    let ext = match &resolved {
-        TidalResolved::File { format, codec, .. } if format.eq_ignore_ascii_case("flac") || is_lossless_codec(codec) => "flac",
-        TidalResolved::File { .. } => "m4a",
-        TidalResolved::Dash { codec, .. } if is_lossless_codec(codec) => "flac",
-        TidalResolved::Dash { .. } => "m4a",
-    };
+    // Unified streaming download standard: always produce tagged `.flac` with album art + lyrics!
+    let ext = "flac";
     let dest = dest_dir.join(format!("{stem}.{ext}"));
     if dest.exists() && dest.metadata().map(|m| m.len() > 10_000).unwrap_or(false) { return Ok(downloaded(dest)); }
-    // TIDAL-Downloader-NG parity: fetch full album facts + lyrics and the 320px
-    // album cover. Both are best-effort: audio always wins over metadata.
     let mut tags = tidal_fetch_metadata(base, &item.opaque_id);
     tags.fill_from_item(item);
+    if tags.lyrics.trim().is_empty() {
+        let cache_p = crate::storage::persistence::lyrics_cache_file_path();
+        let lyr_res = crate::lyrics::resolve_lyrics_multi_provider(
+            &cache_p,
+            None,
+            &tags.title,
+            &tags.artist,
+            &tags.album,
+            item.duration_secs,
+            "",
+            None,
+            None,
+        );
+        if !lyr_res.selected.lines.is_empty() {
+            tags.lyrics = lyr_res.selected.to_lrc_string();
+        }
+    }
     let cover = fetch_tidal_cover(&tags.artwork_url);
     let replay_gain = resolved.replay_gain();
     match resolved {
@@ -898,7 +914,7 @@ pub fn tidal_download_to_policy(base: &str, item: &TidalSearchItem, dest_dir: &P
                 let _ = std::fs::remove_file(&raw);
                 return Err(format!("Writing download failed: {e}"));
             }
-            let out_fmt = if ext == "flac" { TidalOutFormat::Flac { audio_copy: true } } else { TidalOutFormat::M4a };
+            let out_fmt = TidalOutFormat::Flac { audio_copy: lossless };
             let tagged = unique_sibling_temp(&dest, "tagged");
             match write_tagged_audio_with_ffmpeg(&raw, &tagged, out_fmt, &tags, replay_gain, cover.as_ref()) {
                 Ok(()) => {
@@ -956,19 +972,22 @@ pub fn tidal_download_to_policy(base: &str, item: &TidalSearchItem, dest_dir: &P
                 Ok(downloaded(dest))
             } else {
                 let tmp_dash = unique_sibling_temp(&dest, "dashpart");
-                let tmp_m4a = unique_sibling_temp(&dest, "m4apart");
+                let tmp_flac = unique_sibling_temp(&dest, "flacpart");
                 let res = (|| {
                     download_dash_segments(&mpd_url, &tmp_dash)?;
-                    if write_tagged_audio_with_ffmpeg(&tmp_dash, &tmp_m4a, TidalOutFormat::M4a, &tags, replay_gain, cover.as_ref()).is_ok() {
-                        let _ = std::fs::remove_file(&tmp_dash);
-                        finalize_temp_file(&tmp_m4a, &dest)
-                    } else {
-                        let _ = std::fs::remove_file(&tmp_m4a);
-                        finalize_temp_file(&tmp_dash, &dest)
-                    }
+                    write_tagged_audio_with_ffmpeg(
+                        &tmp_dash,
+                        &tmp_flac,
+                        TidalOutFormat::Flac { audio_copy: false },
+                        &tags,
+                        replay_gain,
+                        cover.as_ref(),
+                    )?;
+                    let _ = std::fs::remove_file(&tmp_dash);
+                    finalize_temp_file(&tmp_flac, &dest)
                 })();
                 let _ = std::fs::remove_file(&tmp_dash);
-                let _ = std::fs::remove_file(&tmp_m4a);
+                let _ = std::fs::remove_file(&tmp_flac);
                 if let Err(e) = res { return Err(e); }
                 Ok(downloaded(dest))
             }
@@ -1101,12 +1120,17 @@ mod naming_tests {
 // Native TIDAL Account Auth (OAuth2 PKCE Loopback + Direct Access Token Verify)
 // =============================================================================
 
+/// Built-in public PKCE client ID for zero-config TIDAL browser sign-on
+/// (PKCE requires no client secret; users may optionally override under Advanced).
+pub const DEFAULT_TIDAL_PKCE_CLIENT_ID: &str = "zU4XHVVkc2tDPo4t";
+
 #[derive(Debug, Clone)]
 pub struct TidalNativeSession {
     pub access_token: String,
     pub refresh_token: String,
     pub user_label: String,
     pub country_code: String,
+    pub expires_epoch: u64,
 }
 
 /// Validates a TIDAL Bearer access token against `api.tidal.com/v1/sessions`
@@ -1136,6 +1160,7 @@ pub fn tidal_verify_access_token(raw_token: &str) -> Result<TidalNativeSession, 
                 refresh_token: String::new(),
                 user_label: format!("{uid} ({country})"),
                 country_code: country,
+                expires_epoch: 0,
             });
         }
     }
@@ -1162,6 +1187,7 @@ pub fn tidal_verify_access_token(raw_token: &str) -> Result<TidalNativeSession, 
                 refresh_token: String::new(),
                 user_label: format!("{uname} ({country})"),
                 country_code: country,
+                expires_epoch: 0,
             })
         }
         Err(ureq::Error::Status(code, _)) => Err(format!("TIDAL rejected access token (HTTP {code}).")),
@@ -1169,41 +1195,77 @@ pub fn tidal_verify_access_token(raw_token: &str) -> Result<TidalNativeSession, 
     }
 }
 
-/// Runs a native OAuth 2.0 Authorization Code + PKCE flow via `login.tidal.com/authorize`
-/// and a temporary local loopback listener on `127.0.0.1` (zero third-party servers!).
-pub fn tidal_oauth_pkce_loopback(client_id: &str) -> Result<TidalNativeSession, String> {
+/// Generates cryptographically strong random bytes using OS-seeded entropy
+/// (`RandomState` uses OS `BCryptGenRandom` on Windows / `getrandom` on Unix)
+/// mixed through SHA-256 for RFC 7636 PKCE verifiers and CSRF states.
+pub fn pkce_random_bytes(len: usize) -> Vec<u8> {
+    use std::collections::hash_map::RandomState;
+    use std::hash::{BuildHasher, Hasher};
+    let mut out = Vec::with_capacity(len);
+    let mut counter = 0u64;
+    while out.len() < len {
+        let mut seed = Vec::with_capacity(48);
+        let rs1 = RandomState::new();
+        let rs2 = RandomState::new();
+        let mut h1 = rs1.build_hasher();
+        let mut h2 = rs2.build_hasher();
+        h1.write_u64(counter);
+        h2.write_u64(std::process::id() as u64 ^ counter.rotate_left(17));
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        seed.extend_from_slice(&h1.finish().to_le_bytes());
+        seed.extend_from_slice(&h2.finish().to_le_bytes());
+        seed.extend_from_slice(&nanos.to_le_bytes());
+        seed.extend_from_slice(&counter.to_le_bytes());
+        let digest = sha256_bytes(&seed);
+        let take = (len - out.len()).min(digest.len());
+        out.extend_from_slice(&digest[..take]);
+        counter = counter.wrapping_add(1);
+    }
+    out
+}
+
+pub fn generate_pkce_pair() -> (String, String, String) {
+    let verifier = b64url_no_pad(&pkce_random_bytes(32)); // 43 chars RFC 7636
+    let challenge = b64url_no_pad(&sha256_bytes(verifier.as_bytes()));
+    let state = b64url_no_pad(&pkce_random_bytes(16));
+    (verifier, challenge, state)
+}
+
+/// Runs a hardened native OAuth 2.0 Authorization Code + PKCE (RFC 7636) flow via
+/// `login.tidal.com/authorize` and a temporary `127.0.0.1` loopback listener.
+/// Uses `DEFAULT_TIDAL_PKCE_CLIENT_ID` when `custom_client_id` is blank.
+pub fn tidal_oauth_pkce_loopback(custom_client_id: &str) -> Result<TidalNativeSession, String> {
     use std::io::{Read, Write};
     use std::net::TcpListener;
 
-    let cid = client_id.trim();
-    if cid.is_empty() {
-        return Err("Enter your TIDAL Developer Client ID (from developer.tidal.com) or paste a TIDAL Access Token.".into());
-    }
+    let cid = if custom_client_id.trim().is_empty() {
+        DEFAULT_TIDAL_PKCE_CLIENT_ID
+    } else {
+        custom_client_id.trim()
+    };
     let listener = TcpListener::bind("127.0.0.1:0")
         .map_err(|e| format!("Cannot bind local OAuth callback port: {e}"))?;
     let port = listener.local_addr().map_err(|e| e.to_string())?.port();
     let redirect_uri = format!("http://127.0.0.1:{port}/callback");
 
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or(1);
-    let verifier = format!("rechord_pkce_{nanos:032x}_{:016x}", std::process::id() as u64 ^ 0x9e37_79b9_7f4a_7c15);
-    let challenge = b64url_no_pad(&sha256_bytes(verifier.as_bytes()));
-    let state = format!("rc_{:012x}", nanos & 0xffff_ffff_ffff);
-
+    let (verifier, challenge, expected_state) = generate_pkce_pair();
     let auth_url = format!(
         "https://login.tidal.com/authorize?response_type=code&client_id={}&redirect_uri={}&scope=user.read%20collection.read%20playlists.read&code_challenge_method=S256&code_challenge={}&state={}",
         crate::addons::url_encode_simple(cid),
         crate::addons::url_encode_simple(&redirect_uri),
         crate::addons::url_encode_simple(&challenge),
-        crate::addons::url_encode_simple(&state),
+        crate::addons::url_encode_simple(&expected_state),
     );
     crate::platform::process_utils::open_url_in_browser(&auth_url);
 
     let _ = listener.set_nonblocking(true);
     let deadline = std::time::Instant::now() + Duration::from_secs(180);
     let mut auth_code: Option<String> = None;
+    let mut returned_state: Option<String> = None;
+    let mut auth_error: Option<String> = None;
     while std::time::Instant::now() < deadline {
         match listener.accept() {
             Ok((mut stream, _)) => {
@@ -1213,11 +1275,19 @@ pub fn tidal_oauth_pkce_loopback(client_id: &str) -> Result<TidalNativeSession, 
                 let req_str = String::from_utf8_lossy(&buf[..n]);
                 let first_line = req_str.lines().next().unwrap_or("");
                 let path = first_line.split_whitespace().nth(1).unwrap_or("");
+                if !path.starts_with("/callback") {
+                    let _ = stream.write_all(b"HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\n");
+                    continue;
+                }
                 if let Some(q) = path.split_once('?').map(|(_, q)| q) {
                     for pair in q.split('&') {
                         if let Some((k, v)) = pair.split_once('=') {
                             if k == "code" && !v.is_empty() {
                                 auth_code = Some(v.to_string());
+                            } else if k == "state" && !v.is_empty() {
+                                returned_state = Some(v.to_string());
+                            } else if k == "error" && !v.is_empty() {
+                                auth_error = Some(v.to_string());
                             }
                         }
                     }
@@ -1234,6 +1304,12 @@ pub fn tidal_oauth_pkce_loopback(client_id: &str) -> Result<TidalNativeSession, 
         }
     }
 
+    if let Some(err) = auth_error {
+        return Err(format!("TIDAL sign-in cancelled or denied ({err})."));
+    }
+    if returned_state.as_deref() != Some(expected_state.as_str()) {
+        return Err("TIDAL PKCE state verification failed (CSRF mismatch or timed out).".into());
+    }
     let code = auth_code.ok_or_else(|| "Timed out waiting for TIDAL OAuth callback in browser.".to_string())?;
     let tok_resp = ureq::post("https://auth.tidal.com/v1/oauth2/token")
         .timeout(Duration::from_secs(10))
@@ -1248,6 +1324,33 @@ pub fn tidal_oauth_pkce_loopback(client_id: &str) -> Result<TidalNativeSession, 
     let val: Value = tok_resp
         .into_json()
         .map_err(|e| format!("Invalid TIDAL token JSON: {e}"))?;
+    parse_tidal_token_response(&val, "")
+}
+
+/// Renews an expired TIDAL PKCE access token using the stored `refresh_token`.
+pub fn tidal_refresh_access_token(custom_client_id: &str, refresh_token: &str) -> Result<TidalNativeSession, String> {
+    let rt = refresh_token.trim();
+    if rt.is_empty() {
+        return Err("No TIDAL refresh token stored — sign in again.".into());
+    }
+    let cid = if custom_client_id.trim().is_empty() {
+        DEFAULT_TIDAL_PKCE_CLIENT_ID
+    } else {
+        custom_client_id.trim()
+    };
+    let resp = ureq::post("https://auth.tidal.com/v1/oauth2/token")
+        .timeout(Duration::from_secs(10))
+        .send_form(&[
+            ("grant_type", "refresh_token"),
+            ("client_id", cid),
+            ("refresh_token", rt),
+        ])
+        .map_err(|e| format!("TIDAL token refresh failed: {e}"))?;
+    let val: Value = resp.into_json().map_err(|e| format!("Invalid TIDAL refresh JSON: {e}"))?;
+    parse_tidal_token_response(&val, rt)
+}
+
+fn parse_tidal_token_response(val: &Value, fallback_refresh: &str) -> Result<TidalNativeSession, String> {
     let access = val
         .get("access_token")
         .and_then(|v| v.as_str())
@@ -1257,16 +1360,107 @@ pub fn tidal_oauth_pkce_loopback(client_id: &str) -> Result<TidalNativeSession, 
     let refresh = val
         .get("refresh_token")
         .and_then(|v| v.as_str())
-        .unwrap_or("")
+        .filter(|s| !s.is_empty())
+        .unwrap_or(fallback_refresh)
         .to_string();
+    let expires_in = val.get("expires_in").and_then(|v| v.as_u64()).unwrap_or(86_400);
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
     let mut sess = tidal_verify_access_token(&access).unwrap_or(TidalNativeSession {
         access_token: access,
         refresh_token: String::new(),
-        user_label: "TIDAL Linked".into(),
+        user_label: "TIDAL Linked (PKCE)".into(),
         country_code: "US".into(),
+        expires_epoch: now.saturating_add(expires_in),
     });
     sess.refresh_token = refresh;
+    sess.expires_epoch = now.saturating_add(expires_in);
     Ok(sess)
+}
+
+/// Searches TIDAL catalog directly using a signed-in PKCE Bearer token.
+pub fn tidal_native_search_tracks(
+    query: &str,
+    access_token: &str,
+    country_code: &str,
+    limit: usize,
+) -> Result<Vec<TidalSearchItem>, String> {
+    let q = query.trim();
+    let tok = access_token.trim();
+    if q.is_empty() || tok.is_empty() || tok.starts_with("cookie::") {
+        return Ok(Vec::new());
+    }
+    let cc = if country_code.trim().is_empty() { "US" } else { country_code.trim() };
+    let resp = shared_agent()
+        .get("https://api.tidal.com/v1/search/tracks")
+        .set("Authorization", &format!("Bearer {tok}"))
+        .set("Accept", "application/json")
+        .query("query", q)
+        .query("countryCode", cc)
+        .query("limit", &limit.clamp(1, 25).to_string())
+        .call()
+        .map_err(|e| format!("TIDAL native search failed: {e}"))?;
+    let val: Value = resp.into_json().map_err(|e| format!("TIDAL search JSON error: {e}"))?;
+    let items = val.get("items").and_then(|v| v.as_array()).cloned().unwrap_or_default();
+    let mut out = Vec::with_capacity(items.len());
+    for it in items {
+        let id = it.get("id").and_then(|v| v.as_i64().map(|n| n.to_string()).or_else(|| v.as_str().map(str::to_string))).unwrap_or_default();
+        let title = it.get("title").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
+        if id.is_empty() || title.is_empty() { continue; }
+        let artist = it.pointer("/artist/name")
+            .or_else(|| it.pointer("/artists/0/name"))
+            .and_then(|v| v.as_str())
+            .unwrap_or("Unknown Artist")
+            .trim()
+            .to_string();
+        let album = it.pointer("/album/title").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
+        let dur = it.get("duration").and_then(|v| v.as_f64()).unwrap_or(0.0);
+        let quality = it.get("audioQuality").and_then(|v| v.as_str()).unwrap_or("LOSSLESS").to_string();
+        let explicit = it.get("explicit").and_then(|v| v.as_bool()).unwrap_or(false);
+        let cover_uuid = it.pointer("/album/cover").and_then(|v| v.as_str()).unwrap_or("");
+        let artwork_url = if !cover_uuid.is_empty() {
+            Some(format!("https://resources.tidal.com/images/{}/640x640.jpg", cover_uuid.replace('-', "/")))
+        } else {
+            None
+        };
+        let album_artist = it.pointer("/album/artist/name")
+            .or_else(|| it.pointer("/artists/0/name"))
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(artist.as_str())
+            .to_string();
+        let isrc = it.get("isrc").and_then(|v| v.as_str()).unwrap_or("").trim().to_uppercase();
+        let release_date = it.pointer("/releaseDate").and_then(|v| v.as_str()).unwrap_or("").to_string();
+        let track_number = json_u32(&it, "trackNumber", 0);
+        let track_total = json_u32(&it, "trackTotal", 0).max(track_number);
+        let disc_number = json_u32(&it, "discNumber", 0);
+        let disc_total = json_u32(&it, "discTotal", 0).max(disc_number);
+        let share_url = it.get("url").and_then(|v| v.as_str()).unwrap_or("").to_string();
+        out.push(TidalSearchItem {
+            opaque_id: id,
+            title,
+            artist,
+            album,
+            duration_secs: dur,
+            artwork_url,
+            format: "FLAC".into(),
+            audio_quality: quality,
+            explicit,
+            isrc,
+            album_artist,
+            track_number,
+            track_total,
+            disc_number,
+            disc_total,
+            release_date,
+            copyright: String::new(),
+            share_url,
+        });
+    }
+    Ok(out)
 }
 
 fn b64url_no_pad(bytes: &[u8]) -> String {
@@ -1336,4 +1530,168 @@ fn sha256_bytes(input: &[u8]) -> [u8; 32] {
         out[i * 4..i * 4 + 4].copy_from_slice(&word.to_be_bytes());
     }
     out
+}
+
+
+/// Metadata payload for finalizing ANY streaming-platform add-on download into a
+/// standardized FLAC file (`{artist_name} - {track_title}{track_explicit}.flac`)
+/// with embedded album cover art and embedded synced lyrics.
+#[derive(Debug, Clone, Default)]
+pub struct StreamingDownloadSpec {
+    pub artist: String,
+    pub title: String,
+    pub album: String,
+    pub explicit: bool,
+    pub duration_secs: f64,
+    pub cover_url: Option<String>,
+    pub lyrics_lrc: Option<String>,
+    pub year: Option<String>,
+    pub track_number: Option<u32>,
+    pub source_url: Option<String>,
+}
+
+/// Converts any downloaded streaming audio file (FLAC, M4A, AAC, Opus, MP3, WebM, MP4)
+/// into a standardized FLAC file named `{artist_name} - {track_title}{track_explicit}.flac`:
+/// 1. Converts to FLAC via `ffmpeg` (`-c:a copy` if already FLAC, else `-c:a flac`).
+/// 2. Preserves or fetches the album cover as `attached_pic`.
+/// 3. Embeds synced lyrics into the FLAC `LYRICS` Vorbis comment (fetching automatically if absent).
+pub fn finalize_streaming_download_to_flac(
+    raw_src: &Path,
+    dest_dir: &Path,
+    spec: &StreamingDownloadSpec,
+) -> Result<PathBuf, String> {
+    if !raw_src.is_file() {
+        return Err("Downloaded temporary audio file is missing.".into());
+    }
+    std::fs::create_dir_all(dest_dir).map_err(|e| format!("Cannot create downloads folder: {e}"))?;
+    let stem = streaming_file_stem(&spec.artist, &spec.title, spec.explicit);
+    let dest = dest_dir.join(format!("{stem}.flac"));
+
+    let cover = crate::library::extract_embedded_cover_art_bytes(raw_src)
+        .and_then(|bytes| {
+            let ext = image_ext_from_bytes(&bytes)?;
+            Some(TidalCover { bytes, ext })
+        })
+        .or_else(|| spec.cover_url.as_deref().and_then(fetch_tidal_cover));
+
+    let lyrics = spec
+        .lyrics_lrc
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .or_else(|| crate::lyrics::read_embedded_lyrics(raw_src))
+        .unwrap_or_else(|| {
+            let cache_p = crate::storage::persistence::lyrics_cache_file_path();
+            let res = crate::lyrics::resolve_lyrics_multi_provider(
+                &cache_p,
+                None,
+                &spec.title,
+                &spec.artist,
+                &spec.album,
+                spec.duration_secs,
+                "",
+                None,
+                None,
+            );
+            if !res.selected.lines.is_empty() {
+                res.selected.to_lrc_string()
+            } else {
+                String::new()
+            }
+        });
+
+    let meta = TidalMetadata {
+        title: spec.title.clone(),
+        artist: spec.artist.clone(),
+        album_artist: spec.artist.clone(),
+        album: spec.album.clone(),
+        track_number: spec.track_number.unwrap_or(0),
+        track_total: 0,
+        disc_number: 0,
+        disc_total: 0,
+        release_date: spec.year.clone().unwrap_or_default(),
+        isrc: String::new(),
+        copyright: String::new(),
+        share_url: spec.source_url.clone().unwrap_or_default(),
+        artwork_url: spec.cover_url.clone().unwrap_or_default(),
+        lyrics,
+    };
+
+    let already_flac = raw_src
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|e| e.eq_ignore_ascii_case("flac"))
+        .unwrap_or(false)
+        && std::fs::File::open(raw_src)
+            .and_then(|mut f| {
+                use std::io::Read;
+                let mut hdr = [0u8; 4];
+                f.read_exact(&mut hdr)?;
+                Ok(&hdr == b"fLaC")
+            })
+            .unwrap_or(false);
+
+    let tmp_out = unique_sibling_temp(&dest, "flac_norm");
+    let res = write_tagged_audio_with_ffmpeg(
+        raw_src,
+        &tmp_out,
+        TidalOutFormat::Flac { audio_copy: already_flac },
+        &meta,
+        TidalReplayGain::default(),
+        cover.as_ref(),
+    );
+    match res {
+        Ok(()) => finalize_temp_file(&tmp_out, &dest).map(|()| dest),
+        Err(_) if already_flac => {
+            let _ = std::fs::remove_file(&tmp_out);
+            write_tagged_audio_with_ffmpeg(
+                raw_src,
+                &tmp_out,
+                TidalOutFormat::Flac { audio_copy: false },
+                &meta,
+                TidalReplayGain::default(),
+                cover.as_ref(),
+            )?;
+            finalize_temp_file(&tmp_out, &dest).map(|()| dest)
+        }
+        Err(e) => {
+            let _ = std::fs::remove_file(&tmp_out);
+            Err(format!("FFmpeg FLAC conversion failed: {e}"))
+        }
+    }
+}
+
+/// Zero-config TIDAL browser sign-on: detects the signed-in browser session on `tidal.com`
+/// without requiring a developer Client ID or manual token copy/paste.
+pub fn tidal_browser_sign_in_detect() -> Result<TidalNativeSession, String> {
+    let cookie = crate::integrations::cookie_extract::extract_domain_cookie_header(&["tidal.com"])?;
+    let resp = shared_agent()
+        .get("https://listen.tidal.com/v1/sessions")
+        .set("Cookie", &cookie)
+        .set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36")
+        .call();
+    if let Ok(r) = resp {
+        if let Ok(val) = r.into_json::<Value>() {
+            let country = val.get("countryCode").and_then(|v| v.as_str()).unwrap_or("US").to_string();
+            let uid = val.get("userId").and_then(|v| v.as_i64()).map(|n| format!("TIDAL User #{n}")).unwrap_or_else(|| "TIDAL Account".into());
+            return Ok(TidalNativeSession {
+                access_token: format!("cookie::{cookie}"),
+                refresh_token: String::new(),
+                user_label: format!("{uid} ({country})"),
+                country_code: country,
+                expires_epoch: 0,
+            });
+        }
+    }
+    if cookie.to_ascii_lowercase().contains("session") || cookie.len() > 60 {
+        return Ok(TidalNativeSession {
+            access_token: format!("cookie::{cookie}"),
+            refresh_token: String::new(),
+            user_label: "TIDAL Linked (Browser Session)".into(),
+            country_code: "US".into(),
+            expires_epoch: 0,
+        });
+    }
+    Err("No active TIDAL browser session found — finish signing in at listen.tidal.com and click Finish sign-in.".into())
 }

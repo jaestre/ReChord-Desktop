@@ -46,9 +46,15 @@ pub struct SecureSecrets {
     pub tidal_client_id: String,
     #[serde(default)]
     pub tidal_user_label: String,
+    #[serde(default)]
+    pub tidal_expires_epoch: u64,
+    #[serde(default)]
+    pub tidal_country_code: String,
     /// Native Deezer ARL cookie session.
     #[serde(default)]
     pub deezer_arl: String,
+    #[serde(default)]
+    pub deezer_api_token: String,
     #[serde(default)]
     pub deezer_user_label: String,
     #[serde(default)]
@@ -81,6 +87,28 @@ impl SecureSecrets {
 
     pub fn has_deezer(&self) -> bool {
         !self.deezer_arl.trim().is_empty()
+    }
+
+    pub fn clear_qobuz(&mut self) {
+        self.qobuz_user_auth_token.clear();
+        self.qobuz_user_id.clear();
+        self.qobuz_display_name.clear();
+        self.qobuz_subscription.clear();
+    }
+
+    pub fn clear_tidal(&mut self) {
+        self.tidal_access_token.clear();
+        self.tidal_refresh_token.clear();
+        self.tidal_user_label.clear();
+        self.tidal_expires_epoch = 0;
+        self.tidal_country_code.clear();
+    }
+
+    pub fn clear_deezer(&mut self) {
+        self.deezer_arl.clear();
+        self.deezer_api_token.clear();
+        self.deezer_user_label.clear();
+        self.deezer_tier.clear();
     }
 
     pub fn effective_discord_id(&self) -> &str {

@@ -305,7 +305,7 @@ pub fn cached_artist_summaries(ctx: &egui::Context, library: &MediaLibrary) -> s
     artists
 }
 
-pub fn show_library_view(ui: &mut Ui, library: &mut MediaLibrary, ui_state: &mut LibraryUiState, active_track_id: Option<&str>, badges: &HiResBadges, palette: &AdaptivePalette, covers: &HashMap<String, TextureHandle>, android_tabs: bool, nav: &mut NavHeader, artist_photos: &HashMap<String, TextureHandle>) -> LibraryActions {
+pub fn show_library_view(ui: &mut Ui, library: &mut MediaLibrary, ui_state: &mut LibraryUiState, active_track_id: Option<&str>, badges: &HiResBadges, palette: &AdaptivePalette, covers: &HashMap<String, TextureHandle>, android_tabs: bool, nav: &mut NavHeader, artist_photos: &HashMap<String, TextureHandle>, downloads_enabled: bool) -> LibraryActions {
     let theme_t = crate::ui::theme::theme_tokens(ui.ctx());
     let mut actions = LibraryActions::default();
     if !android_tabs {
@@ -635,7 +635,7 @@ pub fn show_library_view(ui: &mut Ui, library: &mut MediaLibrary, ui_state: &mut
                     if ui.small_button("Clear").clicked() { ui_state.genre_filter = None; }
                 });
             }
-            show_track_list(ui, &filtered, active_track_id, ui_state, badges, palette, &mut actions, &playlist_names, library, true);
+            show_track_list(ui, &filtered, active_track_id, ui_state, badges, palette, &mut actions, &playlist_names, library, true, downloads_enabled);
         }
         LibrarySection::Genres => {
             if let Some(g) = ui_state.genre_filter.clone() {
@@ -667,7 +667,7 @@ pub fn show_library_view(ui: &mut Ui, library: &mut MediaLibrary, ui_state: &mut
                     }
                 });
                 ui.add_space(6.0);
-                show_track_list(ui, &filtered, active_track_id, ui_state, badges, palette, &mut actions, &playlist_names, library, false);
+                show_track_list(ui, &filtered, active_track_id, ui_state, badges, palette, &mut actions, &playlist_names, library, false, downloads_enabled);
             } else {
                 let mut counts: std::collections::BTreeMap<String, (usize, std::collections::HashSet<String>)> = std::collections::BTreeMap::new();
                 let mut untagged = 0usize;
@@ -798,11 +798,11 @@ pub fn show_library_view(ui: &mut Ui, library: &mut MediaLibrary, ui_state: &mut
             }
             // Side A-Z index only applies to alphabetical sections, not chronological smart lists.
             let with_index = active_smart.is_none() && !matches!(ui_state.section, LibrarySection::Years | LibrarySection::Genres);
-            show_track_list(ui, &filtered, active_track_id, ui_state, badges, palette, &mut actions, &playlist_names, library, with_index);
+            show_track_list(ui, &filtered, active_track_id, ui_state, badges, palette, &mut actions, &playlist_names, library, with_index, downloads_enabled);
         }
         LibrarySection::Videos => {
             let filtered = library.filter_and_sort_tracks(&ui_state.search_query, ui_state.favorites_only, ui_state.hi_res_only, true, ui_state.min_stars, None, ui_state.sort_mode);
-            show_track_list(ui, &filtered, active_track_id, ui_state, badges, palette, &mut actions, &playlist_names, library, true);
+            show_track_list(ui, &filtered, active_track_id, ui_state, badges, palette, &mut actions, &playlist_names, library, true, downloads_enabled);
         }
         LibrarySection::Albums => {
             let filtered = library.filter_and_sort_tracks(&ui_state.search_query, ui_state.favorites_only, ui_state.hi_res_only, false, ui_state.min_stars, None, ui_state.sort_mode);
@@ -858,7 +858,7 @@ pub fn show_library_view(ui: &mut Ui, library: &mut MediaLibrary, ui_state: &mut
 // Track list (Songs / Videos) - full width, no side playlist column.
 // ---------------------------------------------------------------------------
 #[allow(clippy::too_many_arguments)]
-fn show_track_list(ui: &mut Ui, filtered: &[TrackEntry], active_track_id: Option<&str>, ui_state: &mut LibraryUiState, badges: &HiResBadges, palette: &AdaptivePalette, actions: &mut LibraryActions, playlist_names: &[String], library: &mut MediaLibrary, with_index: bool) {
+fn show_track_list(ui: &mut Ui, filtered: &[TrackEntry], active_track_id: Option<&str>, ui_state: &mut LibraryUiState, badges: &HiResBadges, palette: &AdaptivePalette, actions: &mut LibraryActions, playlist_names: &[String], library: &mut MediaLibrary, with_index: bool, downloads_enabled: bool) {
     let theme_t = crate::ui::theme::theme_tokens(ui.ctx());
     if filtered.is_empty() {
         ui.add_space(28.0);
@@ -938,9 +938,11 @@ fn show_track_list(ui: &mut Ui, filtered: &[TrackEntry], active_track_id: Option
                 if (track.is_stream() || track.file_path.is_none())
                     && (track.youtube_video_id.is_some() || track.id.starts_with("ytm::"))
                 {
-                    let (dr, dresp) = ui.allocate_exact_size(Vec2::splat(24.0), Sense::click());
-                    draw_icon(ui.painter(), IconKind::Download, dr.center(), 8.0, Color32::from_rgb(78, 198, 240));
-                    if dresp.on_hover_text("Download this stream").clicked() {
+                    let (dr, dresp) = ui.allocate_exact_size(Vec2::splat(24.0), if downloads_enabled { Sense::click() } else { Sense::hover() });
+                    let dcol = if downloads_enabled { Color32::from_rgb(78, 198, 240) } else { Color32::from_white_alpha(58) };
+                    draw_icon(ui.painter(), IconKind::Download, dr.center(), 8.0, dcol);
+                    let dtip = if downloads_enabled { "Download as FLAC" } else { "Download disabled — load a download-capable add-on in Add-ons" };
+                    if dresp.on_hover_text(dtip).clicked() && downloads_enabled {
                         action_clicked = true;
                         actions.download_track = Some(track.clone());
                     }

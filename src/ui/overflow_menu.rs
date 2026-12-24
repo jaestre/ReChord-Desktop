@@ -23,7 +23,7 @@ pub struct OverflowMenuActions {
 /// 1:1 desktop port of the Android frosted-glass right-side `...` context menu (Source 3).
 /// When `anchor` holds the More Options button's screen position, the dialog
 /// opens right next to it; otherwise it falls back to the right edge.
-pub fn show_overflow_menu(ctx: &egui::Context, open: &mut bool, anchor: Option<egui::Pos2>) -> OverflowMenuActions {
+pub fn show_overflow_menu(ctx: &egui::Context, open: &mut bool, anchor: Option<egui::Pos2>, downloads_enabled: bool) -> OverflowMenuActions {
     let mut actions = OverflowMenuActions::default();
     if !*open {
         return actions;
@@ -100,7 +100,19 @@ pub fn show_overflow_menu(ctx: &egui::Context, open: &mut bool, anchor: Option<e
                 ];
 
                 for &(label, cb) in rows {
-                    if menu_row(ui, label) {
+                    if label == "Download" && !downloads_enabled {
+                        let theme_t = crate::ui::theme::theme_tokens(ui.ctx());
+                        let w = ui.available_width();
+                        let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, 36.0), Sense::hover());
+                        ui.painter().text(
+                            egui::Pos2::new(rect.left() + 12.0, rect.center().y),
+                            Align2::LEFT_CENTER,
+                            "Download (Add-on required)",
+                            egui::FontId::proportional(14.0),
+                            theme_t.text_muted,
+                        );
+                        resp.on_hover_text("Download disabled by default — load a download-capable add-on in Add-ons");
+                    } else if menu_row(ui, label) {
                         cb(&mut actions);
                         *open = false;
                     }

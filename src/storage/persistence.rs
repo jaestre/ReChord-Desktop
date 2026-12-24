@@ -277,8 +277,8 @@ impl Default for AppConfig {
             listen_together_relay_url: crate::integrations::listen_together::DEFAULT_RELAY_URL.into(),
             listen_together_device_id: String::new(), discord_rpc_enabled: false, downloads_folder: String::new(), queue_autofill_source: QueueAutofillSource::LocalFiles, video_quality_cap_720p: true,
             video_playback_enabled: false,
-            tidal_manifest_url: crate::integrations::tidal::DEFAULT_TIDAL_MANIFEST_URL.into(),
-            tidal_addon_json: crate::integrations::tidal::DEFAULT_TIDAL_MANIFEST_JSON.into(),
+            tidal_manifest_url: crate::integrations::streaming::DEFAULT_TIDAL_MANIFEST_URL.into(),
+            tidal_addon_json: crate::integrations::streaming::DEFAULT_TIDAL_MANIFEST_JSON.into(),
             active_peq: PeqConfig::peace_10_band_flat(), smart_shuffle_history: Vec::new(),
             blur_unfocused_lyrics: false, lyrics_scrolling_karaoke: false, disable_blend_effects: false, glass_ui_enabled: true, theme_mode: ThemeMode::System, animated_glass_backdrop: false, glass_blur_intensity: 2.15, android_ui: false, android_ui_intro: false,
             ytm_cookie_header: String::new(), spotify_access_token: String::new(), discord_client_id: String::new(),
@@ -495,8 +495,8 @@ pub fn load_config_from(path: &Path) -> AppConfig {
     let Ok(raw) = fs::read_to_string(path) else { return AppConfig::default(); };
     let mut cfg: AppConfig = serde_json::from_str(&raw).unwrap_or_default();
     if cfg.tidal_manifest_url.trim().is_empty() && cfg.tidal_addon_json.trim().is_empty() {
-        cfg.tidal_manifest_url = crate::integrations::tidal::DEFAULT_TIDAL_MANIFEST_URL.into();
-        cfg.tidal_addon_json = crate::integrations::tidal::DEFAULT_TIDAL_MANIFEST_JSON.into();
+        cfg.tidal_manifest_url = crate::integrations::streaming::DEFAULT_TIDAL_MANIFEST_URL.into();
+        cfg.tidal_addon_json = crate::integrations::streaming::DEFAULT_TIDAL_MANIFEST_JSON.into();
     }
     cfg
 }

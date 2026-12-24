@@ -3686,3 +3686,19 @@ The output is `target\release\rechord.exe`.
 - Release artifact: `ReChord-PC-v1.18.exe` (28,226,560 bytes, SHA-256 `F865347241A15A9136712F8FCE1216301379856EB53187C3F4A9E7A2C9DA85D0`; not committed, `*.exe` gitignored). `ReChord-PC-v1.17.exe` and `ReChord-PC-v1.16.exe` retained.
 - **End task:** pruned `target/debug` and `target/tmp`; `target/release` retained (live build generation only); `target` now holds `release`, `.rustc_info.json`, `CACHEDIR.TAG`.
 
+## AddonsAuth + PKCE merge (2026-12-24, v1.18 rebuild)
+
+- Merged `ReChord-Desktop-v1.18-AddonsAuth-PKCE` and deleted the temporary tree.
+- Android `SourcesScreen` parity: `AccountProvider::{Qobuz, Tidal, Deezer}` + `AddonMetadata::account_provider`; startup seeds `builtin-qobuz`/`builtin-tidal`/`builtin-deezer` in Sources & Add-ons (OFF by default); toggling a signed-out streaming add-on ON (or clicking Sign in) opens its in-app sign-in modal; sign-in auto-enables streaming + standardized FLAC downloads (`{artist} - {title}{explicit}.flac` with cover art + embedded lyrics). `Settings → Linked Accounts` duplicate login rows replaced by a compact status row + "Manage in Sources & Add-ons →" shortcut (`src/addons/mod.rs` +250, `src/ui/addons_view.rs` +205, `src/ui/settings_view.rs` −233, `src/main.rs` +361/−131).
+- **`src/integrations/tidal.rs` renamed to `src/integrations/streaming.rs`** (old file deleted; all imports updated via `integrations/mod.rs`). Hardened `tidal_oauth_pkce_loopback()`: OS-seeded CSPRNG RFC 7636 `code_verifier`, strict CSRF `state` verification on `127.0.0.1:<port>/callback`, built-in public PKCE Client ID (optional Advanced override), `expires_in` tracking, `tidal_refresh_access_token()`, `tidal_native_search_tracks()`.
+- `finalize_streaming_download_to_flac()` (unified): standardized filenames, `attached_pic` cover art, `LYRICS` embed, FFmpeg FLAC conversion across Qobuz/TIDAL/Deezer/external add-ons; `StreamingDownloadSpec` payload.
+- Qobuz & Deezer full wiring: `qobuz::download_track_to_flac()`, `deezer::search_tracks()`, `deezer::resolve_track_stream_url()`, `deezer::download_track_to_flac()`, Deezer browser sign-on poller, Search streaming + FLAC download buttons (`src/ui/search_view.rs` +92, `src/integrations/qobuz.rs` +87, `src/integrations/deezer.rs` +173, `src/integrations/cookie_extract.rs` +89).
+- Library download gating: `show_library_view()`/`show_track_list()` take `downloads_enabled`; stream download button becomes hover-only with "Download disabled — load a download-capable add-on in Add-ons" tooltip when no download add-on is loaded (`src/ui/library_view.rs`).
+- **Merge fixes (sub did not compile as delivered):**
+  - `src/ui/library_view.rs`: added the missing `downloads_enabled: bool` parameter to the `show_track_list()` definition (call sites already passed it; body already used it).
+  - `src/integrations/streaming.rs`: removed a stale `remove_file(&tmp_m4a)` in the non-lossless DASH branch (now `tmp_flac`, matching the rewritten M4a→FLAC flow); filled the 9 missing `TidalSearchItem` fields in `tidal_native_search_tracks()` (parsed `isrc`/`album_artist`/`releaseDate`/track+disc numbers/share URL with JSON fallbacks); fixed the `TidalMetadata` initializer (`spec.track_number.unwrap_or(0)`, `track_total`/`disc_number`/`disc_total` = 0 — consumers `.max(1)`).
+- `tests/spec_verification.rs` +57 (new specs). `MERGE_GUIDE.md` updated. `src/audio/wasapi_engine.rs` unchanged (content-identical, line-endings only).
+- `cargo test --all-targets`: **59 tests passed**. `cargo build --release`: success.
+- Release artifact: `ReChord-PC-v1.18.exe` (28,732,928 bytes, SHA-256 `A9C67DA57CCA3AF81E292B86698B1DADA20FD97CEAFDFD0536E12CFF83014D2C`; not committed, `*.exe` gitignored). `ReChord-PC-v1.17.exe` and `ReChord-PC-v1.16.exe` retained.
+- **End task:** pruned `target/debug` and `target/tmp`; `target/release` retained (live build generation only); `target` now holds `release`, `.rustc_info.json`, `CACHEDIR.TAG`.
+

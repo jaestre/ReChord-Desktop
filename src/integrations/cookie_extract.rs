@@ -342,3 +342,92 @@ fn decode_b64(input: &str) -> Option<Vec<u8>> {
     }
     Some(out)
 }
+
+
+/// Generic browser cookie extractor for native streaming sign-on (Deezer, TIDAL, Spotify).
+pub fn extract_domain_cookie_header(domain_suffixes: &[&str]) -> Result<String, String> {
+    if domain_suffixes.is_empty() {
+        return Err("No cookie domains specified.".into());
+    }
+    #[cfg(windows)]
+    {
+        let mut rows: Vec<(String, String, String)> = Vec::new();
+        if let Some(profiles_dir) = dirs::config_dir().map(|d| d.join("Mozilla").join("Firefox").join("Profiles")) {
+            if let Ok(rd) = std::fs::read_dir(&profiles_dir) {
+                for entry in rd.flatten() {
+                    let db = entry.path().join("cookies.sqlite");
+                    if !db.exists() { continue; }
+                    let tmp = std::env::temp_dir().join(format!("rechord_dom_ff_{}.sqlite", std::process::id()));
+                    if !copy_sqlite_with_sidecars(&db, &tmp) { continue; }
+                    if let Ok(conn) = rusqlite::Connection::open(&tmp) {
+                        if let Ok(mut stmt) = conn.prepare("SELECT host, name, value FROM moz_cookies") {
+                            if let Ok(iter) = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?))) {
+                                for (h, k, v) in iter.flatten() {
+                                    let hl = h.to_ascii_lowercase();
+                                    if domain_suffixes.iter().any(|s| hl.contains(s)) && !v.is_empty() {
+                                        rows.push((h, k, v));
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    remove_sqlite_with_sidecars(&tmp);
+                    if !rows.is_empty() {
+                        return Ok(build_cookie_header(&rows));
+                    }
+                }
+            }
+        }
+        let local = dirs::data_local_dir().unwrap_or_default();
+        let candidates = [
+            local.join("Microsoft").join("Edge").join("User Data"),
+            local.join("Google").join("Chrome").join("User Data"),
+            local.join("BraveSoftware").join("Brave-Browser").join("User Data"),
+        ];
+        for ud in candidates {
+            let Ok(master_key) = chromium_master_key(&ud) else { continue; };
+            for prof in chromium_profiles(&ud) {
+                let db = prof.join("Network").join("Cookies");
+                let db = if db.exists() { db } else { prof.join("Cookies") };
+                if !db.exists() { continue; }
+                let tmp = std::env::temp_dir().join(format!("rechord_dom_cr_{}.sqlite", std::process::id()));
+                if !copy_sqlite_with_sidecars(&db, &tmp) { continue; }
+                if let Ok(conn) = rusqlite::Connection::open(&tmp) {
+                    if let Ok(mut stmt) = conn.prepare("SELECT host_key, name, value, encrypted_value FROM cookies") {
+                        if let Ok(iter) = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?, r.get::<_, Vec<u8>>(3)?))) {
+                            for (h, k, plain, enc) in iter.flatten() {
+                                let hl = h.to_ascii_lowercase();
+                                if !domain_suffixes.iter().any(|s| hl.contains(s)) { continue; }
+                                let v = if !plain.is_empty() { plain } else { decrypt_chromium_cookie(&enc, &master_key).unwrap_or_default() };
+                                if !v.is_empty() { rows.push((h, k, v)); }
+                            }
+                        }
+                    }
+                }
+                remove_sqlite_with_sidecars(&tmp);
+                if !rows.is_empty() {
+                    return Ok(build_cookie_header(&rows));
+                }
+            }
+        }
+        Err("No active browser session found yet. Complete sign-in in your browser and click Finish sign-in.".into())
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = domain_suffixes;
+        Err("Automatic browser session import is supported on Windows desktop.".into())
+    }
+}
+
+/// Extracts a signed-in Deezer `arl` session cookie directly from the user's browser (no manual paste!).
+pub fn extract_deezer_arl_from_browser() -> Result<String, String> {
+    let hdr = extract_domain_cookie_header(&["deezer.com"])?;
+    for part in hdr.split(';') {
+        if let Some((k, v)) = part.trim().split_once('=') {
+            if k.trim().eq_ignore_ascii_case("arl") && v.trim().len() >= 32 {
+                return Ok(v.trim().to_string());
+            }
+        }
+    }
+    Err("Deezer sign-in cookie not detected yet — sign in at deezer.com in your browser and click Finish sign-in.".into())
+}
