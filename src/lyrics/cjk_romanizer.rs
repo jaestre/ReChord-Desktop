@@ -1,38 +1,46 @@
 //! Android-parity Two-Tier Romanization Engine (Romaji, Romaja, Pinyin & All Non-Latin Scripts).
 //!
-//! - **Tier 1 (Online Morphological — identical to ReChord Android `LyricsTranslation.kt`):**
-//!   POSTs batched lyric lines delimited by private-use markers `\u{E000}0001\u{E001}` to
-//!   `https://translate.googleapis.com/translate_a/single` (`client=dict-chrome-ex`, `sl=auto`,
-//!   `tl=en`, `dt=rm`), extracting exact morphological phonetic romanization (`root[0][i][3]`)
-//!   with natural word spacing and zero raw Kanji/Hanzi/Hangul characters. Results are persisted
-//!   in `lyrics_cache.json` (`romanized_lines`) so offline playback reuses them instantaneously.
+//! - **Tier 1 (Online Morphological — index-locked Google `dt=rm`):**
+//!   POSTs batched lyric lines where EVERY line (including line 0) is prefixed by an
+//!   explicit index marker `\u{E000}0000\u{E001}` to `https://translate.googleapis.com/translate_a/single`
+//!   (`client=dict-chrome-ex`, `sl=auto`, `tl=en`, `dt=rm`). Reads ONLY `arr[3]` (never `arr[1]`)
+//!   and maps each parsed segment by its explicit marker index — making off-by-one line swaps
+//!   (e.g. `"soredakede"` displaying another line's text) mathematically impossible. Any missing
+//!   or partially unromanized line is retried individually before falling back to Tier 2.
 //! - **Tier 2 (Offline Deterministic Fallback):**
 //!   Inline furigana extraction, Kana digraphs (yōon / katakana loans), sokuon gemination,
-//!   chōonpu vowel lengthening, Korean Hangul liaison, common Kanji compounds, and strict
-//!   zero-foreign-character enforcement.
+//!   chōonpu vowel lengthening, Korean Hangul liaison, expanded Kanji phrase dictionary,
+//!   and strict zero-foreign-character enforcement.
 
+use std::collections::HashMap;
 use std::time::Duration;
 
 const TRANSLATE_ENDPOINT: &str = "https://translate.googleapis.com/translate_a/single";
-const MAX_BATCH_CHARS: usize = 3_200;
+const MAX_BATCH_CHARS: usize = 2_400;
 
-/// True when `ch` belongs to a non-Latin script (CJK, Kana, Hangul, Cyrillic, Thai, Arabic, Devanagari, etc.).
+/// True when `ch` belongs to a non-Latin script (CJK, Kana, Hangul, Jamo, Cyrillic, Thai, Arabic, Indic, etc.).
 #[inline]
 pub fn is_foreign_script_char(ch: char) -> bool {
     let cp = ch as u32;
     (0x0400..=0x052F).contains(&cp) // Cyrillic
         || (0x0590..=0x06FF).contains(&cp) // Hebrew / Arabic
         || (0x0900..=0x0E7F).contains(&cp) // Indic / Thai
+        || (0x1100..=0x11FF).contains(&cp) // Hangul Jamo
+        || (0x3005..=0x3007).contains(&cp) // CJK iteration mark 々 〆 〇
         || (0x3040..=0x30FF).contains(&cp) // Hiragana / Katakana
-        || (0x3400..=0x9FFF).contains(&cp) // CJK Unified Ideographs
+        || (0x3130..=0x318F).contains(&cp) // Hangul Compatibility Jamo
+        || (0x3400..=0x9FFF).contains(&cp) // CJK Unified Ideographs + Ext A
         || (0xAC00..=0xD7A3).contains(&cp) // Hangul Syllables
         || (0xF900..=0xFAFF).contains(&cp) // CJK Compatibility Ideographs
+        || (0xFF65..=0xFF9F).contains(&cp) // Halfwidth Katakana
 }
 
 #[inline]
 pub fn is_cjk_ideograph(ch: char) -> bool {
     let cp = ch as u32;
-    (0x4E00..=0x9FFF).contains(&cp) || (0x3400..=0x4DBF).contains(&cp)
+    (0x4E00..=0x9FFF).contains(&cp)
+        || (0x3400..=0x4DBF).contains(&cp)
+        || (0xF900..=0xFAFF).contains(&cp)
 }
 
 pub fn contains_cjk_script(text: &str) -> bool {
@@ -43,44 +51,49 @@ fn marker(index: usize) -> String {
     format!("\u{E000}{index:04}\u{E001}")
 }
 
-fn split_marked(body: &str) -> Vec<String> {
-    let mut parts: Vec<String> = Vec::new();
-    let mut cur = String::new();
+/// Parses `\u{E000}<digits>[\u{E000}|\u{E001}]` indexed segments (matching Android's
+/// `LyricsTranslation.kt` flexible marker regex where Google may rewrite `\u{E001}` -> `\u{E000}`).
+pub fn parse_indexed_marked_body(body: &str) -> HashMap<usize, String> {
     let chars: Vec<char> = body.chars().collect();
+    let n = chars.len();
+    let mut positions: Vec<(usize, usize, usize)> = Vec::new(); // (start_char, end_char, index_val)
     let mut i = 0usize;
-    while i < chars.len() {
+    while i < n {
         if chars[i] == '\u{E000}' {
             let mut j = i + 1;
-            while j < chars.len() && chars[j].is_ascii_digit() {
+            let mut digits = String::new();
+            while j < n && chars[j] != '\u{E000}' && chars[j] != '\u{E001}' && (j - i) <= 12 {
+                if chars[j].is_ascii_digit() {
+                    digits.push(chars[j]);
+                }
                 j += 1;
             }
-            if j > i + 1 && j < chars.len() && chars[j] == '\u{E001}' {
-                parts.push(cur.trim().to_string());
-                cur.clear();
-                i = j + 1;
-                continue;
+            if j < n && (chars[j] == '\u{E001}' || chars[j] == '\u{E000}') && !digits.is_empty() {
+                if let Ok(idx_val) = digits.parse::<usize>() {
+                    positions.push((i, j + 1, idx_val));
+                    i = j + 1;
+                    continue;
+                }
             }
         }
-        cur.push(chars[i]);
         i += 1;
     }
-    parts.push(cur.trim().to_string());
-    parts
+
+    let mut map = HashMap::with_capacity(positions.len());
+    for (p_i, &(_start, end, idx_val)) in positions.iter().enumerate() {
+        let next_start = positions.get(p_i + 1).map(|p| p.0).unwrap_or(n);
+        if end <= next_start {
+            let seg: String = chars[end..next_start].iter().collect();
+            let cleaned = seg.trim().to_string();
+            if !cleaned.is_empty() {
+                map.entry(idx_val).or_insert(cleaned);
+            }
+        }
+    }
+    map
 }
 
-fn request_romanization_batch(lines: &[&str]) -> Option<Vec<String>> {
-    if lines.is_empty() {
-        return Some(Vec::new());
-    }
-    let mut payload = String::new();
-    for (idx, line) in lines.iter().enumerate() {
-        if idx > 0 {
-            payload.push('\n');
-            payload.push_str(&marker(idx));
-            payload.push('\n');
-        }
-        payload.push_str(line);
-    }
+fn fetch_dt_rm_raw(query: &str) -> Option<String> {
     let resp = ureq::post(TRANSLATE_ENDPOINT)
         .timeout(Duration::from_secs(6))
         .set("User-Agent", "ReChord/1.17")
@@ -90,45 +103,64 @@ fn request_romanization_batch(lines: &[&str]) -> Option<Vec<String>> {
             ("sl", "auto"),
             ("tl", "en"),
             ("dt", "rm"),
-            ("q", &payload),
+            ("q", query),
         ])
         .ok()?;
     let root: serde_json::Value = resp.into_json().ok()?;
     let segs = root.get(0)?.as_array()?;
+    // Android `LyricsTranslation.kt:406-408`: ONLY read `segment[3]` (never `segment[1]`!).
     let mut romanized_body = String::new();
     for seg in segs {
-        if let Some(arr) = seg.as_array() {
-            if let Some(rm) = arr.get(3).and_then(|v| v.as_str()) {
-                romanized_body.push_str(rm);
-            } else if let Some(orig) = arr.get(1).and_then(|v| v.as_str()) {
-                // Keep marker tokens / pure ASCII segments intact
-                if !contains_cjk_script(orig) {
-                    romanized_body.push_str(orig);
+        if let Some(rm) = seg.as_array().and_then(|arr| arr.get(3)).and_then(|v| v.as_str()) {
+            romanized_body.push_str(rm);
+        }
+    }
+    if romanized_body.trim().is_empty() {
+        None
+    } else {
+        Some(romanized_body)
+    }
+}
+
+fn request_single_line_romanization(line: &str) -> Option<String> {
+    let raw = fetch_dt_rm_raw(line)?;
+    let cleaned = sanitize_romanized_output(&raw);
+    if cleaned.is_empty() || contains_cjk_script(&cleaned) {
+        None
+    } else {
+        Some(cleaned)
+    }
+}
+
+fn request_romanization_batch(lines: &[&str]) -> HashMap<usize, String> {
+    let mut resolved = HashMap::new();
+    if lines.is_empty() {
+        return resolved;
+    }
+    let mut payload = String::new();
+    for (idx, line) in lines.iter().enumerate() {
+        if idx > 0 {
+            payload.push('\n');
+        }
+        payload.push_str(&marker(idx));
+        payload.push('\n');
+        payload.push_str(line);
+    }
+    if let Some(body) = fetch_dt_rm_raw(&payload) {
+        let parsed = parse_indexed_marked_body(&body);
+        for (idx, rm_raw) in parsed {
+            if idx < lines.len() {
+                // Only accept if Google actually romanized the line (no residual foreign glyphs!)
+                if !contains_cjk_script(&rm_raw) {
+                    let cleaned = sanitize_romanized_output(&rm_raw);
+                    if !cleaned.is_empty() {
+                        resolved.insert(idx, cleaned);
+                    }
                 }
             }
         }
     }
-    if romanized_body.trim().is_empty() {
-        return None;
-    }
-    let parts = split_marked(&romanized_body);
-    if parts.len() != lines.len() {
-        return None;
-    }
-    Some(
-        parts
-            .into_iter()
-            .zip(lines.iter())
-            .map(|(rm, orig)| {
-                let cleaned = sanitize_romanized_output(&rm);
-                if cleaned.is_empty() {
-                    romanize_cjk_line_strict(orig, true)
-                } else {
-                    cleaned
-                }
-            })
-            .collect(),
-    )
+    resolved
 }
 
 /// Cleans any stray marker artifacts or residual foreign glyphs from a romanized line.
@@ -140,16 +172,15 @@ pub fn sanitize_romanized_output(text: &str) -> String {
     filtered.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-/// Batch-romanizes an entire track's lyric lines using Android's Google `dt=rm` endpoint,
-/// falling back line-by-line to the deterministic offline transliterator if offline.
-/// Guarantees every returned line contains zero foreign script characters.
+/// Batch-romanizes an entire track's lyric lines using index-locked Google `dt=rm`
+/// (with individual single-line retry for any dropped/residual-CJK line, then deterministic
+/// offline fallback). Guarantees:
+/// 1. Zero off-by-one line swaps across batches.
+/// 2. Zero foreign script characters in the returned vector.
 pub fn romanize_lines_online(lines: &[String]) -> Vec<String> {
     if lines.is_empty() {
         return Vec::new();
     }
-    let mut out: Vec<String> = lines.iter().map(|l| romanize_cjk_line_strict(l, true)).collect();
-
-    // Collect indices that actually contain non-Latin text
     let non_latin_indices: Vec<usize> = lines
         .iter()
         .enumerate()
@@ -160,37 +191,62 @@ pub fn romanize_lines_online(lines: &[String]) -> Vec<String> {
         return lines.to_vec();
     }
 
+    let mut out: Vec<String> = lines.to_vec();
+    let mut resolved_online: Vec<bool> = vec![false; lines.len()];
+    for (i, l) in lines.iter().enumerate() {
+        if !contains_cjk_script(l) {
+            resolved_online[i] = true;
+        }
+    }
+
     let mut cur_idx: Vec<usize> = Vec::new();
     let mut cur_texts: Vec<&str> = Vec::new();
     let mut cur_len = 0usize;
 
-    let flush = |idxs: &mut Vec<usize>, texts: &mut Vec<&str>, out_vec: &mut Vec<String>| {
+    let flush = |idxs: &mut Vec<usize>, texts: &mut Vec<&str>, out_vec: &mut Vec<String>, ok_vec: &mut Vec<bool>| {
         if idxs.is_empty() {
             return;
         }
-        if let Some(batch_res) = request_romanization_batch(texts) {
-            for (&orig_i, rm) in idxs.iter().zip(batch_res.into_iter()) {
-                if !rm.is_empty() && !contains_cjk_script(&rm) {
-                    out_vec[orig_i] = rm;
-                }
+        let batch_map = request_romanization_batch(texts);
+        for (local_i, &orig_i) in idxs.iter().enumerate() {
+            if let Some(rm) = batch_map.get(&local_i) {
+                out_vec[orig_i] = rm.clone();
+                ok_vec[orig_i] = true;
             }
         }
         idxs.clear();
         texts.clear();
     };
 
-    for idx in non_latin_indices {
-        let t = lines[idx].trim();
-        let added = t.len() + 10;
+    for idx in &non_latin_indices {
+        let t = lines[*idx].trim();
+        let added = t.len() + 12;
         if !cur_idx.is_empty() && cur_len + added > MAX_BATCH_CHARS {
-            flush(&mut cur_idx, &mut cur_texts, &mut out);
+            flush(&mut cur_idx, &mut cur_texts, &mut out, &mut resolved_online);
             cur_len = 0;
         }
-        cur_idx.push(idx);
+        cur_idx.push(*idx);
         cur_texts.push(t);
         cur_len += added;
     }
-    flush(&mut cur_idx, &mut cur_texts, &mut out);
+    flush(&mut cur_idx, &mut cur_texts, &mut out, &mut resolved_online);
+
+    // Retry up to 8 unresolved lines individually (handles line-0 edge cases like Pure Love Ingot!)
+    let mut single_retries = 0usize;
+    for idx in non_latin_indices {
+        if !resolved_online[idx] {
+            if single_retries < 8 {
+                single_retries += 1;
+                if let Some(rm) = request_single_line_romanization(lines[idx].trim()) {
+                    out[idx] = rm;
+                    resolved_online[idx] = true;
+                    continue;
+                }
+            }
+            out[idx] = romanize_cjk_line_strict(&lines[idx], true);
+        }
+    }
+
     out
 }
 
@@ -390,36 +446,38 @@ fn normalize_kana_to_hira(ch: char) -> char {
 
 fn lookup_kanji_phrase(slice: &[char]) -> Option<(&'static str, usize)> {
     const PHRASES: &[(&str, &str)] = &[
-        ("仮面ライダー", "kamen raidaa"), ("分かり合え", "wakariae"), ("分かり合う", "wakariau"),
-        ("分かり合", "wakaria"), ("晩餐歌", "bansanka"), ("弾き語り", "hikigatari"),
-        ("存在証明", "sonzai shoumei"), ("何十回", "nanjuukai"), ("後悔", "koukai"),
-        ("運命", "unmei"), ("心臓", "shinzou"), ("世界", "sekai"), ("瞬間", "shunkan"),
-        ("未来", "mirai"), ("愛情", "aijou"), ("永遠", "eien"), ("記憶", "kioku"),
-        ("約束", "yakusoku"), ("希望", "kibou"), ("涙", "namida"), ("一緒", "issho"),
-        ("勝手", "katte"), ("曖昧", "aimai"), ("大体", "daitai"), ("味気", "ajike"),
-        ("以外", "igai"), ("最高", "saikou"), ("頂戴", "choudai"), ("一生", "isshou"),
-        ("無理", "muri"), ("全身", "zenshin"), ("秒針", "byoushin"), ("幸福", "koufuku"),
-        ("幸せ", "shiawase"), ("朝日", "asahi"), ("肝心", "kanjin"), ("本当", "hontou"),
-        ("大切", "taisetsu"), ("分厚", "buatsu"), ("突き破", "tsukiyab"), ("泣かす", "nakasu"),
-        ("泣かせ", "nakase"), ("泣く", "naku"), ("居れ", "ire"), ("居る", "iru"),
-        ("忘れ", "wasure"), ("欲し", "hosh"), ("違う", "chigau"), ("食べ", "tabe"),
-        ("会いた", "aita"), ("教え", "oshie"), ("過ご", "sugo"), ("得ら", "era"),
-        ("並べ", "narabe"), ("吐き出", "hakida"), ("吸い込", "suiko"), ("残し", "nokoshi"),
-        ("切り刻", "kirikiza"), ("響い", "hibii"), ("始ま", "hajima"), ("終わら", "owara"),
-        ("走っ", "hashi"), ("置い", "oi"), ("笑え", "warae"), ("試し", "tameshi"),
-        ("数え", "kazoe"), ("変わっ", "kawa"), ("怯え", "obie"), ("育て", "sodate"),
-        ("通っ", "kayo"), ("信じ", "shinji"), ("思っ", "omo"), ("生や", "haya"),
-        ("揺らい", "yurai"), ("追いつ", "oitsu"), ("追い越", "oikos"), ("集め", "atsume"),
-        ("地球", "chikyuu"), ("太陽", "taiyou"), ("勇気", "yuuki"), ("宇宙", "uchuu"),
-        ("大事", "daiji"), ("明日", "ashita"), ("仮面", "kamen"), ("黒い", "kuroi"),
-        ("赤い", "akai"), ("光", "hikari"), ("影", "kage"), ("声", "koe"), ("風", "kaze"),
-        ("空", "sora"), ("星", "hoshi"), ("夜", "yoru"), ("朝", "asa"), ("夢", "yume"),
-        ("愛", "ai"), ("心", "kokoro"), ("君", "kimi"), ("僕", "boku"), ("私", "watashi"),
-        ("手", "te"), ("目", "me"), ("息", "iki"), ("命", "inochi"), ("胸", "mune"),
-        ("痛", "ita"), ("顔", "kao"), ("願", "nega"), ("戦", "tataka"), ("燃", "mo"),
-        ("闇", "yami"), ("果", "hate"), ("怒", "ika"), ("放", "hana"), ("奥", "oku"),
-        ("知", "shi"), ("人", "hito"), ("身", "mi"), ("傷", "kizu"), ("恐", "oso"),
-        ("悪", "aku"), ("沈", "shizu"), ("与", "ata"), ("激", "hage"), ("時", "toki"),
+        ("仮面ライダー", "kamen raidaa"), ("純恋愛", "junren'ai"), ("恋愛", "ren'ai"),
+        ("分かり合え", "wakariae"), ("分かり合う", "wakariau"), ("分かり合", "wakaria"),
+        ("晩餐歌", "bansanka"), ("弾き語り", "hikigatari"), ("存在証明", "sonzai shoumei"),
+        ("何十回", "nanjuukai"), ("後悔", "koukai"), ("運命", "unmei"), ("心臓", "shinzou"),
+        ("世界", "sekai"), ("瞬間", "shunkan"), ("未来", "mirai"), ("愛情", "aijou"),
+        ("永遠", "eien"), ("記憶", "kioku"), ("約束", "yakusoku"), ("希望", "kibou"),
+        ("涙", "namida"), ("一緒", "issho"), ("勝手", "katte"), ("曖昧", "aimai"),
+        ("大体", "daitai"), ("味気", "ajike"), ("以外", "igai"), ("最高", "saikou"),
+        ("頂戴", "choudai"), ("一生", "isshou"), ("無理", "muri"), ("全身", "zenshin"),
+        ("秒針", "byoushin"), ("幸福", "koufuku"), ("幸せ", "shiawase"), ("朝日", "asahi"),
+        ("肝心", "kanjin"), ("本当", "hontou"), ("大切", "taisetsu"), ("分厚", "buatsu"),
+        ("突き破", "tsukiyab"), ("泣かす", "nakasu"), ("泣かせ", "nakase"), ("泣く", "naku"),
+        ("居れ", "ire"), ("居る", "iru"), ("忘れ", "wasure"), ("欲し", "hosh"),
+        ("違う", "chigau"), ("食べ", "tabe"), ("会いた", "aita"), ("教え", "oshie"),
+        ("過ご", "sugo"), ("得ら", "era"), ("並べ", "narabe"), ("吐き出", "hakida"),
+        ("吸い込", "suiko"), ("残し", "nokoshi"), ("切り刻", "kirikiza"), ("響い", "hibii"),
+        ("始ま", "hajima"), ("終わら", "owara"), ("走っ", "hashi"), ("置い", "oi"),
+        ("笑え", "warae"), ("試し", "tameshi"), ("数え", "kazoe"), ("変わっ", "kawa"),
+        ("怯え", "obie"), ("育て", "sodate"), ("通っ", "kayo"), ("信じ", "shinji"),
+        ("思っ", "omo"), ("生や", "haya"), ("揺らい", "yurai"), ("追いつ", "oitsu"),
+        ("追い越", "oikos"), ("集め", "atsume"), ("地球", "chikyuu"), ("太陽", "taiyou"),
+        ("勇気", "yuuki"), ("宇宙", "uchuu"), ("大事", "daiji"), ("明日", "ashita"),
+        ("仮面", "kamen"), ("黒い", "kuroi"), ("赤い", "akai"), ("純粋", "junsui"),
+        ("純", "jun"), ("恋", "koi"), ("光", "hikari"), ("影", "kage"), ("声", "koe"),
+        ("風", "kaze"), ("空", "sora"), ("星", "hoshi"), ("夜", "yoru"), ("朝", "asa"),
+        ("夢", "yume"), ("愛", "ai"), ("心", "kokoro"), ("君", "kimi"), ("僕", "boku"),
+        ("私", "watashi"), ("手", "te"), ("目", "me"), ("息", "iki"), ("命", "inochi"),
+        ("胸", "mune"), ("痛", "ita"), ("顔", "kao"), ("願", "nega"), ("戦", "tataka"),
+        ("燃", "mo"), ("闇", "yami"), ("果", "hate"), ("怒", "ika"), ("放", "hana"),
+        ("奥", "oku"), ("知", "shi"), ("人", "hito"), ("身", "mi"), ("傷", "kizu"),
+        ("恐", "oso"), ("悪", "aku"), ("沈", "shizu"), ("与", "ata"), ("激", "hage"),
+        ("時", "toki"), ("誰", "dare"), ("何", "nani"), ("今", "ima"), ("言葉", "kotoba"),
     ];
     let max_len = slice.len().min(6);
     for len in (1..=max_len).rev() {

@@ -330,3 +330,42 @@ fn strict_lyrics_matcher_blocks_sequels_and_romanizes_cleanly() {
     // Long instrumental gap after 10s+9s cue_end -> clears screen
     assert!(lrc.active_subtitle_cue(28_000, 0, false).is_none());
 }
+
+
+#[test]
+fn instrumental_embedded_validation_and_indexed_romanizer_spec() {
+    use rechord_pc::lyrics::{is_instrumental_track, SyncedLyrics};
+    use rechord_pc::lyrics::cjk_romanizer::{contains_cjk_script, parse_indexed_marked_body, romanize_cjk_line};
+
+    // 1. Instrumentals must be detected regardless of hyphen/bracket style
+    assert!(is_instrumental_track("紅蓮華 -Instrumental-", "紅蓮華", None));
+    assert!(is_instrumental_track("Bansanka (Off Vocal)", "Bansanka", None));
+    assert!(is_instrumental_track("Song -MR-", "Album", None));
+    assert!(!is_instrumental_track("紅蓮華", "紅蓮華", None));
+    assert!(!is_instrumental_track("純恋愛のインゴット - Pure Love Ingot", "15", None));
+
+    // 2. Embedded lyrics accuracy guard rejects fake linear 0:00 LRC and early-shifted radio cuts
+    let fake_linear = SyncedLyrics::parse_lrc(
+        "[00:00.00] Line 1\n[00:04.00] Line 2\n[00:08.00] Line 3\n[00:12.00] Line 4\n[00:16.00] Line 5\n[00:20.00] Line 6",
+        "Embedded audio tag",
+    );
+    assert!(!fake_linear.is_embedded_timing_trustworthy(24.0));
+
+    let early_cut = SyncedLyrics::parse_lrc(
+        "[00:12.00] Line 1\n[00:25.00] Line 2\n[00:40.00] Line 3\n[01:50.00] Last line",
+        "Embedded audio tag",
+    );
+    // Track is 280s (4:40), lyrics end at 110s -> 170s early shift must be rejected!
+    assert!(!early_cut.is_embedded_timing_trustworthy(280.0));
+
+    // 3. Indexed romanizer marker parser preserves exact line-to-index mapping (no line swaps!)
+    let body = "\u{E000}0000\u{E001}\nsoredakede\n\u{E000}0001\u{E000}\nchiguraigaii";
+    let parsed = parse_indexed_marked_body(body);
+    assert_eq!(parsed.get(&0).map(String::as_str), Some("soredakede"));
+    assert_eq!(parsed.get(&1).map(String::as_str), Some("chiguraigaii"));
+
+    // 4. First character of Pure Love Ingot romanizes cleanly with zero foreign chars
+    let pure_love = romanize_cjk_line("純恋愛のインゴット");
+    assert!(!contains_cjk_script(&pure_love), "Residual foreign char in Pure Love Ingot: {pure_love}");
+    assert!(pure_love.to_ascii_lowercase().starts_with("jun"), "First char 純 should romanize to jun: {pure_love}");
+}
