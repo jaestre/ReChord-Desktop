@@ -95,7 +95,14 @@ pub fn play_file_wasapi_controlled_with_dsd(
     let file = File::open(path)?; let file_size_bytes = file.metadata().map(|m| m.len()).unwrap_or(0);
     let mss = MediaSourceStream::new(Box::new(file), Default::default());
     let mut hint = Hint::new(); if let Some(ext) = path.extension().and_then(|e| e.to_str()) { hint.with_extension(ext); }
-    let mut format_reader = symphonia::default::get_probe().format(&hint, mss, &FormatOptions::default(), &MetadataOptions::default())?.format;
+    let mut format_reader = match symphonia::default::get_probe().format(&hint, mss, &FormatOptions::default(), &MetadataOptions::default()) {
+        Ok(probed) => probed.format,
+        Err(_) => {
+            let retry_file = File::open(path)?;
+            let retry_mss = MediaSourceStream::new(Box::new(retry_file), Default::default());
+            symphonia::default::get_probe().format(&Hint::new(), retry_mss, &FormatOptions::default(), &MetadataOptions::default())?.format
+        }
+    };
     let track = format_reader.default_track().ok_or("No supported audio track found")?;
     let (track_id, codec_params) = (track.id, track.codec_params.clone());
     let sample_rate = codec_params.sample_rate.ok_or("Unknown sample rate")?;

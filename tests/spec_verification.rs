@@ -717,3 +717,68 @@ fn tidal_native_playback_manifest_and_deezer_blowfish_decrypt_spec() {
     assert_eq!(dbd, Some(24));
     assert!(matches!(dman, TidalNativeManifest::DashXml { mpd_xml } if mpd_xml.contains("<MPD>")));
 }
+
+
+#[test]
+fn ytm_innertube_direct_stream_selector_and_local_addon_path_spec() {
+    use rechord_pc::integrations::youtube_music::{
+        cache_track_audio_locally, select_best_innertube_audio_format, sniff_audio_ext,
+    };
+
+    // 1. Magic-byte audio container sniffer
+    assert_eq!(sniff_audio_ext(b"fLaC\x00\x00\x00\x22", "m4a"), "flac");
+    assert_eq!(sniff_audio_ext(b"\x00\x00\x00\x20ftypM4A ", "flac"), "m4a");
+    assert_eq!(sniff_audio_ext(b"ID3\x04\x00\x00\x00\x00", "flac"), "mp3");
+    assert_eq!(sniff_audio_ext(b"OggS\x00\x02", "m4a"), "ogg");
+    assert_eq!(sniff_audio_ext(&[0x1A, 0x45, 0xDF, 0xA3, 0x9F], "m4a"), "webm");
+
+    // 2. Native InnerTube /youtubei/v1/player selector prefers audio/mp4 (Symphonia-native)
+    let player_json = serde_json::json!({
+        "playabilityStatus": { "status": "OK" },
+        "streamingData": {
+            "adaptiveFormats": [
+                { "itag": 251, "mimeType": "audio/webm; codecs=\"opus\"", "bitrate": 160000, "url": "https://rr1.googlevideo.com/opus" },
+                { "itag": 140, "mimeType": "audio/mp4; codecs=\"mp4a.40.2\"", "bitrate": 130000, "url": "https://rr1.googlevideo.com/aac" }
+            ]
+        }
+    });
+    assert_eq!(
+        select_best_innertube_audio_format(&player_json),
+        Some(("https://rr1.googlevideo.com/aac".into(), "m4a"))
+    );
+
+    // 3. cache_track_audio_locally returns an already-materialized local add-on file directly
+    //    (instead of attempting an HTTP GET on a local filesystem path!)
+    let tmp = std::env::temp_dir().join(format!("rechord_addon_local_test_{}.flac", std::process::id()));
+    let mut dummy = vec![0u8; 8192];
+    dummy[..4].copy_from_slice(b"fLaC");
+    std::fs::write(&tmp, &dummy).expect("write dummy flac");
+    let got = cache_track_audio_locally("", Some(tmp.to_str().unwrap()))
+        .expect("local add-on path must pass through directly");
+    assert_eq!(got, tmp);
+    let _ = std::fs::remove_file(&tmp);
+}
+
+
+#[test]
+fn bundled_tools_uac_free_validator_and_strict_lossless_ladders_spec() {
+    use rechord_pc::integrations::{deezer, qobuz, streaming};
+    use rechord_pc::platform::process_utils::validate_downloaded_tool_bytes;
+    use rechord_pc::storage::persistence::AppConfig;
+
+    // 1. Strict lossless config defaults false and enforces FLAC-only ladders when enabled
+    let cfg = AppConfig::default();
+    assert!(!cfg.strict_lossless_streaming);
+    assert_eq!(qobuz::format_id_ladder(true), &[27, 7, 6]);
+    assert_eq!(qobuz::format_id_ladder(false), &[27, 7, 6, 5]);
+    assert_eq!(streaming::tidal_quality_ladder(false), &["HI_RES_LOSSLESS", "LOSSLESS"]);
+    assert_eq!(streaming::tidal_quality_ladder(true), &["HI_RES_LOSSLESS", "LOSSLESS", "HIGH", "LOW"]);
+    assert_eq!(deezer::media_formats_json(true).as_array().unwrap().len(), 1);
+    assert_eq!(deezer::media_formats_json(false).as_array().unwrap().len(), 3);
+
+    // 2. UAC-free tool binary validator checks magic bytes & rejects HTML/truncated payloads
+    assert!(validate_downloaded_tool_bytes(b"MZ\x90\x00", 18_000_000, true).is_ok());
+    assert!(validate_downloaded_tool_bytes(b"<html>404", 18_000_000, true).is_err());
+    assert!(validate_downloaded_tool_bytes(b"MZ\x90\x00", 512, true).is_err());
+    assert!(validate_downloaded_tool_bytes(b"\x7fELF\x02\x01", 15_000_000, false).is_ok());
+}

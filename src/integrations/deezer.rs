@@ -202,16 +202,27 @@ fn extract_sng_id_str(obj: &Value) -> Option<String> {
         .filter(|s| !s.trim().is_empty())
 }
 
-fn fetch_media_for_token(license_token: &str, track_token: &str, sng_id: &str) -> Result<DeezerResolvedMedia, String> {
+/// Returns the requested Deezer media formats (`FLAC` only when `strict_lossless` is true).
+pub fn media_formats_json(strict_lossless: bool) -> Value {
+    if strict_lossless {
+        serde_json::json!([
+            { "cipher": "BF_CBC_STRIPE", "format": "FLAC" }
+        ])
+    } else {
+        serde_json::json!([
+            { "cipher": "BF_CBC_STRIPE", "format": "FLAC" },
+            { "cipher": "BF_CBC_STRIPE", "format": "MP3_320" },
+            { "cipher": "BF_CBC_STRIPE", "format": "MP3_128" }
+        ])
+    }
+}
+
+fn fetch_media_for_token(license_token: &str, track_token: &str, sng_id: &str, strict_lossless: bool) -> Result<DeezerResolvedMedia, String> {
     let media_req = serde_json::json!({
         "license_token": license_token,
         "media": [{
             "type": "FULL",
-            "formats": [
-                { "cipher": "BF_CBC_STRIPE", "format": "FLAC" },
-                { "cipher": "BF_CBC_STRIPE", "format": "MP3_320" },
-                { "cipher": "BF_CBC_STRIPE", "format": "MP3_128" }
-            ]
+            "formats": media_formats_json(strict_lossless)
         }],
         "track_tokens": [track_token]
     });
@@ -250,7 +261,11 @@ fn fetch_media_for_token(license_token: &str, track_token: &str, sng_id: &str) -
 /// Resolves an authenticated Deezer media URL using a session-bound `arl` + `sid` cookie pair
 /// (preserving the `sid` issued by `deezer.getUserData` so `checkForm` succeeds!) and supports
 /// regional `FALLBACK` track editions automatically.
-pub fn resolve_track_media(track_id: &str, raw_arl: &str, _api_token: &str) -> Result<DeezerResolvedMedia, String> {
+pub fn resolve_track_media(track_id: &str, raw_arl: &str, api_token: &str) -> Result<DeezerResolvedMedia, String> {
+    resolve_track_media_with_policy(track_id, raw_arl, api_token, false)
+}
+
+pub fn resolve_track_media_with_policy(track_id: &str, raw_arl: &str, _api_token: &str, strict_lossless: bool) -> Result<DeezerResolvedMedia, String> {
     let arl = normalize_arl(raw_arl)
         .ok_or_else(|| "Deezer ARL session missing or invalid — sign in again in Sources & Add-ons.".to_string())?;
 
@@ -351,7 +366,7 @@ pub fn resolve_track_media(track_id: &str, raw_arl: &str, _api_token: &str) -> R
 
     let mut last_err = String::new();
     for (tt, eff_id) in candidates {
-        match fetch_media_for_token(&license_token, &tt, &eff_id) {
+        match fetch_media_for_token(&license_token, &tt, &eff_id, strict_lossless) {
             Ok(media) => return Ok(media),
             Err(e) => last_err = e,
         }
@@ -369,8 +384,8 @@ pub fn resolve_track_stream_url(track_id: &str, arl: &str, api_token: &str) -> R
     Ok((m.url, m.is_lossless))
 }
 
-fn fetch_and_decrypt_deezer_bytes(track_id: &str, arl: &str, api_token: &str) -> Result<(Vec<u8>, bool), String> {
-    let media = resolve_track_media(track_id, arl, api_token)?;
+fn fetch_and_decrypt_deezer_bytes(track_id: &str, arl: &str, api_token: &str, strict_lossless: bool) -> Result<(Vec<u8>, bool), String> {
+    let media = resolve_track_media_with_policy(track_id, arl, api_token, strict_lossless)?;
     let mut reader = ureq::get(&media.url)
         .timeout(Duration::from_secs(60))
         .set("User-Agent", DEEZER_UA)
@@ -397,14 +412,25 @@ pub fn stream_track_to_cache(
     api_token: &str,
     cache_dir: &Path,
 ) -> Result<PathBuf, String> {
+    stream_track_to_cache_with_policy(item, arl, api_token, cache_dir, false)
+}
+
+pub fn stream_track_to_cache_with_policy(
+    item: &DeezerTrack,
+    arl: &str,
+    api_token: &str,
+    cache_dir: &Path,
+    strict_lossless: bool,
+) -> Result<PathBuf, String> {
     std::fs::create_dir_all(cache_dir).map_err(|e| format!("Cannot create cache folder: {e}"))?;
-    for ext in ["flac", "mp3"] {
+    let exts: &[&str] = if strict_lossless { &["flac"] } else { &["flac", "mp3"] };
+    for &ext in exts {
         let existing = cache_dir.join(format!("deezer_{}.{ext}", item.id));
         if existing.is_file() && existing.metadata().map(|m| m.len() > 16_000).unwrap_or(false) {
             return Ok(existing);
         }
     }
-    let (bytes, is_lossless) = fetch_and_decrypt_deezer_bytes(&item.id, arl, api_token)?;
+    let (bytes, is_lossless) = fetch_and_decrypt_deezer_bytes(&item.id, arl, api_token, strict_lossless)?;
     let ext = if is_lossless || bytes.starts_with(b"fLaC") { "flac" } else { "mp3" };
     let dest = cache_dir.join(format!("deezer_{}.{ext}", item.id));
     std::fs::write(&dest, &bytes).map_err(|e| format!("Cannot write Deezer cache file: {e}"))?;
@@ -420,7 +446,17 @@ pub fn download_track_to_flac(
     api_token: &str,
     dest_dir: &Path,
 ) -> Result<PathBuf, String> {
-    let (bytes, is_lossless) = fetch_and_decrypt_deezer_bytes(&item.id, arl, api_token)?;
+    download_track_to_flac_with_policy(item, arl, api_token, dest_dir, false)
+}
+
+pub fn download_track_to_flac_with_policy(
+    item: &DeezerTrack,
+    arl: &str,
+    api_token: &str,
+    dest_dir: &Path,
+    strict_lossless: bool,
+) -> Result<PathBuf, String> {
+    let (bytes, is_lossless) = fetch_and_decrypt_deezer_bytes(&item.id, arl, api_token, strict_lossless)?;
     std::fs::create_dir_all(dest_dir).map_err(|e| format!("Cannot create downloads folder: {e}"))?;
     let raw_ext = if is_lossless || bytes.starts_with(b"fLaC") { "flac" } else { "mp3" };
     let tmp = dest_dir.join(format!(".deezer_dl_{}_{}.{raw_ext}", item.id, std::process::id()));

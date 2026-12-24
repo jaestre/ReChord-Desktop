@@ -1,13 +1,18 @@
-# Merge Guide — `ReChord-Desktop v1.18` (Native TIDAL Streaming/FLAC Download + Deezer Session-Bound `sid` & Blowfish-CBC Decryption)
+# Merge Guide — `ReChord-Desktop v1.18` (Portable ZIP + Windows Installer + Automated Dependency Updates + Strict Lossless/24-bit Mode)
 
-Built **directly on top of `ReChord-Desktop-main.zip` (29,913,540 bytes)** with **zero `Cargo.toml` / `Cargo.lock` changes**.
-Only **5 Rust files** (`src/integrations/deezer.rs`, `src/integrations/streaming.rs`, `src/addons/mod.rs`, `src/main.rs`, `tests/spec_verification.rs`) + `MERGE_GUIDE.md` changed; every other file is **100% byte-identical**.
+Built directly on top of `ReChord-Desktop-v1.18-StreamPlaybackFix-Verified.zip` with **zero `Cargo.toml` / `Cargo.lock` changes**.
 
-## Summary of Fixes
-1. **Native TIDAL Streaming & FLAC Downloads Without Any External Vercel Add-on (`src/integrations/streaming.rs`, `src/main.rs`, `src/addons/mod.rs`):**
-   - Added `tidal_native_download_to()` and `parse_tidal_playback_manifest()` calling `https://api.tidal.com/v1/tracks/{id}/playbackinfopostpaywall` with the user's DPAPI Bearer token + `countryCode` (e.g. `AR`), handling both `application/vnd.tidal.bts` (direct FLAC/M4A URL) and `application/dash+xml` (DASH MPD segment download + FFmpeg unwrap), with automatic HTTP 401 `refresh_token` renewal.
-   - Updated `s_act.tidal_stream`, `s_act.tidal_play_next`, `s_act.tidal_download`, and `AddonRegistry::resolve_hires_stream` to dispatch directly to `tidal_native_download_to()` whenever no external add-on URL is configured (eliminating `"Add-on download failed: There are no add-ons loaded. Please load an add-on file"`).
-2. **Deezer Argentina / Regional Track Resolution + Blowfish-CBC (`BF_CBC_STRIPE`) Decryption (`src/integrations/deezer.rs`, `src/main.rs`, `src/addons/mod.rs`):**
-   - Fixed `resolve_track_media()` to capture the `sid` cookie from `deezer.getUserData`'s `Set-Cookie` headers and send `Cookie: arl=...; sid=...` on `song.getData` and `deezer.pageTrack` (Deezer rejects `checkForm` when the matching `sid` cookie is omitted).
-   - Added automatic `FALLBACK.TRACK_TOKEN` + `FALLBACK.SNG_ID` handling for regional catalog editions (e.g. Argentina accounts).
-   - Implemented pure-Rust standard Blowfish-CBC (`BF_CBC_STRIPE`) decryption (verified against Bruce Schneier's official test vector) so downloaded/streamed Deezer tracks decrypt cleanly to valid FLAC/MP3 before playback or FFmpeg FLAC tagging (`{artist_name} - {track_title}{track_explicit}.flac` + album art + synced lyrics).
+## Summary of Changes
+1. **Automated Portable ZIP + Windows Installer + Latest Tools on Every GitHub Release (`.github/workflows/release.yml`, `installer/ReChord.iss`, `scripts/package_windows.ps1`, `.github/dependabot.yml`):**
+   - On every pushed tag (`v*`) or manual `workflow_dispatch`, GitHub Actions builds `rechord.exe`, downloads the **latest** static Windows `ffmpeg.exe` + `ffprobe.exe` (GPL v3 from `BtbN/FFmpeg-Builds`), latest `yt-dlp.exe`, and latest `deno.exe` (JS runtime for YouTube JS challenges) into `bin\`, and publishes:
+     - `ReChord-PC-<tag>-Windows-Portable.zip` (zero-install portable bundle with `portable.txt` + `bin\`)
+     - `ReChord-PC-<tag>-Windows-Setup.exe` (Inno Setup 6 Windows installer preserving `%APPDATA%\ReChord` across upgrades)
+     - `ReChord-PC-<tag>.exe` (backward-compatible standalone executable)
+   - Added `.github/dependabot.yml` for weekly Cargo (`/` and `/server`) and GitHub Actions dependency update PRs.
+   - Added `scripts/package_windows.ps1` to generate the exact same Portable ZIP + Installer locally on Windows with one command.
+2. **UAC-Free In-App `yt-dlp` Auto-Updater & Bundled Tool Precedence (`src/platform/process_utils.rs`, `src/ui/settings_view.rs`, `src/main.rs`):**
+   - `resolve_tool_with_origin()` checks writable `<data_root>/bin/` **first** (so updates work even when installed inside `C:\Program Files\ReChord PC\`), then `<exe_dir>/bin/`, then system `PATH`.
+   - `hidden_command("yt-dlp")` automatically prepends bundled `bin\` folders onto the child's `PATH` so `yt-dlp` finds bundled `deno.exe` and `ffmpeg.exe` without touching system `PATH`.
+   - Added a **Bundled Streaming Tools & Updates** card in **Settings** showing live readiness for `FFmpeg`, `FFprobe`, `yt-dlp`, and `Deno / QuickJS`, plus a one-click **`Update yt-dlp Now (No UAC)`** button.
+3. **Strict Lossless / 24-bit Hi-Res Only Option (`src/storage/persistence.rs`, `src/integrations/qobuz.rs`, `src/integrations/deezer.rs`, `src/integrations/streaming.rs`, `src/ui/settings_view.rs`, `src/main.rs`):**
+   - Added `AppConfig::strict_lossless_streaming` and a Settings checkbox so users can lock TIDAL (`HI_RES_LOSSLESS` 24-bit → `LOSSLESS` 16-bit), Qobuz (`format_id` `27 → 7 → 6` 24-bit/192k → 24-bit/96k → 16-bit/44.1k), and Deezer (`FLAC` only) to strictly lossless streams with zero silent MP3/AAC fallback.

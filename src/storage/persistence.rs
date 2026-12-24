@@ -124,6 +124,10 @@ pub struct AppConfig {
     pub prefer_exclusive_usb: bool,
     #[serde(default = "default_true")]
     pub release_exclusive_on_pause: bool,
+    /// When true, TIDAL, Qobuz, and Deezer streams stay strictly lossless (16-bit / 24-bit FLAC)
+    /// and refuse silent fallback to lossy MP3/AAC renditions.
+    #[serde(default)]
+    pub strict_lossless_streaming: bool,
     pub per_dac_volume: HashMap<String, f32>,
     pub dac_lead_in_silence_ms: u32,
     #[serde(default)]
@@ -265,7 +269,7 @@ fn default_display_name() -> String { "ReChord Listener".into() }
 impl Default for AppConfig {
     fn default() -> Self {
         Self {
-            active_device_id: None, wasapi_exclusive_enabled: true, prefer_exclusive_usb: true, release_exclusive_on_pause: true,
+            active_device_id: None, wasapi_exclusive_enabled: true, prefer_exclusive_usb: true, release_exclusive_on_pause: true, strict_lossless_streaming: false,
             per_dac_volume: HashMap::new(), dac_lead_in_silence_ms: 400,
             dsd_transition_mode: crate::audio::dsd::DsdTransitionMode::HybridSmart,
             dsd_lpf_cutoff: crate::audio::dsd::DsdLowPassCutoff::Hz30k,

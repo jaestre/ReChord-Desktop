@@ -138,7 +138,7 @@ impl PlayerController {
         let _ = self.events_tx.send(PlaybackEvent::TrackChanged(track.clone()));
         let needs_resolve = track.file_path.as_deref().map(|p| p.is_empty() || !std::path::Path::new(p).exists()).unwrap_or(true);
         if needs_resolve {
-            if track.youtube_video_id.is_some() || track.id.starts_with("ytm::") || track.id.starts_with("tidal::") || track.id.starts_with("spotify::") {
+            if track.youtube_video_id.is_some() || track.id.starts_with("ytm::") || track.id.starts_with("tidal::") || track.id.starts_with("qobuz::") || track.id.starts_with("deezer::") || track.id.starts_with("spotify::") {
                 let _ = self.events_tx.send(PlaybackEvent::NeedsStreamResolve { queue_index: index, track });
             } else {
                 self.is_playing = false;

@@ -3759,3 +3759,16 @@ The output is `target\release\rechord.exe`.
 - Release artifact: `ReChord-PC-v1.18.exe` (28,873,728 bytes, SHA-256 `AF908C4CE4810F995E9B8E53C9894B52DC4BABBE166CB2A57DB7201DBC77EEBD`; not committed, `*.exe` gitignored). `ReChord-PC-v1.17.exe` and `ReChord-PC-v1.16.exe` retained.
 - **End task:** pruned `target/debug` and `target/tmp`; `target/release` retained (live build generation only); `target` now holds `release`, `.rustc_info.json`, `CACHEDIR.TAG`.
 
+## PortableBundle + Installer + AutoUpdate merge (2026-12-25, v1.18 rebuild)
+
+- Merged `ReChord-Desktop-v1.18-PortableBundle-Installer-AutoUpdate` and deleted the temporary tree. Sub built on the current `main` (plus its `StreamPlaybackFix` base); this time `src/audio/wasapi_engine.rs` had a real content change and was adopted (see below).
+- **CI packaging on every `v*` tag** (`.github/workflows/release.yml` +119, `installer/ReChord.iss`, `scripts/package_windows.ps1`, `.github/dependabot.yml`): GitHub Actions builds `rechord.exe`, fetches the latest static Windows `ffmpeg.exe`/`ffprobe.exe` (BtbN GPL v3), `yt-dlp.exe` and `deno.exe` into `bin\`, and publishes `ReChord-PC-<tag>-Windows-Portable.zip` (portable bundle with `portable.txt` + `bin\`), `ReChord-PC-<tag>-Windows-Setup.exe` (Inno Setup 6, preserves `%APPDATA%\ReChord` across upgrades) and `ReChord-PC-<tag>.exe`. Dependabot weekly Cargo + Actions update PRs. `scripts/package_windows.ps1` produces the same ZIP + installer locally.
+- **UAC-free in-app `yt-dlp` auto-updater** (`src/platform/process_utils.rs` +287/−44, `src/ui/settings_view.rs` +119, `src/main.rs`): `resolve_tool_with_origin()` checks writable `<data_root>/bin/` first (works even under `C:\Program Files\ReChord PC\`), then `<exe_dir>/bin/`, then `PATH`; `hidden_command()` prepends bundled `bin\` folders to the child `PATH`; new **Bundled Streaming Tools & Updates** card in Settings with live readiness for FFmpeg, FFprobe, yt-dlp and Deno/QuickJS plus a one-click **Update yt-dlp Now (No UAC)** button.
+- **Strict Lossless / 24-bit Hi-Res only mode** (`src/storage/persistence.rs` +74, `src/integrations/qobuz.rs` +31, `deezer.rs` +49, `streaming.rs` +49, `settings_view.rs`, `main.rs`): `AppConfig::strict_lossless_streaming` + Settings checkbox locks TIDAL (`HI_RES_LOSSLESS` 24-bit → `LOSSLESS` 16-bit), Qobuz (`format_id` 27 → 7 → 6) and Deezer (FLAC) to strictly lossless streams with zero silent MP3/AAC fallback.
+- **Stream playback fixes** (from the sub's `StreamPlaybackFix-Verified` base): `src/audio/wasapi_engine.rs` probe retry with an empty `Hint` when extension-based probing fails (+8/−1); `src/audio/player_controller.rs` (+1/−1); `src/integrations/youtube_music.rs` (+359/−16).
+- `tests/spec_verification.rs` +65 (3 new specs).
+- Fixes applied during merge: none (sub compiled as delivered).
+- `cargo test --all-targets`: **65 tests passed**. `cargo build --release`: success.
+- Release artifact: `ReChord-PC-v1.18.exe` (28,885,504 bytes, SHA-256 `DC4D8D113E78119B486E607CB9A8E6314A1A3382A08759AD1D714BD8629AAB06`; not committed, `*.exe` gitignored). `ReChord-PC-v1.17.exe` and `ReChord-PC-v1.16.exe` retained.
+- **End task:** pruned `target/debug` and `target/tmp`; `target/release` retained (live build generation only); `target` now holds `release`, `.rustc_info.json`, `CACHEDIR.TAG`.
+

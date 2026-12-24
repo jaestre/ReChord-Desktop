@@ -1183,37 +1183,380 @@ pub fn prebuffer_video_stream(
     else { Err("prebuffer produced no data".into()) }
 }
 
+/// Sniffs real audio container magic bytes so Symphonia always receives the matching file extension.
+pub fn sniff_audio_ext(head: &[u8], fallback: &'static str) -> &'static str {
+    if head.len() >= 4 && &head[..4] == b"fLaC" {
+        return "flac";
+    }
+    if head.len() >= 12 && &head[4..8] == b"ftyp" {
+        return "m4a";
+    }
+    if head.len() >= 4 && &head[..4] == b"OggS" {
+        return "ogg";
+    }
+    if head.len() >= 4 && head[..4] == [0x1A, 0x45, 0xDF, 0xA3] {
+        return "webm";
+    }
+    if head.len() >= 3 && &head[..3] == b"ID3" {
+        return "mp3";
+    }
+    if head.len() >= 2 && head[0] == 0xFF && (head[1] & 0xE0) == 0xE0 {
+        return "mp3";
+    }
+    if head.len() >= 12 && &head[..4] == b"RIFF" && &head[8..12] == b"WAVE" {
+        return "wav";
+    }
+    fallback
+}
+
+/// Pure selector: picks the best direct-URL audio format from a YouTube InnerTube
+/// `/youtubei/v1/player` JSON response (prefers Symphonia-native `audio/mp4` AAC first,
+/// then `audio/webm` Opus, sorted by bitrate descending).
+pub fn select_best_innertube_audio_format(val: &Value) -> Option<(String, &'static str)> {
+    let status = val
+        .pointer("/playabilityStatus/status")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    if !status.is_empty() && !status.eq_ignore_ascii_case("OK") {
+        return None;
+    }
+    let adaptive = val
+        .pointer("/streamingData/adaptiveFormats")
+        .and_then(Value::as_array);
+    let legacy = val.pointer("/streamingData/formats").and_then(Value::as_array);
+
+    let mut best: Option<(i64, String, &'static str)> = None;
+    for arr in [adaptive, legacy].into_iter().flatten() {
+        for fmt in arr {
+            let Some(url) = fmt
+                .get("url")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|u| u.starts_with("http"))
+            else {
+                continue;
+            };
+            let mime = fmt
+                .get("mimeType")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_ascii_lowercase();
+            let is_audio_only = mime.starts_with("audio/");
+            if !is_audio_only && adaptive.is_some() {
+                continue;
+            }
+            let bitrate = fmt
+                .get("averageBitrate")
+                .or_else(|| fmt.get("bitrate"))
+                .and_then(Value::as_i64)
+                .unwrap_or(0);
+            let is_mp4 = mime.contains("audio/mp4") || mime.contains("mp4a");
+            let ext: &'static str = if is_mp4 {
+                "m4a"
+            } else if mime.contains("webm") {
+                "webm"
+            } else if mime.contains("ogg") {
+                "ogg"
+            } else {
+                "m4a"
+            };
+            // Strongly prefer audio-only AAC-in-MP4 (100% native Symphonia decode, instant seek).
+            let score = (if is_audio_only { 10_000_000 } else { 0 })
+                + (if is_mp4 { 2_000_000 } else { 0 })
+                + bitrate;
+            if best.as_ref().map_or(true, |(bs, _, _)| score > *bs) {
+                best = Some((score, url.to_string(), ext));
+            }
+        }
+    }
+    best.map(|(_, u, ext)| (u, ext))
+}
+
+/// Pure-Rust native YouTube Music audio stream resolver & downloader (zero `yt-dlp.exe` required!).
+/// Queries InnerTube `/youtubei/v1/player` with direct-URL mobile/VR clients (`ANDROID_VR`, `IOS`,
+/// `ANDROID_MUSIC`, `ANDROID`) and streams directly into `cache_dir/{safe_id}.{ext}`.
+fn download_ytm_innertube_to_cache(
+    video_id: &str,
+    safe_id: &str,
+    cache_dir: &Path,
+) -> Result<PathBuf, String> {
+    struct ClientSpec {
+        name: &'static str,
+        version: &'static str,
+        ua: &'static str,
+        client_id_hdr: &'static str,
+        ctx: Value,
+    }
+    let clients = [
+        ClientSpec {
+            name: "ANDROID_VR",
+            version: "1.60.19",
+            ua: "com.google.android.apps.youtube.vr.oculus/1.60.19 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip",
+            client_id_hdr: "28",
+            ctx: json!({
+                "clientName": "ANDROID_VR",
+                "clientVersion": "1.60.19",
+                "deviceMake": "Oculus",
+                "deviceModel": "Quest 3",
+                "osName": "Android",
+                "osVersion": "12L",
+                "androidSdkVersion": 32,
+                "hl": "en",
+                "gl": "US"
+            }),
+        },
+        ClientSpec {
+            name: "IOS",
+            version: "20.10.4",
+            ua: "com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)",
+            client_id_hdr: "5",
+            ctx: json!({
+                "clientName": "IOS",
+                "clientVersion": "20.10.4",
+                "deviceMake": "Apple",
+                "deviceModel": "iPhone16,2",
+                "osName": "iPhone",
+                "osVersion": "18.3.2.22D82",
+                "hl": "en",
+                "gl": "US"
+            }),
+        },
+        ClientSpec {
+            name: "ANDROID_MUSIC",
+            version: "8.10.52",
+            ua: "com.google.android.apps.youtube.music/8.10.52 (Linux; U; Android 14; Pixel 8 Pro Build/UQ1A.240205.004) gzip",
+            client_id_hdr: "21",
+            ctx: json!({
+                "clientName": "ANDROID_MUSIC",
+                "clientVersion": "8.10.52",
+                "deviceMake": "Google",
+                "deviceModel": "Pixel 8 Pro",
+                "osName": "Android",
+                "osVersion": "14",
+                "androidSdkVersion": 34,
+                "hl": "en",
+                "gl": "US"
+            }),
+        },
+        ClientSpec {
+            name: "ANDROID",
+            version: "20.10.38",
+            ua: "com.google.android.youtube/20.10.38 (Linux; U; Android 15; Pixel 9 Pro) gzip",
+            client_id_hdr: "3",
+            ctx: json!({
+                "clientName": "ANDROID",
+                "clientVersion": "20.10.38",
+                "deviceMake": "Google",
+                "deviceModel": "Pixel 9 Pro",
+                "osName": "Android",
+                "osVersion": "15",
+                "androidSdkVersion": 35,
+                "hl": "en",
+                "gl": "US"
+            }),
+        },
+    ];
+
+    let mut last_err = String::new();
+    for cli in &clients {
+        let body = json!({
+            "context": { "client": cli.ctx },
+            "videoId": video_id,
+            "contentCheckOk": true,
+            "racyCheckOk": true
+        });
+        let player_resp = ytm_agent()
+            .post("https://www.youtube.com/youtubei/v1/player?prettyPrint=false")
+            .set("User-Agent", cli.ua)
+            .set("X-YouTube-Client-Name", cli.client_id_hdr)
+            .set("X-YouTube-Client-Version", cli.version)
+            .set("Origin", "https://www.youtube.com")
+            .send_json(body);
+        let Ok(resp) = player_resp else {
+            last_err = format!("InnerTube {} request failed", cli.name);
+            continue;
+        };
+        let Ok(val) = resp.into_json::<Value>() else {
+            last_err = format!("InnerTube {} invalid JSON", cli.name);
+            continue;
+        };
+        let Some((audio_url, ext_hint)) = select_best_innertube_audio_format(&val) else {
+            let reason = val
+                .pointer("/playabilityStatus/reason")
+                .and_then(Value::as_str)
+                .unwrap_or("no direct audio stream");
+            last_err = format!("InnerTube {}: {reason}", cli.name);
+            continue;
+        };
+
+        let part = cache_dir.join(format!("{safe_id}_{}.part", std::process::id()));
+        match ytm_agent()
+            .get(&audio_url)
+            .set("User-Agent", cli.ua)
+            .set("Accept", "*/*")
+            .call()
+        {
+            Ok(audio_resp) => {
+                let mut reader = audio_resp.into_reader();
+                let write_res = std::fs::File::create(&part)
+                    .and_then(|mut f| std::io::copy(&mut reader, &mut f));
+                match write_res {
+                    Ok(n) if n > 4096 => {
+                        let mut hdr = [0u8; 16];
+                        let n_hdr = std::fs::File::open(&part)
+                            .and_then(|mut f| std::io::Read::read(&mut f, &mut hdr))
+                            .unwrap_or(0);
+                        let true_ext = sniff_audio_ext(&hdr[..n_hdr], ext_hint);
+                        let dest = cache_dir.join(format!("{safe_id}.{true_ext}"));
+                        let _ = std::fs::remove_file(&dest);
+                        if std::fs::rename(&part, &dest).is_ok() {
+                            return Ok(dest);
+                        }
+                        if std::fs::copy(&part, &dest).is_ok() {
+                            let _ = std::fs::remove_file(&part);
+                            return Ok(dest);
+                        }
+                        let _ = std::fs::remove_file(&part);
+                    }
+                    Ok(_) => {
+                        let _ = std::fs::remove_file(&part);
+                        last_err = format!("InnerTube {} returned truncated audio", cli.name);
+                    }
+                    Err(e) => {
+                        let _ = std::fs::remove_file(&part);
+                        last_err = format!("InnerTube {} write failed: {e}", cli.name);
+                    }
+                }
+            }
+            Err(e) => {
+                last_err = format!("InnerTube {} stream fetch failed: {e}", cli.name);
+            }
+        }
+    }
+    Err(if last_err.is_empty() {
+        "Native YouTube InnerTube resolver found no direct audio stream.".into()
+    } else {
+        last_err
+    })
+}
+
 pub fn cache_track_audio_locally(video_id: &str, addon_stream_url: Option<&str>) -> Result<PathBuf, String> {
     let cache_dir = data_root_dir().join("cache");
     std::fs::create_dir_all(&cache_dir).map_err(|e| e.to_string())?;
-    let safe_id: String = video_id.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_').collect();
-    if safe_id.is_empty() { return Err("Invalid video ID for caching.".into()); }
-    if let Some(url) = addon_stream_url {
-        let dest = cache_dir.join(format!("{safe_id}.flac"));
-        if dest.exists() && dest.metadata().map(|m| m.len() > 4096).unwrap_or(false) { return Ok(dest); }
-        let part = cache_dir.join(format!("{safe_id}.flac.part"));
-        let mut reader = ytm_agent().get(url).set("User-Agent", "ReChord-PC/1.0.8").call().map_err(|e| format!("Addon download failed: {e}"))?.into_reader();
-        if let Err(e) = std::fs::File::create(&part).and_then(|mut f| std::io::copy(&mut reader, &mut f)) { let _ = std::fs::remove_file(&part); return Err(e.to_string()); }
-        std::fs::rename(&part, &dest).map_err(|e| e.to_string())?;
+
+    // 1. Add-on path/URL fast path:
+    //    - If an add-on (TIDAL native/Vercel or Deezer) already materialized a local audio file,
+    //      return that file directly instead of attempting an HTTP GET on a local filesystem path!
+    //    - If it's an HTTP/HTTPS stream URL (e.g. Qobuz signed FLAC URL), download atomically and
+    //      save with the real container extension sniffed from magic bytes.
+    if let Some(raw) = addon_stream_url.map(str::trim).filter(|s| !s.is_empty()) {
+        if !raw.starts_with("http://") && !raw.starts_with("https://") {
+            let local_p = PathBuf::from(raw);
+            if local_p.is_file() && local_p.metadata().map(|m| m.len() > 4096).unwrap_or(false) {
+                return Ok(local_p);
+            }
+            return Err(format!("Add-on cached audio file missing or empty: {raw}"));
+        }
+        let safe_id: String = video_id
+            .chars()
+            .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+            .collect();
+        let stem = if safe_id.is_empty() {
+            format!("addon_{:016x}", {
+                use std::hash::{Hash, Hasher};
+                let mut h = std::collections::hash_map::DefaultHasher::new();
+                raw.hash(&mut h);
+                h.finish()
+            })
+        } else {
+            safe_id
+        };
+        for ext in ["flac", "m4a", "mp3", "ogg", "webm"] {
+            let existing = cache_dir.join(format!("{stem}.{ext}"));
+            if existing.is_file() && existing.metadata().map(|m| m.len() > 4096).unwrap_or(false) {
+                return Ok(existing);
+            }
+        }
+        let part = cache_dir.join(format!("{stem}_{}.part", std::process::id()));
+        let mut reader = ytm_agent()
+            .get(raw)
+            .set("User-Agent", "ReChord-PC/1.18")
+            .call()
+            .map_err(|e| format!("Add-on stream fetch failed: {e}"))?
+            .into_reader();
+        if let Err(e) = std::fs::File::create(&part).and_then(|mut f| std::io::copy(&mut reader, &mut f)) {
+            let _ = std::fs::remove_file(&part);
+            return Err(e.to_string());
+        }
+        let mut hdr = [0u8; 16];
+        let n_hdr = std::fs::File::open(&part)
+            .and_then(|mut f| std::io::Read::read(&mut f, &mut hdr))
+            .unwrap_or(0);
+        let true_ext = sniff_audio_ext(&hdr[..n_hdr], "flac");
+        let dest = cache_dir.join(format!("{stem}.{true_ext}"));
+        let _ = std::fs::remove_file(&dest);
+        if std::fs::rename(&part, &dest).is_err() {
+            std::fs::copy(&part, &dest).map_err(|e| e.to_string())?;
+            let _ = std::fs::remove_file(&part);
+        }
         return Ok(dest);
     }
-    for ext in ["m4a", "opus", "webm", "ogg", "mp3", "flac"] {
-        let p = cache_dir.join(format!("{safe_id}.{ext}"));
-        if p.exists() && p.metadata().map(|m| m.len() > 4096).unwrap_or(false) { return Ok(p); }
+
+    // 2. YouTube Music audio cache lookup
+    let safe_id: String = video_id
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+        .collect();
+    if safe_id.is_empty() {
+        return Err("Invalid video ID for caching.".into());
     }
+    for ext in ["m4a", "mp4", "opus", "webm", "ogg", "mp3", "flac"] {
+        let p = cache_dir.join(format!("{safe_id}.{ext}"));
+        if p.exists() && p.metadata().map(|m| m.len() > 4096).unwrap_or(false) {
+            return Ok(p);
+        }
+    }
+
+    // 3. Pure-Rust native InnerTube streaming FIRST (zero external yt-dlp.exe required!)
+    let native_err = match download_ytm_innertube_to_cache(video_id, &safe_id, &cache_dir) {
+        Ok(path) => return Ok(path),
+        Err(e) => e,
+    };
+
+    // 4. Optional yt-dlp fallback (only if native InnerTube couldn't resolve, e.g. age-restricted)
     let tpl = cache_dir.join(format!("{safe_id}.%(ext)s"));
     let output = hidden_command("yt-dlp")
-        .args(["-f", "bestaudio[ext=m4a]/bestaudio", "--concurrent-fragments", "4", "--http-chunk-size", "10M", "--no-playlist", "--no-warnings", "-o", tpl.to_str().unwrap_or("cached.%(ext)s"), &format!("https://music.youtube.com/watch?v={video_id}")])
+        .args([
+            "-f",
+            "bestaudio[ext=m4a]/bestaudio",
+            "--concurrent-fragments",
+            "4",
+            "--http-chunk-size",
+            "10M",
+            "--no-playlist",
+            "--no-warnings",
+            "-o",
+            tpl.to_str().unwrap_or("cached.%(ext)s"),
+            &format!("https://music.youtube.com/watch?v={video_id}"),
+        ])
         .output()
-        .map_err(|e| format!("Could not launch yt-dlp ({e}). Place yt-dlp.exe next to rechord.exe or on PATH."))?;
+        .map_err(|_| {
+            format!("YouTube Music stream unavailable ({native_err}). Optional fallback yt-dlp.exe was also not found.")
+        })?;
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
         let detail = stderr.lines().rev().find(|l| l.contains("ERROR")).unwrap_or("").trim();
-        return Err(if detail.is_empty() { "yt-dlp failed to fetch audio. Update yt-dlp (2026.x or newer) and try again.".into() } else { format!("yt-dlp failed: {detail} (update yt-dlp if this persists)") });
+        return Err(if detail.is_empty() {
+            format!("Stream fetch failed ({native_err}).")
+        } else {
+            format!("Stream fetch failed ({native_err}; yt-dlp: {detail})")
+        });
     }
     for ext in ["m4a", "opus", "webm", "ogg", "mp3", "flac", "mp4"] {
         let p = cache_dir.join(format!("{safe_id}.{ext}"));
-        if p.exists() && p.metadata().map(|m| m.len() > 4096).unwrap_or(false) { return Ok(p); }
+        if p.exists() && p.metadata().map(|m| m.len() > 4096).unwrap_or(false) {
+            return Ok(p);
+        }
     }
-    Err("yt-dlp finished but cached audio file was not found.".into())
+    Err("Audio stream finished but cached file was not found.".into())
 }

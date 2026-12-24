@@ -223,6 +223,7 @@ enum BgTaskResult {
  TidalAuthDone(Result<rechord_pc::integrations::streaming::TidalNativeSession, String>),
  DeezerAuthDone(Result<rechord_pc::integrations::deezer::DeezerSession, String>),
  SpotifyAuthDone(Result<String, String>),
+ ToolsUpdateDone(Result<String, String>),
  QobuzSearchDone(Result<Vec<rechord_pc::integrations::qobuz::QobuzTrack>, String>),
  QobuzStreamReady {
  item: rechord_pc::integrations::qobuz::QobuzTrack,
@@ -2763,7 +2764,8 @@ BgTaskResult::HostTrackResolved {
  }
 
  fn spawn_resolve_queued_track(&mut self, queue_index: usize, track: TrackEntry) {
- let tidal_base = rechord_pc::integrations::streaming::tidal_base_url(
+ let tidal_base = self.addons.effective_audio_addon_base_url(
+ &self.vault,
  &self.config.tidal_manifest_url,
  &self.config.tidal_addon_json,
  );
@@ -3165,7 +3167,8 @@ BgTaskResult::HostTrackResolved {
  fn spawn_play_ytm_item(&mut self, item: YtmSearchItem) {
  self.explore_ui.caching_video_id = Some(item.video_id.clone());
  self.search_ui.caching_video_id = Some(item.video_id.clone());
- let tidal_base = rechord_pc::integrations::streaming::tidal_base_url(
+ let tidal_base = self.addons.effective_audio_addon_base_url(
+ &self.vault,
  &self.config.tidal_manifest_url,
  &self.config.tidal_addon_json,
  );
@@ -3219,7 +3222,23 @@ BgTaskResult::HostTrackResolved {
  copyright: String::new(),
  share_url: String::new(),
  };
- if let Ok(dl) = rechord_pc::integrations::streaming::tidal_download_to(&tidal_base, &t_item, &cache_dir) {
+ let tidal_dl = if !tidal_base.trim().is_empty() {
+ rechord_pc::integrations::streaming::tidal_download_to(&tidal_base, &t_item, &cache_dir)
+ } else if addons_snap.is_account_addon_active(rechord_pc::addons::AccountProvider::Tidal, &vault_snap) {
+ rechord_pc::integrations::streaming::tidal_native_download_to(
+ &t_item,
+ &vault_snap.tidal_access_token,
+ &vault_snap.tidal_refresh_token,
+ &vault_snap.tidal_client_id,
+ &vault_snap.tidal_country_code,
+ &cache_dir,
+ true,
+ false,
+ )
+ } else {
+ Err("No active TIDAL source".into())
+ };
+ if let Ok(dl) = tidal_dl {
  let probed = rechord_pc::library::probe_audio_file(&dl.path, &format!("tidal::{opaque_id}"));
  let entry = TrackEntry {
  id: format!("tidal::{opaque_id}"),
@@ -3552,7 +3571,24 @@ BgTaskResult::HostTrackResolved {
  }
  }
  Err(e) => {
- self.search_ui.status_text = format!("Qobuz error: {e}");
+ let msg = format!("Qobuz error: {e}");
+ self.search_ui.status_text = msg.clone();
+ self.player.last_error = Some(msg);
+ }
+ }
+ }
+ BgTaskResult::ToolsUpdateDone(res) => {
+ self.settings_ui.updating_tools = false;
+ self.settings_ui.tools_status = Some(rechord_pc::platform::process_utils::detect_bundled_tools());
+ match res {
+ Ok(msg) => {
+ self.settings_ui.tools_update_notice = msg.clone();
+ self.settings_ui.status_notice = msg;
+ }
+ Err(e) => {
+ let msg = format!("Tool update failed: {e}");
+ self.settings_ui.tools_update_notice = msg.clone();
+ self.settings_ui.status_notice = msg;
  }
  }
  }
@@ -3583,7 +3619,9 @@ BgTaskResult::HostTrackResolved {
  }
  }
  Err(e) => {
- self.search_ui.status_text = format!("Deezer error: {e}");
+ let msg = format!("Deezer error: {e}");
+ self.search_ui.status_text = msg.clone();
+ self.player.last_error = Some(msg);
  }
  }
  }
@@ -3788,6 +3826,7 @@ BgTaskResult::HostTrackResolved {
  self.player.enqueue_next(track);
  self.search_ui.status_text = format!("Queued \"{}\" to play next.", item.title);
  } else {
+ self.video_engine.stop();
  self.player.play_queue(vec![track], 0);
  self.navigate_to(AppTab::NowPlaying);
  self.search_ui.status_text = if lossy_substitution {
@@ -3801,10 +3840,12 @@ BgTaskResult::HostTrackResolved {
  }
  }
  Err(e) => {
- self.search_ui.status_text = format!(
+ let msg = format!(
  "Add-on {} failed: {e}",
  if download_only { "download" } else { "stream" }
  );
+ self.search_ui.status_text = msg.clone();
+ self.player.last_error = Some(msg);
  }
  }
  }
@@ -5552,6 +5593,7 @@ impl eframe::App for ReChordApp {
  &self.config.tidal_addon_json,
  );
  let native_tidal = self.addons.is_account_addon_active(rechord_pc::addons::AccountProvider::Tidal, &self.vault);
+ let allow_lossy = !self.config.strict_lossless_streaming;
  let tok = self.vault.tidal_access_token.clone();
  let rtok = self.vault.tidal_refresh_token.clone();
  let cid = self.vault.tidal_client_id.clone();
@@ -5562,13 +5604,13 @@ impl eframe::App for ReChordApp {
  let dl_res = if !tidal_base.is_empty() {
  tidal_download_to(&tidal_base, &item_for_worker, &dest_dir).or_else(|e| {
  if native_tidal {
- rechord_pc::integrations::streaming::tidal_native_download_to(&item_for_worker, &tok, &rtok, &cid, &cc, &dest_dir, true, false)
+ rechord_pc::integrations::streaming::tidal_native_download_to(&item_for_worker, &tok, &rtok, &cid, &cc, &dest_dir, allow_lossy, false)
  } else {
  Err(e)
  }
  })
  } else if native_tidal {
- rechord_pc::integrations::streaming::tidal_native_download_to(&item_for_worker, &tok, &rtok, &cid, &cc, &dest_dir, true, false)
+ rechord_pc::integrations::streaming::tidal_native_download_to(&item_for_worker, &tok, &rtok, &cid, &cc, &dest_dir, allow_lossy, false)
  } else {
  Err("There are no add-ons loaded. Sign in to TIDAL or load an add-on in Sources & Add-ons.".into())
  };
@@ -5611,6 +5653,7 @@ impl eframe::App for ReChordApp {
  &self.config.tidal_addon_json,
  );
  let native_tidal = self.addons.is_account_addon_active(rechord_pc::addons::AccountProvider::Tidal, &self.vault);
+ let allow_lossy = !self.config.strict_lossless_streaming;
  let tok = self.vault.tidal_access_token.clone();
  let rtok = self.vault.tidal_refresh_token.clone();
  let cid = self.vault.tidal_client_id.clone();
@@ -5618,15 +5661,15 @@ impl eframe::App for ReChordApp {
  let dest_dir = data_root_dir().join("cache").join("tidal");
  thread::spawn(move || {
  let dl_res = if !tidal_base.is_empty() {
- tidal_download_to_policy(&tidal_base, &item, &dest_dir, true).or_else(|e| {
+ tidal_download_to_policy(&tidal_base, &item, &dest_dir, allow_lossy).or_else(|e| {
  if native_tidal {
- rechord_pc::integrations::streaming::tidal_native_download_to(&item, &tok, &rtok, &cid, &cc, &dest_dir, true, false)
+ rechord_pc::integrations::streaming::tidal_native_download_to(&item, &tok, &rtok, &cid, &cc, &dest_dir, allow_lossy, false)
  } else {
  Err(e)
  }
  })
  } else if native_tidal {
- rechord_pc::integrations::streaming::tidal_native_download_to(&item, &tok, &rtok, &cid, &cc, &dest_dir, true, false)
+ rechord_pc::integrations::streaming::tidal_native_download_to(&item, &tok, &rtok, &cid, &cc, &dest_dir, allow_lossy, false)
  } else {
  Err("There are no add-ons loaded. Sign in to TIDAL or load an add-on in Sources & Add-ons.".into())
  };
@@ -5652,16 +5695,35 @@ impl eframe::App for ReChordApp {
  let tok = self.vault.qobuz_user_auth_token.clone();
  let aid = self.vault.qobuz_app_id.clone();
  let asec = self.vault.qobuz_app_secret.clone();
+ let strict_lossless = self.config.strict_lossless_streaming;
  let cache_dir = data_root_dir().join("cache").join("qobuz_streams");
  thread::spawn(move || {
  let res = (|| -> Result<PathBuf, String> {
  std::fs::create_dir_all(&cache_dir).map_err(|e| e.to_string())?;
- let url = rechord_pc::integrations::qobuz::get_track_stream_url(&qitem.id, &tok, &aid, &asec)?;
- let dest = cache_dir.join(format!("qobuz_{}.flac", qitem.id));
- if !dest.is_file() {
- let mut reader = ureq::get(&url).timeout(std::time::Duration::from_secs(30)).call().map_err(|e| e.to_string())?.into_reader();
- let mut f = std::fs::File::create(&dest).map_err(|e| e.to_string())?;
- std::io::copy(&mut reader, &mut f).map_err(|e| e.to_string())?;
+ let exts: &[&str] = if strict_lossless { &["flac"] } else { &["flac", "mp3", "m4a"] };
+ for &ext in exts {
+ let existing = cache_dir.join(format!("qobuz_{}.{ext}", qitem.id));
+ if existing.is_file() && existing.metadata().map(|m| m.len() > 16_000).unwrap_or(false) {
+ return Ok(existing);
+ }
+ }
+ let url = rechord_pc::integrations::qobuz::get_track_stream_url_with_policy(&qitem.id, &tok, &aid, &asec, strict_lossless)?;
+ let part = cache_dir.join(format!("qobuz_{}_{}.part", qitem.id, std::process::id()));
+ let mut reader = ureq::get(&url).timeout(std::time::Duration::from_secs(45)).call().map_err(|e| e.to_string())?.into_reader();
+ if let Err(e) = std::fs::File::create(&part).and_then(|mut f| std::io::copy(&mut reader, &mut f)) {
+ let _ = std::fs::remove_file(&part);
+ return Err(e.to_string());
+ }
+ let mut hdr = [0u8; 16];
+ let n_hdr = std::fs::File::open(&part)
+ .and_then(|mut f| std::io::Read::read(&mut f, &mut hdr))
+ .unwrap_or(0);
+ let true_ext = rechord_pc::integrations::youtube_music::sniff_audio_ext(&hdr[..n_hdr], "flac");
+ let dest = cache_dir.join(format!("qobuz_{}.{true_ext}", qitem.id));
+ let _ = std::fs::remove_file(&dest);
+ if std::fs::rename(&part, &dest).is_err() {
+ std::fs::copy(&part, &dest).map_err(|e| e.to_string())?;
+ let _ = std::fs::remove_file(&part);
  }
  Ok(dest)
  })();
@@ -5678,9 +5740,10 @@ impl eframe::App for ReChordApp {
  let tok = self.vault.qobuz_user_auth_token.clone();
  let aid = self.vault.qobuz_app_id.clone();
  let asec = self.vault.qobuz_app_secret.clone();
+ let strict_lossless = self.config.strict_lossless_streaming;
  let dest_dir = self.config.effective_downloads_dir_for(&self.library.watched_folders);
  thread::spawn(move || {
- let res = rechord_pc::integrations::qobuz::download_track_to_flac(&qitem, &tok, &aid, &asec, &dest_dir);
+ let res = rechord_pc::integrations::qobuz::download_track_to_flac_with_policy(&qitem, &tok, &aid, &asec, &dest_dir, strict_lossless);
  let _ = tx.send(BgTaskResult::QobuzStreamReady { item: qitem, download_only: true, result: res });
  });
  }
@@ -5690,9 +5753,10 @@ impl eframe::App for ReChordApp {
  let tx = self.bg_tx.clone();
  let arl = self.vault.deezer_arl.clone();
  let api_tok = self.vault.deezer_api_token.clone();
+ let strict_lossless = self.config.strict_lossless_streaming;
  let cache_dir = data_root_dir().join("cache").join("deezer_streams");
  thread::spawn(move || {
- let res = rechord_pc::integrations::deezer::stream_track_to_cache(&ditem, &arl, &api_tok, &cache_dir);
+ let res = rechord_pc::integrations::deezer::stream_track_to_cache_with_policy(&ditem, &arl, &api_tok, &cache_dir, strict_lossless);
  let _ = tx.send(BgTaskResult::DeezerFileReady { item: ditem, download_only: false, result: res });
  });
  }
@@ -5705,9 +5769,10 @@ impl eframe::App for ReChordApp {
  let tx = self.bg_tx.clone();
  let arl = self.vault.deezer_arl.clone();
  let api_tok = self.vault.deezer_api_token.clone();
+ let strict_lossless = self.config.strict_lossless_streaming;
  let dest_dir = self.config.effective_downloads_dir_for(&self.library.watched_folders);
  thread::spawn(move || {
- let res = rechord_pc::integrations::deezer::download_track_to_flac(&ditem, &arl, &api_tok, &dest_dir);
+ let res = rechord_pc::integrations::deezer::download_track_to_flac_with_policy(&ditem, &arl, &api_tok, &dest_dir, strict_lossless);
  let _ = tx.send(BgTaskResult::DeezerFileReady { item: ditem, download_only: true, result: res });
  });
  }
@@ -5725,6 +5790,7 @@ impl eframe::App for ReChordApp {
  &self.config.tidal_addon_json,
  );
  let native_tidal = self.addons.is_account_addon_active(rechord_pc::addons::AccountProvider::Tidal, &self.vault);
+ let allow_lossy = !self.config.strict_lossless_streaming;
  let tok = self.vault.tidal_access_token.clone();
  let rtok = self.vault.tidal_refresh_token.clone();
  let cid = self.vault.tidal_client_id.clone();
@@ -5734,13 +5800,13 @@ impl eframe::App for ReChordApp {
  let dl_res = if !tidal_base.is_empty() {
  tidal_download_to(&tidal_base, &item, &dest_dir).or_else(|e| {
  if native_tidal {
- rechord_pc::integrations::streaming::tidal_native_download_to(&item, &tok, &rtok, &cid, &cc, &dest_dir, true, true)
+ rechord_pc::integrations::streaming::tidal_native_download_to(&item, &tok, &rtok, &cid, &cc, &dest_dir, allow_lossy, true)
  } else {
  Err(e)
  }
  })
  } else if native_tidal {
- rechord_pc::integrations::streaming::tidal_native_download_to(&item, &tok, &rtok, &cid, &cc, &dest_dir, true, true)
+ rechord_pc::integrations::streaming::tidal_native_download_to(&item, &tok, &rtok, &cid, &cc, &dest_dir, allow_lossy, true)
  } else {
  Err("There are no add-ons loaded. Sign in to TIDAL or load an add-on in Sources & Add-ons.".into())
  };
@@ -6682,6 +6748,13 @@ impl eframe::App for ReChordApp {
  let _ = tx.send(BgTaskResult::SpotifyAuthDone(res));
  });
  }
+ if s_act.update_streaming_tools {
+ let tx = self.bg_tx.clone();
+ thread::spawn(move || {
+ let res = rechord_pc::platform::process_utils::update_yt_dlp_uac_free();
+ let _ = tx.send(BgTaskResult::ToolsUpdateDone(res));
+ });
+ }
  if let Some(mobile) = s_act.apply_ui_mode {
  // Relaunch the UI only: the player, its queue and the current
  // song keep running untouched.
@@ -7319,8 +7392,23 @@ fn resolve_recommendation_audio(
  }
  }
  let addon_hit = addons.resolve_hires_stream(vault, title, artist, album, video_id);
- let url = addon_hit.as_ref().map(|(_, u)| u.as_str());
- let path = cache_track_audio_locally(video_id, url)?;
+ let (addon_label, addon_url) = match addon_hit {
+ Some((name, u)) => (Some(name), Some(u)),
+ None => (None, None),
+ };
+ let path = if let Some(ref u) = addon_url {
+ match cache_track_audio_locally(video_id, Some(u.as_str())) {
+ Ok(p) => p,
+ Err(_) if !video_id.trim().is_empty() => cache_track_audio_locally(video_id, None)?,
+ Err(e) => return Err(e),
+ }
+ } else {
+ cache_track_audio_locally(video_id, None)?
+ };
+ let src_label = match addon_label {
+ Some(name) => format!("Stream \u{00b7} {name}"),
+ None => "Stream \u{00b7} YouTube Music".into(),
+ };
  let item = YtmSearchItem { is_video: false,
  video_id: video_id.to_string(),
  title: title.to_string(),
@@ -7330,7 +7418,7 @@ fn resolve_recommendation_audio(
  duration_secs,
  thumbnail_url: cover_url,
  };
- Ok(item.to_track_entry(Some(path), "Recommended \u{00b7} YouTube Music"))
+ Ok(item.to_track_entry(Some(path), &src_label))
 }
 
 #[cfg(test)]

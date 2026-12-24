@@ -22,6 +22,10 @@ pub struct SettingsUiState {
     pub spotify_status: String,
     /// v1.07: pending Classic/Mobile choice (Apply safeguards the switch).
     pub pending_ui_mode: Option<bool>,
+    /// Cached availability of bundled/PATH streaming tools (`ffmpeg`, `ffprobe`, `yt-dlp`, `deno`).
+    pub tools_status: Option<crate::platform::process_utils::BundledToolsStatus>,
+    pub updating_tools: bool,
+    pub tools_update_notice: String,
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LinkServiceKind { Discord }
@@ -45,6 +49,8 @@ pub struct SettingsActions {
     pub open_addons_page: bool,
     pub link_spotify_browser: bool,
     pub finish_spotify_link: bool,
+    pub update_streaming_tools: bool,
+    pub refresh_tools_status: bool,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -276,6 +282,16 @@ pub fn show_settings_view(
                         actions.config_changed = true;
                     }
                 });
+            }
+            ui.add_space(4.0);
+            if ui
+                .checkbox(
+                    &mut config.strict_lossless_streaming,
+                    "Strict Lossless / 24-bit Hi-Res Only (TIDAL · Qobuz · Deezer — never fall back to MP3/AAC)",
+                )
+                .changed()
+            {
+                actions.config_changed = true;
             }
             ui.horizontal(|ui| {
                 ui.label("USB DAC Sample-Rate Switch Lead-in Silence:");
@@ -532,6 +548,64 @@ pub fn show_settings_view(
             if let Some(id) = move_down { if addons.move_addon_down(&id) { let _ = addons.save(); } }
             ui.add_space(4.0);
             if ui.button("Open full Add-ons manager").clicked() { actions.open_addons_page = true; }
+        });
+
+        ui.add_space(10.0);
+        settings_card(ui, "Bundled Streaming Tools & Updates", |ui| {
+            let status = *ui_state.tools_status.get_or_insert_with(crate::platform::process_utils::detect_bundled_tools);
+            ui.label(
+                egui::RichText::new("Portable ZIP and Windows Installer releases bundle FFmpeg, FFprobe, yt-dlp, and Deno in bin\\. Updates to yt-dlp install into your writable data\\bin\\ folder without UAC prompts.")
+                    .size(11.5)
+                    .color(theme_t.text_muted),
+            );
+            ui.add_space(6.0);
+            for (name, origin) in [
+                ("FFmpeg (24-bit DASH FLAC & Tagging)", status.ffmpeg),
+                ("FFprobe (Stream Metadata)", status.ffprobe),
+                ("yt-dlp (YouTube Fallback & Video)", status.yt_dlp),
+                ("JS Runtime (Deno / QuickJS)", status.js_runtime),
+            ] {
+                ui.horizontal(|ui| {
+                    ui.label(egui::RichText::new(name).size(12.0).color(theme_t.text_primary));
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let col = if origin.is_ready() {
+                            Color32::from_rgb(76, 214, 134)
+                        } else {
+                            Color32::from_rgb(245, 178, 72)
+                        };
+                        ui.label(egui::RichText::new(origin.label()).size(11.5).strong().color(col));
+                    });
+                });
+            }
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                let btn_lbl = if ui_state.updating_tools {
+                    "Updating yt-dlp..."
+                } else {
+                    "Update yt-dlp Now (No UAC)"
+                };
+                if ui
+                    .add_enabled(
+                        !ui_state.updating_tools,
+                        egui::Button::new(egui::RichText::new(btn_lbl).strong().color(theme_t.accent_ink))
+                            .fill(palette.accent)
+                            .corner_radius(CornerRadius::same(8)),
+                    )
+                    .clicked()
+                {
+                    ui_state.updating_tools = true;
+                    ui_state.tools_update_notice = "Downloading latest yt-dlp into data/bin...".into();
+                    actions.update_streaming_tools = true;
+                }
+                if ui.button("Re-check Tools").clicked() {
+                    ui_state.tools_status = Some(crate::platform::process_utils::detect_bundled_tools());
+                    actions.refresh_tools_status = true;
+                }
+            });
+            if !ui_state.tools_update_notice.is_empty() {
+                ui.add_space(4.0);
+                ui.label(egui::RichText::new(&ui_state.tools_update_notice).size(11.5).color(palette.accent_soft));
+            }
         });
     });
     actions

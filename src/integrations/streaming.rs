@@ -1845,6 +1845,15 @@ fn download_dash_segments_from_xml(mpd_xml: &str, out: &Path) -> Result<(), Stri
     Ok(())
 }
 
+/// Returns TIDAL's audio quality ladder (`HI_RES_LOSSLESS` 24-bit -> `LOSSLESS` 16-bit only when `allow_lossy` is false).
+pub fn tidal_quality_ladder(allow_lossy: bool) -> &'static [&'static str] {
+    if allow_lossy {
+        &["HI_RES_LOSSLESS", "LOSSLESS", "HIGH", "LOW"]
+    } else {
+        &["HI_RES_LOSSLESS", "LOSSLESS"]
+    }
+}
+
 /// Resolves and downloads/streams a TIDAL track natively using the signed-in user's PKCE
 /// Bearer access token (`api.tidal.com/v1/tracks/{id}/playbackinfopostpaywall`) — no external
 /// Vercel add-on required! Automatically retries with `refresh_token` on HTTP 401.
@@ -1864,11 +1873,7 @@ pub fn tidal_native_download_to(
         return Err("TIDAL PKCE access token missing — sign in to TIDAL in Sources & Add-ons.".into());
     }
     let cc = if country_code.trim().is_empty() { "US" } else { country_code.trim() };
-    let qualities: &[&str] = if allow_lossy {
-        &["HI_RES_LOSSLESS", "LOSSLESS", "HIGH", "LOW"]
-    } else {
-        &["HI_RES_LOSSLESS", "LOSSLESS", "HIGH"]
-    };
+    let qualities: &[&str] = tidal_quality_ladder(allow_lossy);
 
     let mut refreshed_once = false;
     let mut last_err = String::new();
@@ -1999,26 +2004,51 @@ pub fn tidal_native_download_to(
         let _ = std::fs::remove_file(&tmp_raw);
         res?
     } else if lossless {
-        // For DASH FLAC-in-MP4 containers, unwrap cleanly to a real .flac file so Symphonia plays it!
-        let is_raw_flac = std::fs::File::open(&tmp_raw)
-            .and_then(|mut f| {
-                let mut h = [0u8; 4];
-                f.read_exact(&mut h)?;
-                Ok(&h == b"fLaC")
-            })
-            .unwrap_or(false);
+        // For DASH FLAC-in-MP4 containers, unwrap to native `.flac` when ffmpeg is available;
+        // if ffmpeg is absent on the user's machine, save as `.m4a` so Symphonia's ISO-MP4 + FLAC
+        // demuxer still plays the lossless stream seamlessly!
+        let mut hdr = [0u8; 16];
+        let n_hdr = std::fs::File::open(&tmp_raw)
+            .and_then(|mut f| f.read(&mut hdr))
+            .unwrap_or(0);
+        let is_raw_flac = n_hdr >= 4 && &hdr[..4] == b"fLaC";
         if is_raw_flac {
             finalize_temp_file(&tmp_raw, &target_dest)?;
+            target_dest
         } else {
             let tmp_flac = unique_sibling_temp(&target_dest, "unwrapped");
-            let ext_res = extract_flac_with_ffmpeg(&tmp_raw, &tmp_flac, &codec);
-            let _ = std::fs::remove_file(&tmp_raw);
-            ext_res?;
-            finalize_temp_file(&tmp_flac, &target_dest)?;
+            if extract_flac_with_ffmpeg(&tmp_raw, &tmp_flac, &codec).is_ok() {
+                let _ = std::fs::remove_file(&tmp_raw);
+                finalize_temp_file(&tmp_flac, &target_dest)?;
+                target_dest
+            } else {
+                let _ = std::fs::remove_file(&tmp_flac);
+                let fallback_ext = crate::integrations::youtube_music::sniff_audio_ext(&hdr[..n_hdr], "m4a");
+                let fallback_dest = dest_dir.join(format!("tidal_{}.{fallback_ext}", item.opaque_id));
+                finalize_temp_file(&tmp_raw, &fallback_dest)?;
+                fallback_dest
+            }
         }
-        target_dest
     } else {
-        finalize_temp_file(&tmp_raw, &target_dest)?;
+        // For lossy M4A/DASH streams, remux with faststart when ffmpeg is present so Symphonia seeks cleanly.
+        let tmp_remux = unique_sibling_temp(&target_dest, "remux").with_extension("m4a");
+        let remux_ok = hidden_command("ffmpeg")
+            .args(["-y", "-hide_banner", "-loglevel", "error", "-i"])
+            .arg(&tmp_raw)
+            .args(["-map", "0:a:0", "-c:a", "copy", "-movflags", "+faststart", "-f", "mp4"])
+            .arg(&tmp_remux)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .map(|s| s.success() && tmp_remux.metadata().map(|m| m.len() > 4096).unwrap_or(false))
+            .unwrap_or(false);
+        if remux_ok {
+            let _ = std::fs::remove_file(&tmp_raw);
+            finalize_temp_file(&tmp_remux, &target_dest)?;
+        } else {
+            let _ = std::fs::remove_file(&tmp_remux);
+            finalize_temp_file(&tmp_raw, &target_dest)?;
+        }
         target_dest
     };
 

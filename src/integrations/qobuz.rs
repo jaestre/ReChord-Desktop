@@ -365,6 +365,13 @@ pub fn verify_user_auth_token(raw_token: &str, existing_app_id: &str, existing_a
     })
 }
 
+/// Returns the Qobuz `format_id` ladder:
+/// - Strict lossless (`true`): `[27, 7, 6]` (24-bit/192kHz -> 24-bit/96kHz -> 16-bit/44.1kHz FLAC only).
+/// - Standard (`false`): `[27, 7, 6, 5]` (adds MP3 320 fallback if FLAC is unavailable).
+pub fn format_id_ladder(strict_lossless: bool) -> &'static [u8] {
+    if strict_lossless { &[27, 7, 6] } else { &[27, 7, 6, 5] }
+}
+
 /// Resolves highest non-preview Qobuz FLAC stream URL (`27 -> 7 -> 6 -> 5` ladder).
 pub fn get_track_stream_url(
     track_id: &str,
@@ -372,11 +379,22 @@ pub fn get_track_stream_url(
     app_id: &str,
     app_secret: &str,
 ) -> Result<String, String> {
+    get_track_stream_url_with_policy(track_id, user_auth_token, app_id, app_secret, false)
+}
+
+/// Resolves Qobuz stream URL honoring `strict_lossless` (24-bit/192k -> 24-bit/96k -> 16-bit/44.1k FLAC only when true).
+pub fn get_track_stream_url_with_policy(
+    track_id: &str,
+    user_auth_token: &str,
+    app_id: &str,
+    app_secret: &str,
+    strict_lossless: bool,
+) -> Result<String, String> {
     let now_ts = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs())
         .unwrap_or(0);
-    for format_id in [27u8, 7, 6, 5] {
+    for &format_id in format_id_ladder(strict_lossless) {
         let sig = sign_get_file_url(track_id, format_id, now_ts, app_secret);
         let url = format!(
             "{QOBUZ_API_BASE}/track/getFileUrl?track_id={track_id}&format_id={format_id}&intent=stream&request_ts={now_ts}&request_sig={sig}"
@@ -552,7 +570,18 @@ pub fn download_track_to_flac(
     app_secret: &str,
     dest_dir: &std::path::Path,
 ) -> Result<std::path::PathBuf, String> {
-    let url = get_track_stream_url(&item.id, user_auth_token, app_id, app_secret)?;
+    download_track_to_flac_with_policy(item, user_auth_token, app_id, app_secret, dest_dir, false)
+}
+
+pub fn download_track_to_flac_with_policy(
+    item: &QobuzTrack,
+    user_auth_token: &str,
+    app_id: &str,
+    app_secret: &str,
+    dest_dir: &std::path::Path,
+    strict_lossless: bool,
+) -> Result<std::path::PathBuf, String> {
+    let url = get_track_stream_url_with_policy(&item.id, user_auth_token, app_id, app_secret, strict_lossless)?;
     std::fs::create_dir_all(dest_dir).map_err(|e| format!("Cannot create downloads folder: {e}"))?;
     let tmp = dest_dir.join(format!(".qobuz_dl_{}_{}.flac", item.id, std::process::id()));
     let mut reader = ureq::get(&url)
