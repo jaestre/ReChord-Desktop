@@ -46,7 +46,7 @@ use rechord_pc::ui::listen_together_modal::{
 use rechord_pc::ui::overflow_menu::show_overflow_menu;
 use rechord_pc::ui::peq_panel::{show_peq_full_view, PeqUiState};
 use rechord_pc::ui::poster_layout::show_poster_now_playing;
-use rechord_pc::ui::right_drawer::{show_fullscreen_lyrics_stage, show_lyrics_panel, show_lyrics_settings_modal, show_queue_panel, RightDrawerActions};
+use rechord_pc::ui::right_drawer::{show_fullscreen_lyrics_stage, show_lyrics_panel, show_lyrics_provider_picker_modal, show_lyrics_settings_modal, show_queue_panel, RightDrawerActions};
 use rechord_pc::ui::search_view::{show_search_view, SearchUiState};
 use rechord_pc::ui::settings_view::{show_settings_view, SettingsUiState};
 use rechord_pc::ui::setup_view::{show_setup_page, SetupUiState};
@@ -95,9 +95,9 @@ fn load_window_icon() -> std::sync::Arc<egui::IconData> {
 }
 
 #[cfg(feature = "tts")]
-const BUILD_TITLE: &str = "ReChord PC v1.17";
+const BUILD_TITLE: &str = "ReChord PC v1.18";
 #[cfg(not(feature = "tts"))]
-const BUILD_TITLE: &str = "ReChord PC v1.17";
+const BUILD_TITLE: &str = "ReChord PC v1.18";
 
 fn install_gl_debug_guard(gl: &glow::Context) {
     use eframe::glow::HasContext;
@@ -170,6 +170,13 @@ enum BgTaskResult {
  LyricsLoaded {
  track_id: String,
  lyrics: SyncedLyrics,
+ active_provider: Option<rechord_pc::lyrics::LyricsProviderId>,
+ providers: Vec<rechord_pc::lyrics::ProviderFetchEntry>,
+ },
+ SingleLyricsProviderDone {
+ track_id: String,
+ provider: rechord_pc::lyrics::LyricsProviderId,
+ lyrics: Option<SyncedLyrics>,
  },
  CoverArtLoaded {
  track_id: String,
@@ -212,6 +219,9 @@ enum BgTaskResult {
  bitrate_kbps: u32,
  },
  CookieExtractDone(Result<String, String>),
+ QobuzAuthDone(Result<rechord_pc::integrations::qobuz::QobuzSession, String>),
+ TidalAuthDone(Result<rechord_pc::integrations::tidal::TidalNativeSession, String>),
+ DeezerAuthDone(Result<rechord_pc::integrations::deezer::DeezerSession, String>),
  /// v1.08b: YouTube Music profile picture bytes (or none when unavailable).
  YtmAvatar(Option<Vec<u8>>),
  TrackCachedNoPlay {
@@ -309,6 +319,9 @@ struct ReChordApp {
  show_lyrics_drawer: bool,
  show_lyrics_settings: bool,
  show_fullscreen_lyrics: bool,
+ show_lyrics_provider_picker: bool,
+ active_lyrics_provider: Option<rechord_pc::lyrics::LyricsProviderId>,
+ lyrics_providers: Vec<rechord_pc::lyrics::ProviderFetchEntry>,
  show_queue_drawer: bool,
  /// v1.08b redesign: the permanent Classic Now Playing column.
  narrow_drawer_prefer_queue: bool,
@@ -574,6 +587,9 @@ impl ReChordApp {
  show_lyrics_drawer: false,
  show_lyrics_settings: false,
  show_fullscreen_lyrics: false,
+ show_lyrics_provider_picker: false,
+ active_lyrics_provider: None,
+ lyrics_providers: Vec::new(),
  show_queue_drawer: false,
  narrow_drawer_prefer_queue: false,
  prev_dual_drawers: false,
@@ -2974,6 +2990,8 @@ BgTaskResult::HostTrackResolved {
  self.loaded_lyrics_track_id = Some(track.id.clone());
  self.lyrics_loading = true;
  self.lyrics = SyncedLyrics::default();
+ self.active_lyrics_provider = None;
+ self.lyrics_providers.clear();
 
  let tx = self.bg_tx.clone();
  let tid = track.id.clone();
@@ -2988,7 +3006,7 @@ BgTaskResult::HostTrackResolved {
  let cache_p = rechord_pc::storage::persistence::lyrics_cache_file_path();
 
  thread::spawn(move || {
- let lyrics = rechord_pc::lyrics::resolve_lyrics_with_addons_and_cache(
+ let bundle = rechord_pc::lyrics::resolve_lyrics_multi_provider(
  &cache_p,
  path_opt.as_deref(),
  &title,
@@ -2999,18 +3017,55 @@ BgTaskResult::HostTrackResolved {
  Some(&addons_snap),
  Some(&vault_snap),
  );
- // Permanently embed strictly-verified online lyrics into local file on this worker thread
- if lyrics.validated_online && !lyrics.lines.is_empty() {
+ if bundle.selected.validated_online && !bundle.selected.lines.is_empty() {
  if let Some(ref fp) = path_opt {
  if fp.is_file() && rechord_pc::lyrics::read_embedded_lyrics(fp).is_none() {
- let raw_lrc = lyrics.to_lrc_string();
+ let raw_lrc = bundle.selected.to_lrc_string();
  let _ = rechord_pc::lyrics::embed_lyrics_in_audio_file(fp, &raw_lrc);
  }
  }
  }
  let _ = tx.send(BgTaskResult::LyricsLoaded {
  track_id: tid,
- lyrics,
+ lyrics: bundle.selected,
+ active_provider: bundle.active_provider,
+ providers: bundle.providers,
+ });
+ });
+ }
+
+ fn spawn_single_lyrics_provider_fetch(&mut self, track: &TrackEntry, provider: rechord_pc::lyrics::LyricsProviderId) {
+ for e in &mut self.lyrics_providers {
+ if e.id == provider {
+ e.status = rechord_pc::lyrics::ProviderFetchStatus::Fetching;
+ }
+ }
+ let tx = self.bg_tx.clone();
+ let tid = track.id.clone();
+ let path_opt = track.file_path.as_ref().map(PathBuf::from);
+ let title = track.title.clone();
+ let artist = track.artist.clone();
+ let album = track.album.clone();
+ let dur = track.duration_secs;
+ let vid = track.youtube_video_id.clone().unwrap_or_default();
+ let addons_snap = self.addons.clone();
+ let vault_snap = self.vault.clone();
+ thread::spawn(move || {
+ let res = rechord_pc::lyrics::fetch_single_provider(
+ provider,
+ path_opt.as_deref(),
+ &title,
+ &artist,
+ &album,
+ dur,
+ &vid,
+ Some(&addons_snap),
+ Some(&vault_snap),
+ );
+ let _ = tx.send(BgTaskResult::SingleLyricsProviderDone {
+ track_id: tid,
+ provider,
+ lyrics: res,
  });
  });
  }
@@ -3372,11 +3427,86 @@ BgTaskResult::HostTrackResolved {
  let _ = self.library.save();
  }
  }
+ BgTaskResult::QobuzAuthDone(res) => {
+ match res {
+ Ok(sess) => {
+ self.vault.qobuz_user_auth_token = sess.user_auth_token;
+ self.vault.qobuz_user_id = sess.user_id;
+ self.vault.qobuz_display_name = sess.display_name.clone();
+ self.vault.qobuz_subscription = sess.subscription_label.clone();
+ self.vault.qobuz_app_id = sess.app_id;
+ self.vault.qobuz_app_secret = sess.app_secret;
+ let _ = save_vault(&self.vault);
+ self.settings_ui.status_notice = if sess.can_stream {
+ format!("Qobuz linked: {} ({}).", sess.display_name, sess.subscription_label)
+ } else {
+ format!("Qobuz signed in ({}) — no active streaming subscription (30s previews only).", sess.display_name)
+ };
+ }
+ Err(e) => {
+ self.settings_ui.status_notice = format!("Qobuz login failed: {e}");
+ }
+ }
+ }
+ BgTaskResult::TidalAuthDone(res) => {
+ match res {
+ Ok(sess) => {
+ self.vault.tidal_access_token = sess.access_token;
+ if !sess.refresh_token.is_empty() {
+ self.vault.tidal_refresh_token = sess.refresh_token;
+ }
+ self.vault.tidal_user_label = sess.user_label.clone();
+ let _ = save_vault(&self.vault);
+ self.settings_ui.status_notice = format!("TIDAL linked: {}.", sess.user_label);
+ }
+ Err(e) => {
+ self.settings_ui.status_notice = format!("TIDAL login failed: {e}");
+ }
+ }
+ }
+ BgTaskResult::DeezerAuthDone(res) => {
+ match res {
+ Ok(sess) => {
+ self.vault.deezer_arl = sess.arl;
+ self.vault.deezer_user_label = sess.display_name.clone();
+ self.vault.deezer_tier = sess.tier_label.clone();
+ let _ = save_vault(&self.vault);
+ self.settings_ui.status_notice = format!("Deezer linked: {} ({}).", sess.display_name, sess.tier_label);
+ }
+ Err(e) => {
+ self.settings_ui.status_notice = format!("Deezer login failed: {e}");
+ }
+ }
+ }
  BgTaskResult::GenreMapDone(report) => { self.loading_job_label = None; self.loading_job_progress = None; self.loading_job_cancel = None; if let Some(scanned) = report.scanned_tracks { if !scanned.is_empty() { self.library.tracks = scanned; } } let patch_map: std::collections::HashMap<String, String> = report.patches.into_iter().collect(); for t in &mut self.library.tracks { if let Some(g) = patch_map.get(&t.id) { t.genre = g.clone(); } } let _ = self.library.save(); self.library_ui.status_message = if report.cancelled { format!("Genre mapping cancelled ({} local, {} online saved).", report.mapped_local, report.mapped_net) } else { format!("Mapped {} local & {} online genres.", report.mapped_local, report.mapped_net) }; }
- BgTaskResult::LyricsLoaded { track_id, lyrics } => {
+ BgTaskResult::LyricsLoaded { track_id, lyrics, active_provider, providers } => {
  if self.loaded_lyrics_track_id.as_deref() == Some(track_id.as_str()) {
  self.lyrics = lyrics;
+ self.active_lyrics_provider = active_provider;
+ self.lyrics_providers = providers;
  self.lyrics_loading = false;
+ }
+ }
+ BgTaskResult::SingleLyricsProviderDone { track_id, provider, lyrics } => {
+ if self.loaded_lyrics_track_id.as_deref() == Some(track_id.as_str()) {
+ if let Some(mut lyr) = lyrics {
+ lyr.per_track_offset_ms = self.lyrics.per_track_offset_ms;
+ for e in &mut self.lyrics_providers {
+ if e.id == provider {
+ e.status = rechord_pc::lyrics::ProviderFetchStatus::Found;
+ e.lyrics = Some(lyr.clone());
+ }
+ }
+ self.lyrics = lyr;
+ self.active_lyrics_provider = Some(provider);
+ self.show_lyrics_provider_picker = false;
+ } else {
+ for e in &mut self.lyrics_providers {
+ if e.id == provider {
+ e.status = rechord_pc::lyrics::ProviderFetchStatus::NotFound;
+ }
+ }
+ }
  }
  }
  BgTaskResult::CoverArtLoaded {
@@ -5535,6 +5665,7 @@ impl eframe::App for ReChordApp {
          self.config.lyrics_offset_ms,
          self.config.romanize_cjk_lyrics,
          self.config.blur_unfocused_lyrics,
+         self.config.lyrics_scrolling_karaoke,
          is_playing_now,
          cur_title,
          cur_artist,
@@ -5615,7 +5746,23 @@ impl eframe::App for ReChordApp {
      if fs_act.open_lyrics_settings {
          self.show_lyrics_settings = true;
      }
-     if fs_act.offset_delta_ms != 0 {
+     if fs_act.open_provider_picker {
+         self.show_lyrics_provider_picker = true;
+     }
+     if fs_act.toggle_scrolling_mode {
+         self.config.lyrics_scrolling_karaoke = !self.config.lyrics_scrolling_karaoke;
+         self.persist_config();
+     }
+     if fs_act.reset_offset {
+         self.lyrics.per_track_offset_ms = 0;
+         self.config.lyrics_offset_ms = 0;
+         if let Some(cur) = self.player.current_track() {
+             let mut lcache = LyricsTimingCache::load();
+             lcache.update_offset(&cur.title, &cur.artist, 0);
+             let _ = lcache.save();
+         }
+         self.persist_config();
+     } else if fs_act.offset_delta_ms != 0 {
          self.lyrics.per_track_offset_ms = (self.lyrics.per_track_offset_ms + fs_act.offset_delta_ms).clamp(-10_000, 10_000);
          if let Some(cur) = self.player.current_track() {
              let mut lcache = LyricsTimingCache::load();
@@ -6207,6 +6354,43 @@ impl eframe::App for ReChordApp {
  if let Some(url) = s_act.import_spotify_url {
  self.start_spotify_import(url);
  }
+ if let Some((email, pass)) = s_act.qobuz_login_email {
+ let tx = self.bg_tx.clone();
+ thread::spawn(move || {
+ let res = rechord_pc::integrations::qobuz::login_with_email_password(&email, &pass);
+ let _ = tx.send(BgTaskResult::QobuzAuthDone(res));
+ });
+ }
+ if let Some(tok) = s_act.qobuz_verify_token {
+ let tx = self.bg_tx.clone();
+ let aid = self.vault.qobuz_app_id.clone();
+ let asec = self.vault.qobuz_app_secret.clone();
+ thread::spawn(move || {
+ let res = rechord_pc::integrations::qobuz::verify_user_auth_token(&tok, &aid, &asec);
+ let _ = tx.send(BgTaskResult::QobuzAuthDone(res));
+ });
+ }
+ if let Some(cid) = s_act.tidal_oauth_pkce_client_id {
+ let tx = self.bg_tx.clone();
+ thread::spawn(move || {
+ let res = rechord_pc::integrations::tidal::tidal_oauth_pkce_loopback(&cid);
+ let _ = tx.send(BgTaskResult::TidalAuthDone(res));
+ });
+ }
+ if let Some(tok) = s_act.tidal_verify_token {
+ let tx = self.bg_tx.clone();
+ thread::spawn(move || {
+ let res = rechord_pc::integrations::tidal::tidal_verify_access_token(&tok);
+ let _ = tx.send(BgTaskResult::TidalAuthDone(res));
+ });
+ }
+ if let Some(arl) = s_act.deezer_verify_arl {
+ let tx = self.bg_tx.clone();
+ thread::spawn(move || {
+ let res = rechord_pc::integrations::deezer::verify_deezer_arl(&arl);
+ let _ = tx.send(BgTaskResult::DeezerAuthDone(res));
+ });
+ }
  if let Some(mobile) = s_act.apply_ui_mode {
  // Relaunch the UI only: the player, its queue and the current
  // song keep running untouched.
@@ -6352,8 +6536,38 @@ impl eframe::App for ReChordApp {
  self.config.lyrics_offset_ms + self.lyrics.per_track_offset_ms,
  &mut self.config.romanize_cjk_lyrics,
  &mut self.config.blur_unfocused_lyrics,
+ &mut self.config.lyrics_scrolling_karaoke,
  &self.palette,
  );
+ if lset_act.open_provider_picker {
+ self.show_lyrics_provider_picker = true;
+ }
+ let pp_act = show_lyrics_provider_picker_modal(
+ ctx,
+ &mut self.show_lyrics_provider_picker,
+ self.active_lyrics_provider,
+ &self.lyrics_providers,
+ &self.palette,
+ );
+ if let Some(pid) = pp_act.select_provider {
+ if let Some(found) = self.lyrics_providers.iter().find(|e| e.id == pid).and_then(|e| e.lyrics.clone()) {
+ let mut lyr = found;
+ lyr.per_track_offset_ms = self.lyrics.per_track_offset_ms;
+ if lyr.lines.iter().any(|l| rechord_pc::lyrics::cjk_romanizer::contains_cjk_script(&l.text))
+ && lyr.lines.iter().all(|l| l.romanized.is_none())
+ {
+ let texts: Vec<String> = lyr.lines.iter().map(|l| l.text.clone()).collect();
+ lyr.apply_romanized_lines(rechord_pc::lyrics::cjk_romanizer::romanize_lines_online(&texts));
+ }
+ self.lyrics = lyr;
+ self.active_lyrics_provider = Some(pid);
+ }
+ }
+ if let Some(pid) = pp_act.fetch_provider {
+ if let Some(t) = self.player.current_track().cloned() {
+ self.spawn_single_lyrics_provider_fetch(&t, pid);
+ }
+ }
  if lset_act.reset_offset || lset_act.offset_delta_ms != 0 {
      if lset_act.reset_offset {
          self.lyrics.per_track_offset_ms = 0;

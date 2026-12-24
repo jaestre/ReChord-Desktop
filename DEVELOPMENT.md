@@ -3671,3 +3671,18 @@ The output is `target\release\rechord.exe`.
 - Release artifact: `ReChord-PC-v1.17.exe` (28,142,080 bytes, SHA-256 `E2E9E6E81131DCD744EB677908DCC9131114F6ADF35AFA0C7005F86EA72F1E9E`; not committed, `*.exe` gitignored).
 - **End task:** pruned `target/debug` and `target/tmp`; `target/release` retained (live build generation only); `target` now holds `release`, `.rustc_info.json`, `CACHEDIR.TAG`.
 
+## AndroidKaraoke + BgVocals + 14 Providers merge (2026-12-24, v1.18 build)
+
+- Merged `ReChord-Desktop-v1.17-AndroidKaraoke-BgVocals-14Providers-Verified` and deleted the temporary tree.
+- **Version bumped to 1.18**: `Cargo.toml` (`1.18.0`), `build.rs` (`FileDescription`), `src/main.rs` (`BUILD_TITLE`), and all HTTP `User-Agent` strings (`ReChord-PC/1.18`, `ReChord/1.18`) in `src/lyrics/mod.rs`, `src/lyrics/cjk_romanizer.rs`, `src/library/genre_tagger.rs`.
+- `src/ui/right_drawer.rs`: `paint_progressive_karaoke_word()` left-to-right white sweep with feathered edge; background-vocals line rendering (`BACKING_OPEN_MS = 400 ms` open, 450 ms fade/collapse, stripped parens, smaller softer type); both TV Karaoke Box and Android Scrolling Karaoke (`lyrics_scrolling_karaoke` toggle); clickable `Lyrics by <Provider>` footer + "Choose lyrics provider" modal; Offset HUD pill; merge fix: added `Rect` to the `egui` import (sub used bare `Rect::from_min_max`).
+- `src/lyrics/mod.rs`: `resolve_lyrics_multi_provider()` — concurrent 14-provider fetch (LyricsPlus, lrc.red TTML, BetterLyrics, NetEase YRC, Deezer GraphQL, SimpMusic, LRCLIB, KuGou, QQ Music, Add-ons, Embedded Tag, + on-demand BiniLyrics/Portato/Unison), `fetch_single_provider()`, `LyricsProviderId`/`ProviderFetchEntry`, Katakana span shielding.
+- `src/lyrics/cjk_romanizer.rs`: `ROMANIZER_CACHE_VERSION = 2` + Katakana shielding.
+- New native login modules: `src/integrations/qobuz.rs` (496 lines), `src/integrations/deezer.rs` (98 lines); `src/integrations/tidal.rs` TIDAL OAuth2 PKCE + token (+242); wired via `src/storage/secure_vault.rs` DPAPI `SecureSecrets` (+41) and `src/ui/settings_view.rs` `Linked Accounts` (+232); `src/storage/persistence.rs` lyrics-scroller persistence (+3).
+- `src/main.rs`: provider picker state, `SingleLyricsProviderDone`/`QobuzAuthDone`/`TidalAuthDone`/`DeezerAuthDone` bg results (+222).
+- `tests/spec_verification.rs`: +97 (new specs).
+- `MERGE_GUIDE.md` updated. `src/audio/wasapi_engine.rs` unchanged (content-identical; line-endings only).
+- `cargo test --all-targets`: **57 tests passed**. `cargo build --release`: success.
+- Release artifact: `ReChord-PC-v1.18.exe` (28,226,560 bytes, SHA-256 `F865347241A15A9136712F8FCE1216301379856EB53187C3F4A9E7A2C9DA85D0`; not committed, `*.exe` gitignored). `ReChord-PC-v1.17.exe` and `ReChord-PC-v1.16.exe` retained.
+- **End task:** pruned `target/debug` and `target/tmp`; `target/release` retained (live build generation only); `target` now holds `release`, `.rustc_info.json`, `CACHEDIR.TAG`.
+
