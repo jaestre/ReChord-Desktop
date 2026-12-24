@@ -22,7 +22,8 @@ const MAX_BATCH_CHARS: usize = 2_400;
 #[inline]
 pub fn is_foreign_script_char(ch: char) -> bool {
     let cp = ch as u32;
-    (0x0400..=0x052F).contains(&cp) // Cyrillic
+    (0x0370..=0x03FF).contains(&cp) // Greek (prevents sl=auto / katakana mis-script leaks)
+        || (0x0400..=0x052F).contains(&cp) // Cyrillic
         || (0x0590..=0x06FF).contains(&cp) // Hebrew / Arabic
         || (0x0900..=0x0E7F).contains(&cp) // Indic / Thai
         || (0x1100..=0x11FF).contains(&cp) // Hangul Jamo
@@ -32,7 +33,70 @@ pub fn is_foreign_script_char(ch: char) -> bool {
         || (0x3400..=0x9FFF).contains(&cp) // CJK Unified Ideographs + Ext A
         || (0xAC00..=0xD7A3).contains(&cp) // Hangul Syllables
         || (0xF900..=0xFAFF).contains(&cp) // CJK Compatibility Ideographs
-        || (0xFF65..=0xFF9F).contains(&cp) // Halfwidth Katakana
+        || (0xFF00..=0xFFEF).contains(&cp) // Fullwidth ASCII & Halfwidth Katakana
+}
+
+/// Folds Fullwidth Latin/digits/punctuation (`Ａ-Ｚ`, `ａ-ｚ`, `０-９`, `　`) to normal ASCII
+/// and normalizes colloquial Japanese lyric readings (`奴` -> `やつ` outside `奴隷`/`冷奴`,
+/// `エスパー` -> `esper`) BEFORE romanization so `dt=rm` never prints `yakko` or foreign scripts.
+pub fn pre_normalize_lyric_for_romanization(input: &str) -> String {
+    let mut folded = String::with_capacity(input.len());
+    for ch in input.chars() {
+        let cp = ch as u32;
+        if (0xFF01..=0xFF5E).contains(&cp) {
+            if let Some(asc) = char::from_u32(cp - 0xFEE0) {
+                folded.push(asc);
+                continue;
+            }
+        } else if cp == 0x3000 {
+            folded.push(' ');
+            continue;
+        }
+        folded.push(ch);
+    }
+    let folded = folded.replace("エスパー", " esper ");
+    // Replace colloquial `奴` -> `やつ` unless part of `奴隷` (dorei) or `冷奴` (hiyayakko)
+    let chars: Vec<char> = folded.chars().collect();
+    let mut out = String::with_capacity(folded.len() + 8);
+    for (i, &ch) in chars.iter().enumerate() {
+        if ch == '奴' {
+            let prev_hiy = i > 0 && chars[i - 1] == '冷';
+            let next_rei = i + 1 < chars.len() && chars[i + 1] == '隷';
+            if !prev_hiy && !next_rei {
+                out.push_str("やつ");
+                continue;
+            }
+        }
+        out.push(ch);
+    }
+    out
+}
+
+fn detect_batch_source_lang(lines: &[&str]) -> &'static str {
+    let mut has_kana = false;
+    let mut has_hangul = false;
+    let mut has_han = false;
+    for l in lines {
+        for ch in l.chars() {
+            let cp = ch as u32;
+            if (0x3040..=0x30FF).contains(&cp) || (0xFF65..=0xFF9F).contains(&cp) {
+                has_kana = true;
+            } else if (0xAC00..=0xD7A3).contains(&cp) || (0x1100..=0x11FF).contains(&cp) || (0x3130..=0x318F).contains(&cp) {
+                has_hangul = true;
+            } else if is_cjk_ideograph(ch) {
+                has_han = true;
+            }
+        }
+    }
+    if has_kana {
+        "ja"
+    } else if has_hangul {
+        "ko"
+    } else if has_han {
+        "zh-CN"
+    } else {
+        "auto"
+    }
 }
 
 #[inline]
@@ -93,14 +157,14 @@ pub fn parse_indexed_marked_body(body: &str) -> HashMap<usize, String> {
     map
 }
 
-fn fetch_dt_rm_raw(query: &str) -> Option<String> {
+fn fetch_dt_rm_raw(query: &str, sl: &str) -> Option<String> {
     let resp = ureq::post(TRANSLATE_ENDPOINT)
         .timeout(Duration::from_secs(6))
         .set("User-Agent", "ReChord/1.17")
         .set("Accept", "application/json")
         .send_form(&[
             ("client", "dict-chrome-ex"),
-            ("sl", "auto"),
+            ("sl", sl),
             ("tl", "en"),
             ("dt", "rm"),
             ("q", query),
@@ -122,8 +186,10 @@ fn fetch_dt_rm_raw(query: &str) -> Option<String> {
     }
 }
 
-fn request_single_line_romanization(line: &str) -> Option<String> {
-    let raw = fetch_dt_rm_raw(line)?;
+fn request_single_line_romanization(line: &str, track_sl: &str) -> Option<String> {
+    let norm = pre_normalize_lyric_for_romanization(line);
+    let sl = if track_sl != "auto" { track_sl } else { detect_batch_source_lang(&[norm.as_str()]) };
+    let raw = fetch_dt_rm_raw(&norm, sl)?;
     let cleaned = sanitize_romanized_output(&raw);
     if cleaned.is_empty() || contains_cjk_script(&cleaned) {
         None
@@ -132,13 +198,20 @@ fn request_single_line_romanization(line: &str) -> Option<String> {
     }
 }
 
-fn request_romanization_batch(lines: &[&str]) -> HashMap<usize, String> {
+fn request_romanization_batch(lines: &[&str], track_sl: &str) -> HashMap<usize, String> {
     let mut resolved = HashMap::new();
     if lines.is_empty() {
         return resolved;
     }
+    let norm_lines: Vec<String> = lines.iter().map(|l| pre_normalize_lyric_for_romanization(l)).collect();
+    let sl = if track_sl != "auto" {
+        track_sl
+    } else {
+        let refs: Vec<&str> = norm_lines.iter().map(String::as_str).collect();
+        detect_batch_source_lang(&refs)
+    };
     let mut payload = String::new();
-    for (idx, line) in lines.iter().enumerate() {
+    for (idx, line) in norm_lines.iter().enumerate() {
         if idx > 0 {
             payload.push('\n');
         }
@@ -146,7 +219,7 @@ fn request_romanization_batch(lines: &[&str]) -> HashMap<usize, String> {
         payload.push('\n');
         payload.push_str(line);
     }
-    if let Some(body) = fetch_dt_rm_raw(&payload) {
+    if let Some(body) = fetch_dt_rm_raw(&payload, sl) {
         let parsed = parse_indexed_marked_body(&body);
         for (idx, rm_raw) in parsed {
             if idx < lines.len() {
@@ -199,6 +272,9 @@ pub fn romanize_lines_online(lines: &[String]) -> Vec<String> {
         }
     }
 
+    let all_refs: Vec<&str> = lines.iter().map(String::as_str).collect();
+    let track_sl = detect_batch_source_lang(&all_refs);
+
     let mut cur_idx: Vec<usize> = Vec::new();
     let mut cur_texts: Vec<&str> = Vec::new();
     let mut cur_len = 0usize;
@@ -207,7 +283,7 @@ pub fn romanize_lines_online(lines: &[String]) -> Vec<String> {
         if idxs.is_empty() {
             return;
         }
-        let batch_map = request_romanization_batch(texts);
+        let batch_map = request_romanization_batch(texts, track_sl);
         for (local_i, &orig_i) in idxs.iter().enumerate() {
             if let Some(rm) = batch_map.get(&local_i) {
                 out_vec[orig_i] = rm.clone();
@@ -237,7 +313,7 @@ pub fn romanize_lines_online(lines: &[String]) -> Vec<String> {
         if !resolved_online[idx] {
             if single_retries < 8 {
                 single_retries += 1;
-                if let Some(rm) = request_single_line_romanization(lines[idx].trim()) {
+                if let Some(rm) = request_single_line_romanization(lines[idx].trim(), track_sl) {
                     out[idx] = rm;
                     resolved_online[idx] = true;
                     continue;
@@ -268,7 +344,8 @@ pub fn romanize_cjk_line_strict(input: &str, strip_residual_foreign: bool) -> St
         "p", "t", "t", "ng", "t", "t", "k", "t", "p", "t",
     ];
 
-    let stripped = strip_inline_furigana_keep_reading(input);
+    let pre = pre_normalize_lyric_for_romanization(input);
+    let stripped = strip_inline_furigana_keep_reading(&pre);
     let chars: Vec<char> = stripped.chars().collect();
     let n = chars.len();
     let mut out = String::with_capacity(stripped.len() * 2 + 16);

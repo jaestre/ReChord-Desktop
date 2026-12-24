@@ -1,25 +1,28 @@
-# Merge Guide — `ReChord-Desktop v1.17` (Karaoke Box, Sync Validation, Romanizer & Recently Played)
+# Merge Guide — `ReChord-Desktop v1.17` (Library Folder/Recently Played, Genre Classifier & Lyrics Polish)
 
-This archive is built **directly on top of `ReChord-Desktop-main.zip` (29,846,150 bytes)**.
-Only **5 Rust source files** were modified. Every other file in the repository (`src/main.rs`, `src/audio/wasapi_engine.rs`, `src/ui/peq_panel.rs`, `src/ui/speaker_renderer.rs`, `src/video/snippet_exporter.rs`, `src/integrations/*`, etc.) is **100% byte-identical** to `ReChord-Desktop-main.zip`.
+This archive is built **directly on top of `ReChord-Desktop-main.zip` (29,853,805 bytes)**.
+Only **8 Rust source files** (`7` under `src/` + `tests/spec_verification.rs`) were modified. Every other file in the repository (`src/audio/wasapi_engine.rs`, `src/audio/dsd.rs`, `src/ui/peq_panel.rs`, `src/ui/speaker_renderer.rs`, `src/video/snippet_exporter.rs`, `src/integrations/*`, etc.) is **100% byte-identical** to `ReChord-Desktop-main.zip`.
 
-## Changed Files (Apply Directly — Do NOT Revert Any of These 5 Files)
+## Exact Changed Files (Do NOT Revert Any of These Files)
 
-1. **`src/ui/right_drawer.rs`** — **INTENTIONAL REPLACEMENT OF SLIDESHOW:**
-   - Replaced the full-song `egui::ScrollArea` slideshow inside `show_fullscreen_lyrics_stage` with the **Karaoke Box Live Subtitle Renderer** (shows only the active timed cue vertically centered, with the currently sung word enlarged `64 pt` vs `46 pt`, boldened, and softly glowing in pure white — zero grey boxes).
-   - Preserved the exact function signature, `← Back`, `Lyrics settings`, `Exit (Esc)`, and `⏮ ⏯ ⏭` controls.
-   - **DO NOT revert `show_fullscreen_lyrics_stage` back to `ScrollArea`!**
-2. **`src/lyrics/mod.rs`**:
-   - Added `is_instrumental_track()` at the top of `resolve_lyrics_with_addons_and_cache()` so instrumentals (e.g. `紅蓮華 -Instrumental-`, `(Off Vocal)`, `-MR-`) never pull or show lyrics.
-   - Added `is_embedded_timing_trustworthy()` so broken/early-shifted/fake-linear embedded lyrics (e.g. *A Little More Time On You*) are rejected and replaced by validated online timed lyrics.
-   - Stopped `apply_estimated_timing()` from fabricating fake linear `dur * i / n` timestamps on unsynced lyrics (eliminates intro firing and late→on-time→early drift).
-   - Fixed LyricsPlus intra-word syllable gluing (`syllabus`) and added real vocal-curve projection + realistic singing duration capping in `line_words_for_display()`.
-3. **`src/lyrics/cjk_romanizer.rs`**:
-   - Removed the `else if arr[1]` fallback in `request_romanization_batch` (which caused marker shifts and swapped lines like `soredakede` → `chiguraigaii`).
-   - Added explicit `\u{E000}NNNN\u{E001}` index markers before **every** line (including line `0`), parsed by explicit marker index via `parse_indexed_marked_body()` with single-line retry for any dropped/residual-CJK line.
-   - Added `純恋愛`/`純` and expanded `is_foreign_script_char()` (Hangul Jamo, `々`, Halfwidth Katakana) so the first character of *Pure Love Ingot* (`純恋愛のインゴット`) always romanizes cleanly.
-4. **`src/ui/library_view.rs`**:
-   - Fixed Browse tile clicks for **Recently Added**, **Recently Played**, and **Most Played** to route into `LibrarySection::RecentlyAdded / RecentlyPlayed / MostPlayed` instead of `LibrarySection::Songs`.
-   - Preserved exact chronological / play-count order of those lists instead of scrambling them alphabetically or dumping all 5,502 songs.
-5. **`tests/spec_verification.rs`**:
-   - Added `instrumental_embedded_validation_and_indexed_romanizer_spec` covering all 4 fixes.
+1. **`src/library/mod.rs`**:
+   - Preserves `last_played_epoch_secs` inside `MediaLibrary::scan_folders` so folder rescans never wipe **Recently Played**.
+   - Enhances `increment_play_count()` to also match by normalized `file_path` (stripping `local::` / `drop::`) so songs played from any folder or drag-and-drop always update **Recently Played**.
+2. **`src/ui/library_view.rs`**:
+   - Resets stuck `hi_res_only = false` when clicking `< Browse`, non-Hi-Res category tiles (`Songs`, `Recently Played`, `Recently Added`, `Most Played`, `Albums`, `Artists`, `Genres`, `Years`, `Folders`, `Playlists`), or folder/year/genre drill-down rows — fixing hidden 16-bit/44.1 kHz albums (e.g., *Kamen Rider BLACK*).
+   - Routes `Browse -> Folders` to `LibrarySection::Folders` and `Browse -> Years` to `LibrarySection::Years` (and honors `folder_filter` / `year_filter` in `Songs` as a safeguard).
+   - Adds a clickable **`View N untagged`** button and **`Untagged Songs`** row inside `Library -> Genres` (`genre_filter = Some("__UNTAGGED__")`) so you can inspect every song waiting for classification.
+3. **`src/library/genre_tagger.rs`**:
+   - Stops caching empty `""` failed lookups in `genre_lookup_cache.json` and ignores legacy empty `""` entries on read (immediately fixing `Classify (307)` returning `Mapped 0 local & 0 online genres`).
+   - Strips Windows `\\?\` verbatim prefixes in `is_in_watched_folders()`.
+   - Adds iTunes `entity=song` fallback + title-only Deezer queries and stops skipping `"Unknown Artist"` tracks that have a non-empty title.
+4. **`src/lyrics/cjk_romanizer.rs`**:
+   - Locks explicit `sl=ja` / `sl=ko` / `sl=zh-CN` per batch/line instead of `sl=auto`.
+   - Expands `is_foreign_script_char()` to cover Greek (`0x0370..=0x03FF`) and Fullwidth (`0xFF00..=0xFFEF`), folds Fullwidth ASCII to normal ASCII, preserves English words like `esper`, and normalizes colloquial `奴` -> `やつ` (`yatsu`, not `yakko`) outside `奴隷`/`冷奴` and `エスパー` -> `esper`.
+5. **`src/lyrics/mod.rs`**:
+   - Supports bilingual `"Native - English"` title halves in `titles_match_strict()` and LRCLIB search queries while preserving strict sequel (`RX`, `II`, `2`) and instrumental blocking.
+   - Widens duration tolerance to `±9.0 s` when title and artist match strictly.
+6. **`src/ui/right_drawer.rs` & `src/main.rs`**:
+   - Adds compact `-100ms` / `+100ms` quick-sync nudge pills to the Karaoke Box top-right bar (`FullscreenLyricsActions::offset_delta_ms`), saving per-track offsets cleanly to `LyricsTimingCache`.
+7. **`tests/spec_verification.rs`**:
+   - Adds `bilingual_lyrics_romanizer_colloquial_and_recently_played_scan_spec`.

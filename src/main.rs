@@ -5615,6 +5615,14 @@ impl eframe::App for ReChordApp {
      if fs_act.open_lyrics_settings {
          self.show_lyrics_settings = true;
      }
+     if fs_act.offset_delta_ms != 0 {
+         self.lyrics.per_track_offset_ms = (self.lyrics.per_track_offset_ms + fs_act.offset_delta_ms).clamp(-10_000, 10_000);
+         if let Some(cur) = self.player.current_track() {
+             let mut lcache = LyricsTimingCache::load();
+             lcache.update_offset(&cur.title, &cur.artist, self.lyrics.per_track_offset_ms);
+             let _ = lcache.save();
+         }
+     }
      if fs_act.refetch_lyrics {
          if let Some(t) = self.player.current_track().cloned() {
              self.spawn_lyrics_fetch(&t);

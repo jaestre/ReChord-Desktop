@@ -432,12 +432,19 @@ impl MediaLibrary {
         watched_folders: &[String],
         existing_tracks: &[TrackEntry],
     ) -> (Vec<TrackEntry>, usize) {
-        let existing_meta: HashMap<String, (bool, u8, u32, u64, String)> = existing_tracks
+        let existing_meta: HashMap<String, (bool, u8, u32, u64, u64, String)> = existing_tracks
             .iter()
             .map(|t| {
                 (
                     t.id.clone(),
-                    (t.favorite, t.star_rating, t.play_count, t.added_epoch_secs, t.genre.clone()),
+                    (
+                        t.favorite,
+                        t.star_rating,
+                        t.play_count,
+                        t.last_played_epoch_secs,
+                        t.added_epoch_secs,
+                        t.genre.clone(),
+                    ),
                 )
             })
             .collect();
@@ -496,7 +503,16 @@ impl MediaLibrary {
                     probe_audio_file(path, &id)
                 };
 
-                if let Some((fav, stars, plays, added_ts, prev_genre)) = existing_meta.get(&id) { track.favorite = *fav; track.star_rating = *stars; track.play_count = *plays; track.added_epoch_secs = if *added_ts > 0 { *added_ts } else { now }; if track.genre.trim().is_empty() && !prev_genre.trim().is_empty() { track.genre = prev_genre.clone(); } } else {
+                if let Some((fav, stars, plays, last_played, added_ts, prev_genre)) = existing_meta.get(&id) {
+                    track.favorite = *fav;
+                    track.star_rating = *stars;
+                    track.play_count = *plays;
+                    track.last_played_epoch_secs = *last_played;
+                    track.added_epoch_secs = if *added_ts > 0 { *added_ts } else { now };
+                    if track.genre.trim().is_empty() && !prev_genre.trim().is_empty() {
+                        track.genre = prev_genre.clone();
+                    }
+                } else {
                     track.added_epoch_secs = now;
                     added += 1;
                 }
@@ -578,9 +594,29 @@ impl MediaLibrary {
     }
 
     pub fn increment_play_count(&mut self, track_id: &str) {
+        let now = now_epoch_secs();
         if let Some(t) = self.tracks.iter_mut().find(|t| t.id == track_id) {
             t.play_count = t.play_count.saturating_add(1);
-            t.last_played_epoch_secs = now_epoch_secs();
+            t.last_played_epoch_secs = now;
+            return;
+        }
+        // Fallback: match by normalized local file path when played via drop:: or alternate path casing
+        let raw_path = track_id
+            .strip_prefix("local::")
+            .or_else(|| track_id.strip_prefix("drop::"))
+            .unwrap_or(track_id)
+            .replace('\\', "/")
+            .to_ascii_lowercase();
+        if !raw_path.is_empty() {
+            if let Some(t) = self.tracks.iter_mut().find(|t| {
+                t.file_path
+                    .as_deref()
+                    .map(|p| p.replace('\\', "/").eq_ignore_ascii_case(&raw_path))
+                    .unwrap_or(false)
+            }) {
+                t.play_count = t.play_count.saturating_add(1);
+                t.last_played_epoch_secs = now;
+            }
         }
     }
 

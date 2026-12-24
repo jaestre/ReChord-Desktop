@@ -565,10 +565,10 @@ fn core_title(title: &str) -> String {
 
 fn version_words(title: &str) -> HashSet<String> {
     const VWORDS: &[&str] = &[
-        "live", "remix", "remixed", "mix", "mixed", "acoustic", "unplugged", "instrumental",
-        "karaoke", "acapella", "cappella", "demo", "edit", "cover", "sped", "slowed",
+        "live", "remix", "remixed", "acoustic", "unplugged", "instrumental",
+        "karaoke", "acapella", "cappella", "demo", "cover", "sped", "slowed",
         "reverb", "nightcore", "lofi", "orchestral", "extended", "reimagined",
-        "rx", "ii", "iii", "iv", "2", "sequel", "offvocal", "tv",
+        "rx", "ii", "iii", "iv", "2", "sequel", "offvocal",
     ];
     let mut extras = extract_bracketed_contents(title).join(" ");
     if let Some((_, after)) = title.split_once(" - ") {
@@ -591,23 +591,51 @@ fn version_words(title: &str) -> HashSet<String> {
     out
 }
 
-/// Exact core title + exact version/sequel word match (blocks `Black RX` for `Black`).
+fn bilingual_title_cores(title: &str) -> Vec<String> {
+    let mut cores = Vec::new();
+    let primary = core_title(title);
+    if !primary.is_empty() {
+        cores.push(primary);
+    }
+    let no_num = strip_leading_track_num(title);
+    let no_br = strip_brackets(no_num);
+    for sep in [" - ", " – ", " — ", " / "] {
+        if let Some((a, b)) = no_br.split_once(sep) {
+            for part in [a, b] {
+                let n = normalize_match_str(part);
+                if !n.is_empty() && !cores.contains(&n) {
+                    cores.push(n);
+                }
+            }
+        }
+    }
+    cores
+}
+
+/// Exact core title (supporting bilingual `"Native - English"` pairs) + exact
+/// recording-changing version/sequel word match (still blocks `Black RX` for `Black`).
 pub fn titles_match_strict(wanted_title: &str, candidate_title: &str) -> bool {
-    let w_core = core_title(wanted_title);
-    let c_core = core_title(candidate_title);
-    if w_core.is_empty() || c_core.is_empty() {
+    let w_cores = bilingual_title_cores(wanted_title);
+    let c_cores = bilingual_title_cores(candidate_title);
+    if w_cores.is_empty() || c_cores.is_empty() {
         return false;
     }
     if version_words(wanted_title) != version_words(candidate_title) {
         return false;
     }
-    if w_core == c_core {
-        return true;
+    for w in &w_cores {
+        let w_compact: String = w.chars().filter(|c| !c.is_whitespace()).collect();
+        for c in &c_cores {
+            if w == c {
+                return true;
+            }
+            let c_compact: String = c.chars().filter(|ch| !ch.is_whitespace()).collect();
+            if !w_compact.is_empty() && w_compact == c_compact {
+                return true;
+            }
+        }
     }
-    // Allow exact match after collapsing spaces (e.g. "kamen rider black" vs "kamenriderblack")
-    let w_compact: String = w_core.chars().filter(|c| !c.is_whitespace()).collect();
-    let c_compact: String = c_core.chars().filter(|c| !c.is_whitespace()).collect();
-    !w_compact.is_empty() && w_compact == c_compact
+    false
 }
 
 fn artist_tokens(artist: &str) -> HashSet<String> {
@@ -668,7 +696,7 @@ pub fn strict_recording_match(
     if !artists_share_credit(wanted_artist, cand_artist) {
         return false;
     }
-    if wanted_dur_secs > 10.0 && cand_dur_secs > 10.0 && (cand_dur_secs - wanted_dur_secs).abs() > 5.5 {
+    if wanted_dur_secs > 10.0 && cand_dur_secs > 10.0 && (cand_dur_secs - wanted_dur_secs).abs() > 9.0 {
         return false;
     }
     true
@@ -1378,10 +1406,20 @@ fn fetch_lrclib_validated(title: &str, artist: &str, album: &str, duration_secs:
         return Some(hit);
     }
 
-    let queries = [
-        if a_clean.is_empty() { t_clean.clone() } else { format!("{a_clean} {t_clean}") },
-        t_clean,
-    ];
+    let mut queries: Vec<String> = Vec::new();
+    let alt_titles = bilingual_title_cores(title);
+    if !a_clean.is_empty() {
+        queries.push(format!("{a_clean} {t_clean}"));
+    }
+    queries.push(t_clean.clone());
+    for alt in alt_titles {
+        if !alt.eq_ignore_ascii_case(&t_clean) {
+            if !a_clean.is_empty() {
+                queries.push(format!("{a_clean} {alt}"));
+            }
+            queries.push(alt);
+        }
+    }
     let mut best_synced: Option<(f64, String)> = None;
     let mut best_plain: Option<String> = None;
 

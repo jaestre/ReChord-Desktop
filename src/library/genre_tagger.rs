@@ -371,6 +371,12 @@ pub fn clean_lookup_title(raw: &str) -> String {
     }
 }
 
+fn strip_win_verbatim_prefix(p: &str) -> &str {
+    p.strip_prefix("\\\\?\\")
+        .or_else(|| p.strip_prefix("//?/"))
+        .unwrap_or(p)
+}
+
 fn is_in_watched_folders(file_path: Option<&str>, watched_folders: &[String]) -> bool {
     if watched_folders.is_empty() {
         return true;
@@ -378,9 +384,9 @@ fn is_in_watched_folders(file_path: Option<&str>, watched_folders: &[String]) ->
     let Some(fp) = file_path else {
         return true;
     };
-    let norm_fp = fp.replace('\\', "/").to_ascii_lowercase();
+    let norm_fp = strip_win_verbatim_prefix(fp).replace('\\', "/").to_ascii_lowercase();
     watched_folders.iter().any(|dir| {
-        let mut norm_dir = dir.trim().replace('\\', "/").to_ascii_lowercase();
+        let mut norm_dir = strip_win_verbatim_prefix(dir.trim()).replace('\\', "/").to_ascii_lowercase();
         if !norm_dir.ends_with('/') {
             norm_dir.push('/');
         }
@@ -627,30 +633,34 @@ where
 
     for &idx in &pending_indices {
         let t = &all_tracks[idx];
-        let art_clean = primary_artist_name(&t.artist);
+        let raw_art = primary_artist_name(&t.artist);
+        let art_is_unknown = raw_art.is_empty() || raw_art.eq_ignore_ascii_case("unknown artist");
+        let art_clean = if art_is_unknown { "" } else { raw_art };
         let art_k = art_clean.to_ascii_lowercase();
-        let alb_k = format!("{}|{}", t.album.trim().to_ascii_lowercase(), art_k);
-        if art_clean.is_empty() || art_k == "unknown artist" {
+        let sample_t = clean_lookup_title(&t.title);
+        if art_is_unknown && sample_t.is_empty() {
             continue;
         }
-        if let Some(cached_g) = persisted.album_genres.get(&alb_k) {
-            album_resolved.insert(
-                alb_k.clone(),
-                if cached_g.is_empty() { None } else { Some(cached_g.clone()) },
-            );
-            continue;
-        }
-        if let Some(cached_g) = persisted.artist_genres.get(&art_k) {
-            artist_resolved.insert(
-                art_k.clone(),
-                if cached_g.is_empty() { None } else { Some(cached_g.clone()) },
-            );
-            continue;
-        }
-        let dedup_k = if t.album.trim().is_empty() {
-            art_k.clone()
+        let alb_k = if art_is_unknown {
+            format!("title|{}", sample_t.to_ascii_lowercase())
         } else {
+            format!("{}|{}", t.album.trim().to_ascii_lowercase(), art_k)
+        };
+        // Ignore legacy empty "" negative cache entries so prior rate-limits or album-only misses retry cleanly!
+        if let Some(cached_g) = persisted.album_genres.get(&alb_k).filter(|g| !g.trim().is_empty()) {
+            album_resolved.insert(alb_k.clone(), Some(cached_g.clone()));
+            continue;
+        }
+        if !art_is_unknown {
+            if let Some(cached_g) = persisted.artist_genres.get(&art_k).filter(|g| !g.trim().is_empty()) {
+                artist_resolved.insert(art_k.clone(), Some(cached_g.clone()));
+                continue;
+            }
+        }
+        let dedup_k = if art_is_unknown || !t.album.trim().is_empty() {
             alb_k.clone()
+        } else {
+            art_k.clone()
         };
         if seen_query_keys.insert(dedup_k) {
             keys_to_query.push(LookupKey {
@@ -658,7 +668,7 @@ where
                 artist_k: art_k,
                 album: t.album.trim().to_string(),
                 album_k: alb_k,
-                sample_title: clean_lookup_title(&t.title),
+                sample_title: sample_t,
             });
         }
     }
@@ -719,18 +729,17 @@ where
     {
         let guard = results_mutex.lock().unwrap_or_else(|e| e.into_inner());
         for (k, found) in guard.iter() {
-            let store_val = found.clone().unwrap_or_default();
-            if !k.album.is_empty() {
-                persisted.album_genres.insert(k.album_k.clone(), store_val.clone());
-                album_resolved.insert(k.album_k.clone(), found.clone());
-            }
             if let Some(ref g) = found {
-                persisted.artist_genres.insert(k.artist_k.clone(), g.clone());
-                artist_resolved.insert(k.artist_k.clone(), Some(g.clone()));
-            } else {
-                persisted.artist_genres.entry(k.artist_k.clone()).or_default();
+                if !k.album_k.is_empty() {
+                    persisted.album_genres.insert(k.album_k.clone(), g.clone());
+                    album_resolved.insert(k.album_k.clone(), Some(g.clone()));
+                }
+                if !k.artist_k.is_empty() {
+                    persisted.artist_genres.insert(k.artist_k.clone(), g.clone());
+                    artist_resolved.insert(k.artist_k.clone(), Some(g.clone()));
+                }
+                cache_dirty = true;
             }
-            cache_dirty = true;
         }
     }
     if cache_dirty {
@@ -748,12 +757,18 @@ where
         if cancel.load(Ordering::Relaxed) {
             break;
         }
-        let art_k = primary_artist_name(&all_tracks[idx].artist).to_ascii_lowercase();
-        let alb_k = format!("{}|{}", all_tracks[idx].album.trim().to_ascii_lowercase(), art_k);
+        let raw_art = primary_artist_name(&all_tracks[idx].artist);
+        let art_is_unknown = raw_art.is_empty() || raw_art.eq_ignore_ascii_case("unknown artist");
+        let art_k = if art_is_unknown { String::new() } else { raw_art.to_ascii_lowercase() };
+        let alb_k = if art_is_unknown {
+            format!("title|{}", clean_lookup_title(&all_tracks[idx].title).to_ascii_lowercase())
+        } else {
+            format!("{}|{}", all_tracks[idx].album.trim().to_ascii_lowercase(), art_k)
+        };
         let resolved = album_resolved
             .get(&alb_k)
             .and_then(|o| o.clone())
-            .or_else(|| artist_resolved.get(&art_k).and_then(|o| o.clone()));
+            .or_else(|| if art_k.is_empty() { None } else { artist_resolved.get(&art_k).and_then(|o| o.clone()) });
 
         if let Some(g) = resolved {
             let id = all_tracks[idx].id.clone();
@@ -901,14 +916,13 @@ fn lookup_verified_genre(key: &LookupKey, cancel: &AtomicBool) -> Option<String>
     best.map(|(g, _)| g)
 }
 
-fn lookup_itunes_genre(artist: &str, album: &str, title: &str) -> Option<(String, GenreTier)> {
-    let query = if album.is_empty() {
-        format!("{artist} {title}")
-    } else {
-        format!("{artist} {album}")
-    };
-    let term = crate::addons::url_encode_simple(&query);
-    let url = format!("https://itunes.apple.com/search?term={term}&media=music&entity=album&limit=3");
+fn query_itunes_entity(query: &str, entity: &str, artist: &str) -> Option<(String, GenreTier)> {
+    let q_trim = query.trim();
+    if q_trim.is_empty() {
+        return None;
+    }
+    let term = crate::addons::url_encode_simple(q_trim);
+    let url = format!("https://itunes.apple.com/search?term={term}&media=music&entity={entity}&limit=5");
     let resp = match genre_http_agent().get(&url).call() {
         Ok(r) => r,
         Err(ureq::Error::Status(429 | 403, _)) => {
@@ -920,17 +934,19 @@ fn lookup_itunes_genre(artist: &str, album: &str, title: &str) -> Option<(String
     record_host_outcome(itunes_pacer(), false);
     let val = resp.into_json::<serde_json::Value>().ok()?;
     let results = val.get("results")?.as_array()?;
-    let art_lower = artist.to_ascii_lowercase();
-    for item in results {
-        let cand_art = item
-            .get("artistName")
-            .and_then(|v| v.as_str())
-            .unwrap_or("")
-            .to_ascii_lowercase();
-        if cand_art.contains(&art_lower) || art_lower.contains(&cand_art) {
-            if let Some(raw_g) = item.get("primaryGenreName").and_then(|v| v.as_str()) {
-                if let Some(found) = canonicalize_single_genre(raw_g) {
-                    return Some(found);
+    let art_lower = artist.trim().to_ascii_lowercase();
+    if !art_lower.is_empty() {
+        for item in results {
+            let cand_art = item
+                .get("artistName")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_ascii_lowercase();
+            if !cand_art.is_empty() && (cand_art.contains(&art_lower) || art_lower.contains(&cand_art)) {
+                if let Some(raw_g) = item.get("primaryGenreName").and_then(|v| v.as_str()) {
+                    if let Some(found) = canonicalize_single_genre(raw_g) {
+                        return Some(found);
+                    }
                 }
             }
         }
@@ -942,8 +958,27 @@ fn lookup_itunes_genre(artist: &str, album: &str, title: &str) -> Option<(String
         .and_then(canonicalize_single_genre)
 }
 
+fn lookup_itunes_genre(artist: &str, album: &str, title: &str) -> Option<(String, GenreTier)> {
+    let art_ok = !artist.trim().is_empty();
+    let alb_ok = !album.trim().is_empty() && !album.eq_ignore_ascii_case("local music");
+    if art_ok && alb_ok {
+        if let Some(hit) = query_itunes_entity(&format!("{artist} {album}"), "album", artist) {
+            return Some(hit);
+        }
+    }
+    // Fallback to song entity (handles singles, anime/tokusatsu, folder-named albums & Unknown Artist!)
+    let song_q = if art_ok { format!("{artist} {title}") } else { title.to_string() };
+    query_itunes_entity(&song_q, "song", artist)
+}
+
 fn lookup_deezer_genre(artist: &str, title: &str) -> Option<(String, GenreTier)> {
-    let q = crate::addons::url_encode_simple(&format!("artist:\"{artist}\" track:\"{title}\""));
+    let raw_q = if artist.trim().is_empty() {
+        if title.trim().is_empty() { return None; }
+        format!("track:\"{title}\"")
+    } else {
+        format!("artist:\"{artist}\" track:\"{title}\"")
+    };
+    let q = crate::addons::url_encode_simple(&raw_q);
     let search_url = format!("https://api.deezer.com/search/track?q={q}&limit=1");
     let resp = match genre_http_agent().get(&search_url).call() {
         Ok(r) => r,
@@ -974,6 +1009,9 @@ fn lookup_deezer_genre(artist: &str, title: &str) -> Option<(String, GenreTier)>
 }
 
 fn lookup_musicbrainz_artist_genre(artist: &str) -> Option<(String, GenreTier)> {
+    if artist.trim().is_empty() || artist.eq_ignore_ascii_case("unknown artist") {
+        return None;
+    }
     let q = crate::addons::url_encode_simple(&format!("artist:\"{artist}\""));
     let url = format!("https://musicbrainz.org/ws/2/artist?query={q}&fmt=json&limit=1");
     let resp = match genre_http_agent().get(&url).call() {

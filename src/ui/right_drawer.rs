@@ -239,6 +239,7 @@ fn paint_wrapped_word_highlighted_line(
 pub struct FullscreenLyricsActions {
     pub exit_fullscreen: bool,
     pub open_lyrics_settings: bool,
+    pub offset_delta_ms: i32,
     pub refetch_lyrics: bool,
     pub toggle_play: bool,
     pub prev_track: bool,
@@ -278,8 +279,8 @@ pub fn show_fullscreen_lyrics_stage(
         actions.exit_fullscreen = true;
     }
 
-    // Top-right floating controls: Lyrics settings + Exit See Lyrics
-    let top_bar_rect = egui::Rect::from_min_size(egui::pos2(full.right() - 280.0, full.top() + 14.0), egui::vec2(262.0, 34.0));
+    // Top-right floating controls: Quick sync nudge (-100/+100ms) + Lyrics settings + Exit (Esc)
+    let top_bar_rect = egui::Rect::from_min_size(egui::pos2(full.right() - 440.0, full.top() + 14.0), egui::vec2(422.0, 34.0));
     let mut top_ui = ui.new_child(egui::UiBuilder::new().max_rect(top_bar_rect).layout(egui::Layout::right_to_left(egui::Align::Center)));
     top_ui.horizontal(|ui| {
         if ui.add(egui::Button::new("Exit (Esc)").corner_radius(CornerRadius::same(10))).clicked() {
@@ -287,6 +288,12 @@ pub fn show_fullscreen_lyrics_stage(
         }
         if ui.add(egui::Button::new("Lyrics settings").corner_radius(CornerRadius::same(10))).clicked() {
             actions.open_lyrics_settings = true;
+        }
+        if ui.add(egui::Button::new("+100ms").corner_radius(CornerRadius::same(10))).on_hover_text("Advance lyrics by 100 ms for this track").clicked() {
+            actions.offset_delta_ms = 100;
+        }
+        if ui.add(egui::Button::new("-100ms").corner_radius(CornerRadius::same(10))).on_hover_text("Delay lyrics by 100 ms for this track").clicked() {
+            actions.offset_delta_ms = -100;
         }
     });
 
