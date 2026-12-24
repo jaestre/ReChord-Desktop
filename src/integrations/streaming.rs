@@ -1689,3 +1689,344 @@ pub fn tidal_browser_sign_in_detect() -> Result<TidalNativeSession, String> {
     }
     Err("No verified TIDAL user session found — sign in via the TIDAL browser window.".into())
 }
+
+
+/// Pure-Rust Base64 decoder (handles standard & URL-safe alphabets with optional whitespace/padding).
+pub fn decode_base64_bytes(input: &str) -> Option<Vec<u8>> {
+    let mut out = Vec::with_capacity((input.len() * 3) / 4);
+    let mut buf: u32 = 0;
+    let mut bits: u8 = 0;
+    for b in input.bytes() {
+        if b.is_ascii_whitespace() || b == b'=' {
+            continue;
+        }
+        let v = match b {
+            b'A'..=b'Z' => b - b'A',
+            b'a'..=b'z' => b - b'a' + 26,
+            b'0'..=b'9' => b - b'0' + 52,
+            b'+' | b'-' => 62,
+            b'/' | b'_' => 63,
+            _ => return None,
+        };
+        buf = (buf << 6) | (v as u32);
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.push(((buf >> bits) & 0xff) as u8);
+        }
+    }
+    Some(out)
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TidalNativeManifest {
+    Bts {
+        urls: Vec<String>,
+        mime_type: String,
+        codecs: String,
+    },
+    DashXml {
+        mpd_xml: String,
+    },
+}
+
+/// Parses TIDAL's `/v1/tracks/{id}/playbackinfopostpaywall` JSON response into either a
+/// direct BTS URL manifest (`application/vnd.tidal.bts`) or DASH MPD XML (`application/dash+xml`).
+pub fn parse_tidal_playback_manifest(
+    val: &Value,
+) -> Result<(TidalNativeManifest, String, u32, Option<u8>, u32, TidalReplayGain), String> {
+    let mime = val
+        .get("manifestMimeType")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase();
+    let raw_b64 = val
+        .get("manifest")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| "TIDAL playbackinfo response missing manifest.".to_string())?;
+    let decoded = decode_base64_bytes(raw_b64)
+        .and_then(|b| String::from_utf8(b).ok())
+        .ok_or_else(|| "TIDAL playbackinfo manifest base64 decode failed.".to_string())?;
+
+    let sample_rate = val.get("sampleRate").and_then(Value::as_u64).unwrap_or(0) as u32;
+    let bit_depth = val.get("bitDepth").and_then(Value::as_u64).map(|b| b as u8);
+    let rg = TidalReplayGain {
+        track_gain: val.get("trackReplayGain").and_then(Value::as_f64),
+        track_peak: val.get("trackPeakAmplitude").and_then(Value::as_f64),
+        album_gain: val.get("albumReplayGain").and_then(Value::as_f64),
+        album_peak: val.get("albumPeakAmplitude").and_then(Value::as_f64),
+    };
+    let aq = val.get("audioQuality").and_then(Value::as_str).unwrap_or("LOSSLESS");
+
+    if mime.contains("vnd.tidal.bts") || decoded.trim_start().starts_with('{') {
+        let j: Value = serde_json::from_str(&decoded)
+            .map_err(|e| format!("Invalid TIDAL BTS manifest JSON: {e}"))?;
+        let urls: Vec<String> = j
+            .get("urls")
+            .and_then(Value::as_array)
+            .map(|a| {
+                a.iter()
+                    .filter_map(Value::as_str)
+                    .filter(|u| u.starts_with("http"))
+                    .map(str::to_string)
+                    .collect()
+            })
+            .unwrap_or_default();
+        if urls.is_empty() {
+            return Err("TIDAL BTS manifest contained no stream URLs.".into());
+        }
+        let mime_type = j.get("mimeType").and_then(Value::as_str).unwrap_or("audio/flac").to_string();
+        let codecs = j.get("codecs").and_then(Value::as_str).unwrap_or("flac").to_string();
+        let codec_out = if codecs.is_empty() {
+            if mime_type.contains("flac") { "flac".into() } else { "mp4a.40.2".into() }
+        } else {
+            codecs.clone()
+        };
+        let bitrate = if is_lossless_codec(&codec_out) { 1411 } else { 320 };
+        return Ok((
+            TidalNativeManifest::Bts { urls, mime_type, codecs },
+            codec_out,
+            sample_rate,
+            bit_depth,
+            bitrate,
+            rg,
+        ));
+    }
+
+    if mime.contains("dash+xml") || decoded.contains("<MPD") {
+        let codec_out = if decoded.to_ascii_lowercase().contains("flac") || aq.contains("LOSSLESS") {
+            "flac".to_string()
+        } else {
+            "mp4a.40.2".to_string()
+        };
+        let bitrate = if is_lossless_codec(&codec_out) { 2116 } else { 320 };
+        return Ok((
+            TidalNativeManifest::DashXml { mpd_xml: decoded },
+            codec_out,
+            sample_rate,
+            bit_depth,
+            bitrate,
+            rg,
+        ));
+    }
+
+    Err(format!("Unsupported TIDAL manifest MIME type: {mime}"))
+}
+
+fn download_dash_segments_from_xml(mpd_xml: &str, out: &Path) -> Result<(), String> {
+    let plan = plan_dash_download("", mpd_xml)?;
+    let mut file = std::fs::File::create(out).map_err(|e| format!("cannot create DASH temp file: {e}"))?;
+    let res = (|| {
+        if let Some(init) = &plan.init_url {
+            download_bytes_append(init, &mut file)?;
+        }
+        match &plan.media {
+            DashMedia::List(urls) => {
+                for u in urls {
+                    download_bytes_append(u, &mut file)?;
+                }
+            }
+            DashMedia::Template { template, start_number, count } => {
+                for i in 0..*count {
+                    download_bytes_append(&expand_number_template(template, start_number + i), &mut file)?;
+                }
+            }
+        }
+        Ok(())
+    })();
+    drop(file);
+    if let Err(e) = res {
+        let _ = std::fs::remove_file(out);
+        return Err(e);
+    }
+    Ok(())
+}
+
+/// Resolves and downloads/streams a TIDAL track natively using the signed-in user's PKCE
+/// Bearer access token (`api.tidal.com/v1/tracks/{id}/playbackinfopostpaywall`) — no external
+/// Vercel add-on required! Automatically retries with `refresh_token` on HTTP 401.
+#[allow(clippy::too_many_arguments)]
+pub fn tidal_native_download_to(
+    item: &TidalSearchItem,
+    access_token: &str,
+    refresh_token: &str,
+    custom_client_id: &str,
+    country_code: &str,
+    dest_dir: &Path,
+    allow_lossy: bool,
+    finalize_to_flac: bool,
+) -> Result<TidalDownloaded, String> {
+    let mut tok = access_token.trim().to_string();
+    if tok.is_empty() || tok.starts_with("cookie::") {
+        return Err("TIDAL PKCE access token missing — sign in to TIDAL in Sources & Add-ons.".into());
+    }
+    let cc = if country_code.trim().is_empty() { "US" } else { country_code.trim() };
+    let qualities: &[&str] = if allow_lossy {
+        &["HI_RES_LOSSLESS", "LOSSLESS", "HIGH", "LOW"]
+    } else {
+        &["HI_RES_LOSSLESS", "LOSSLESS", "HIGH"]
+    };
+
+    let mut refreshed_once = false;
+    let mut last_err = String::new();
+    let mut resolved: Option<(TidalNativeManifest, String, u32, Option<u8>, u32, TidalReplayGain)> = None;
+
+    'outer: for &q in qualities {
+        loop {
+            let url = format!("https://api.tidal.com/v1/tracks/{}/playbackinfopostpaywall", item.opaque_id);
+            let resp = shared_agent()
+                .get(&url)
+                .set("Authorization", &format!("Bearer {tok}"))
+                .set("Accept", "application/json")
+                .query("audioquality", q)
+                .query("playbackmode", "STREAM")
+                .query("assetpresentation", "FULL")
+                .query("countryCode", cc)
+                .call();
+            match resp {
+                Ok(r) => {
+                    match r.into_json::<Value>().map_err(|e| e.to_string()).and_then(|v| parse_tidal_playback_manifest(&v)) {
+                        Ok(parsed) => {
+                            resolved = Some(parsed);
+                            break 'outer;
+                        }
+                        Err(e) => {
+                            last_err = e;
+                            break;
+                        }
+                    }
+                }
+                Err(ureq::Error::Status(401, _)) if !refreshed_once && !refresh_token.trim().is_empty() => {
+                    refreshed_once = true;
+                    match tidal_refresh_access_token(custom_client_id, refresh_token) {
+                        Ok(new_sess) => {
+                            tok = new_sess.access_token;
+                            continue;
+                        }
+                        Err(e) => {
+                            last_err = format!("TIDAL session expired ({e})");
+                            break 'outer;
+                        }
+                    }
+                }
+                Err(ureq::Error::Status(code, r)) => {
+                    let body = r.into_string().unwrap_or_default();
+                    last_err = format!("TIDAL playbackinfo HTTP {code} ({q}): {}", body.chars().take(160).collect::<String>());
+                    break;
+                }
+                Err(e) => {
+                    last_err = format!("TIDAL network error: {e}");
+                    break;
+                }
+            }
+        }
+    }
+
+    let (manifest, codec, sample_rate, bit_depth, bitrate_kbps, _rg) = resolved.ok_or_else(|| {
+        if last_err.is_empty() {
+            "TIDAL did not return a playable stream for this track.".to_string()
+        } else {
+            last_err
+        }
+    })?;
+
+    std::fs::create_dir_all(dest_dir).map_err(|e| format!("Cannot create destination folder: {e}"))?;
+    let stem = streaming_file_stem(&item.artist, &item.title, item.explicit);
+    let lossless = is_lossless_codec(&codec);
+    let raw_ext = if lossless { "flac" } else { "m4a" };
+    let target_dest = if finalize_to_flac {
+        dest_dir.join(format!("{stem}.flac"))
+    } else {
+        dest_dir.join(format!("tidal_{}.{raw_ext}", item.opaque_id))
+    };
+
+    if target_dest.is_file() && target_dest.metadata().map(|m| m.len() > 16_000).unwrap_or(false) {
+        return Ok(TidalDownloaded {
+            path: target_dest,
+            codec,
+            sample_rate,
+            bit_depth,
+            bitrate_kbps,
+        });
+    }
+
+    let tmp_raw = unique_sibling_temp(&target_dest, "native_raw");
+    match manifest {
+        TidalNativeManifest::Bts { urls, .. } => {
+            let mut ok = false;
+            let mut fetch_err = String::new();
+            for u in &urls {
+                match shared_agent().get(u).set("User-Agent", "ReChord-PC/1.18").call() {
+                    Ok(resp) => {
+                        let mut reader = resp.into_reader();
+                        if let Err(e) = std::fs::File::create(&tmp_raw).and_then(|mut f| std::io::copy(&mut reader, &mut f)) {
+                            fetch_err = format!("Writing TIDAL stream failed: {e}");
+                        } else {
+                            ok = true;
+                            break;
+                        }
+                    }
+                    Err(e) => fetch_err = format!("TIDAL stream fetch failed: {e}"),
+                }
+            }
+            if !ok {
+                let _ = std::fs::remove_file(&tmp_raw);
+                return Err(fetch_err);
+            }
+        }
+        TidalNativeManifest::DashXml { mpd_xml } => {
+            download_dash_segments_from_xml(&mpd_xml, &tmp_raw)?;
+        }
+    }
+
+    let final_path = if finalize_to_flac {
+        let spec = StreamingDownloadSpec {
+            artist: item.artist.clone(),
+            title: item.title.clone(),
+            album: item.album.clone(),
+            explicit: item.explicit,
+            duration_secs: item.duration_secs,
+            cover_url: item.artwork_url.clone(),
+            lyrics_lrc: None,
+            year: if item.release_date.is_empty() { None } else { Some(item.release_date.clone()) },
+            track_number: if item.track_number > 0 { Some(item.track_number) } else { None },
+            source_url: if item.share_url.is_empty() { None } else { Some(item.share_url.clone()) },
+        };
+        let res = finalize_streaming_download_to_flac(&tmp_raw, dest_dir, &spec);
+        let _ = std::fs::remove_file(&tmp_raw);
+        res?
+    } else if lossless {
+        // For DASH FLAC-in-MP4 containers, unwrap cleanly to a real .flac file so Symphonia plays it!
+        let is_raw_flac = std::fs::File::open(&tmp_raw)
+            .and_then(|mut f| {
+                let mut h = [0u8; 4];
+                f.read_exact(&mut h)?;
+                Ok(&h == b"fLaC")
+            })
+            .unwrap_or(false);
+        if is_raw_flac {
+            finalize_temp_file(&tmp_raw, &target_dest)?;
+        } else {
+            let tmp_flac = unique_sibling_temp(&target_dest, "unwrapped");
+            let ext_res = extract_flac_with_ffmpeg(&tmp_raw, &tmp_flac, &codec);
+            let _ = std::fs::remove_file(&tmp_raw);
+            ext_res?;
+            finalize_temp_file(&tmp_flac, &target_dest)?;
+        }
+        target_dest
+    } else {
+        finalize_temp_file(&tmp_raw, &target_dest)?;
+        target_dest
+    };
+
+    Ok(TidalDownloaded {
+        path: final_path,
+        codec,
+        sample_rate,
+        bit_depth,
+        bitrate_kbps,
+    })
+}

@@ -648,3 +648,72 @@ fn wasapi_exclusive_master_toggle_and_cdp_web_auth_parsers_spec() {
         Some("0123456789abcdef0123456789abcdef0123456789abcdef")
     );
 }
+
+
+#[test]
+fn tidal_native_playback_manifest_and_deezer_blowfish_decrypt_spec() {
+    use rechord_pc::integrations::deezer::{
+        decrypt_deezer_bf_cbc_stripe, derive_deezer_bf_key, BlowfishCipher,
+    };
+    use rechord_pc::integrations::streaming::{
+        parse_tidal_playback_manifest, TidalNativeManifest,
+    };
+
+    // 1. Verify Blowfish cipher against Bruce Schneier's published official test vector:
+    //    key = "abcdefghijklmnopqrstuvwxyz", "BLOWFISH" (0x424c4f57 46495348) -> 0x324ed0fe f413a203
+    let bf = BlowfishCipher::new(b"abcdefghijklmnopqrstuvwxyz");
+    let (cl, cr) = bf.encrypt_block(0x424c_4f57, 0x4649_5348);
+    assert_eq!((cl, cr), (0x324e_d0fe, 0xf413_a203));
+    assert_eq!(bf.decrypt_block(cl, cr), (0x424c_4f57, 0x4649_5348));
+
+    // 2. Verify Deezer BF_CBC_STRIPE key derivation & 3-stripe chunk roundtrip
+    let key = derive_deezer_bf_key("3135556");
+    let key_hex: String = key.iter().map(|b| format!("{b:02x}")).collect();
+    assert_eq!(key_hex, "6c6c666b39662c37652575603c643439");
+
+    let mut plain = vec![0u8; 2048 * 4 + 123];
+    for (i, b) in plain.iter_mut().enumerate() {
+        *b = (i.wrapping_mul(31).wrapping_add(7) & 0xff) as u8;
+    }
+    plain[0..4].copy_from_slice(b"fLaC");
+    let mut encrypted = plain.clone();
+    let dz_bf = BlowfishCipher::new(&key);
+    const IV: [u8; 8] = [0, 1, 2, 3, 4, 5, 6, 7];
+    // Encrypt chunks 0 and 3 (every 3rd full 2048-byte chunk)
+    dz_bf.encrypt_cbc_in_place(&mut encrypted[0..2048], IV);
+    dz_bf.encrypt_cbc_in_place(&mut encrypted[2048 * 3..2048 * 4], IV);
+    assert_ne!(&encrypted[0..4], b"fLaC");
+    decrypt_deezer_bf_cbc_stripe(&mut encrypted, "3135556");
+    assert_eq!(encrypted, plain);
+
+    // 3. Verify TIDAL native playbackinfopostpaywall BTS (base64 JSON) & DASH (base64 MPD) parsers
+    // Base64 of `{"mimeType":"audio/flac","codecs":"flac","urls":["https://sp-pr-cf.audio.tidal.com/track.flac"]}`
+    let bts_b64 = "eyJtaW1lVHlwZSI6ImF1ZGlvL2ZsYWMiLCJjb2RlY3MiOiJmbGFjIiwidXJscyI6WyJodHRwczovL3NwLXByLWNmLmF1ZGlvLnRpZGFsLmNvbS90cmFjay5mbGFjIl19";
+    let bts_val = serde_json::json!({
+        "manifestMimeType": "application/vnd.tidal.bts",
+        "manifest": bts_b64,
+        "audioQuality": "LOSSLESS",
+        "sampleRate": 44100,
+        "bitDepth": 16
+    });
+    let (man, codec, sr, bd, _, _) = parse_tidal_playback_manifest(&bts_val).expect("BTS manifest parses");
+    assert_eq!(codec, "flac");
+    assert_eq!(sr, 44100);
+    assert_eq!(bd, Some(16));
+    assert!(matches!(man, TidalNativeManifest::Bts { urls, .. } if urls[0].contains("track.flac")));
+
+    // Base64 of `<MPD><Representation codecs="flac"/></MPD>`
+    let dash_b64 = "PE1QRD48UmVwcmVzZW50YXRpb24gY29kZWNzPSJmbGFjIi8+PC9NUEQ+";
+    let dash_val = serde_json::json!({
+        "manifestMimeType": "application/dash+xml",
+        "manifest": dash_b64,
+        "audioQuality": "HI_RES_LOSSLESS",
+        "sampleRate": 96000,
+        "bitDepth": 24
+    });
+    let (dman, dcodec, dsr, dbd, _, _) = parse_tidal_playback_manifest(&dash_val).expect("DASH manifest parses");
+    assert_eq!(dcodec, "flac");
+    assert_eq!(dsr, 96000);
+    assert_eq!(dbd, Some(24));
+    assert!(matches!(dman, TidalNativeManifest::DashXml { mpd_xml } if mpd_xml.contains("<MPD>")));
+}
