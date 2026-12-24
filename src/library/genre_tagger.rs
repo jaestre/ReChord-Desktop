@@ -292,7 +292,7 @@ fn genre_http_agent() -> &'static ureq::Agent {
         ureq::AgentBuilder::new()
             .timeout_connect(Duration::from_secs(4))
             .timeout_read(Duration::from_secs(6))
-            .user_agent("ReChord-PC/1.16 (genre-classifier)")
+            .user_agent("ReChord-PC/1.17 (genre-classifier)")
             .build()
     })
 }

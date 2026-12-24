@@ -51,22 +51,20 @@ pub fn show_lyrics_panel(ui: &mut Ui, lyrics: &SyncedLyrics, lyrics_loading: boo
             for (idx, line) in lyrics.lines.iter().enumerate() {
                 let is_active = active_idx == Some(idx);
                 let is_past = active_idx.map(|a| idx < a).unwrap_or(false);
-                // v1.04 "Blur unfocused lyrics": keep the spotlight on the active
-                // line - inactive lines fade and get a frosted veil (egui has no
-                // real gaussian blur, so this is the closest glass look).
-                let (color, size) = if is_active {
-                    (theme_t.text_primary, 17.0)
-                } else if blur_unfocused {
-                    (Color32::from_white_alpha(if is_past { 45 } else { 70 }), 13.0)
-                } else if is_past {
-                    (palette.accent_soft.gamma_multiply(0.62), 13.5)
-                } else {
-                    (theme_t.text_muted, 13.5)
-                };
-                let resp = ui.add(egui::Label::new(egui::RichText::new(lyrics.display_text(idx, romanize_cjk)).size(size).strong().color(color)).wrap().sense(egui::Sense::click()));
-                if blur_unfocused && !is_active {
-                    ui.painter().rect_filled(resp.rect.expand2(Vec2::new(3.0, 1.0)), CornerRadius::same(7), Color32::from_rgba_unmultiplied(16, 18, 24, 80));
-                }
+                let size = if is_active { 17.5 } else if blur_unfocused { 13.0 } else { 13.5 };
+                let (tokens, active_w, _wp) = lyrics.line_words_for_display(idx, position_ms, lyrics_offset_ms, romanize_cjk);
+                let resp = paint_wrapped_word_highlighted_line(
+                    ui,
+                    &tokens,
+                    is_active,
+                    is_past,
+                    active_w,
+                    blur_unfocused,
+                    size,
+                    palette,
+                    theme_t.text_primary,
+                    theme_t.text_muted,
+                );
                 if is_active { resp.scroll_to_me(Some(egui::Align::Center)); }
                 if resp.clicked() && lyrics.is_synced { actions.seek_to_ms = Some(line.timestamp_ms); }
                 ui.add_space(7.0);
@@ -168,4 +166,234 @@ pub fn show_queue_panel(ui: &mut Ui, queue: &[TrackEntry], current_index: Option
 
 fn truncate_q(s: &str, max_chars: usize) -> String {
     if s.chars().count() <= max_chars { s.to_string() } else { let mut out: String = s.chars().take(max_chars.saturating_sub(1)).collect(); out.push('…'); out }
+}
+
+
+fn paint_wrapped_word_highlighted_line(
+    ui: &mut Ui,
+    tokens: &[(String, u64, u64)],
+    is_active: bool,
+    is_past: bool,
+    active_word: Option<usize>,
+    blur_unfocused: bool,
+    font_size: f32,
+    palette: &AdaptivePalette,
+    primary_col: Color32,
+    muted_col: Color32,
+) -> egui::Response {
+    let max_w = ui.available_width().max(80.0);
+    let font = egui::FontId::proportional(font_size);
+    let line_h = font_size * 1.38;
+    let space_w = ui.painter().layout_no_wrap(" ".into(), font.clone(), primary_col).size().x;
+
+    struct PlacedWord<'a> {
+        text: &'a str,
+        rect: egui::Rect,
+        idx: usize,
+    }
+    let mut placed: Vec<PlacedWord<'_>> = Vec::with_capacity(tokens.len());
+    let mut cx = 0.0_f32;
+    let mut cy = 0.0_f32;
+    for (i, (w_txt, _, _)) in tokens.iter().enumerate() {
+        let galley = ui.painter().layout_no_wrap(w_txt.clone(), font.clone(), primary_col);
+        let ww = galley.size().x;
+        if cx > 0.0 && cx + ww > max_w {
+            cx = 0.0;
+            cy += line_h;
+        }
+        placed.push(PlacedWord {
+            text: w_txt.as_str(),
+            rect: egui::Rect::from_min_size(egui::pos2(cx, cy), egui::vec2(ww, line_h)),
+            idx: i,
+        });
+        cx += ww + space_w;
+    }
+    let total_h = (cy + line_h).max(line_h);
+    let (area, resp) = ui.allocate_exact_size(egui::vec2(max_w, total_h), egui::Sense::click());
+    let p = ui.painter();
+
+    for pw in &placed {
+        let r = pw.rect.translate(area.min.to_vec2());
+        let col = if is_active {
+            match active_word {
+                Some(aw) if pw.idx == aw => {
+                    p.rect_filled(r.expand2(egui::vec2(6.0, 2.0)), CornerRadius::same(8), Color32::from_white_alpha(38));
+                    Color32::WHITE
+                }
+                Some(aw) if pw.idx < aw => Color32::from_white_alpha(232),
+                _ => Color32::from_white_alpha(128),
+            }
+        } else if blur_unfocused {
+            Color32::from_white_alpha(if is_past { 52 } else { 78 })
+        } else if is_past {
+            palette.accent_soft.gamma_multiply(0.62)
+        } else {
+            muted_col
+        };
+        p.text(r.left_top(), egui::Align2::LEFT_TOP, pw.text, font.clone(), col);
+    }
+    resp
+}
+
+#[derive(Debug, Default)]
+pub struct FullscreenLyricsActions {
+    pub exit_fullscreen: bool,
+    pub open_lyrics_settings: bool,
+    pub toggle_play: bool,
+    pub prev_track: bool,
+    pub next_track: bool,
+    pub seek_to_ms: Option<u64>,
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn show_fullscreen_lyrics_stage(
+    ui: &mut Ui,
+    lyrics: &SyncedLyrics,
+    lyrics_loading: bool,
+    position_ms: u64,
+    lyrics_offset_ms: i32,
+    romanize_cjk: bool,
+    blur_unfocused: bool,
+    is_playing: bool,
+    title: &str,
+    artist: &str,
+    palette: &AdaptivePalette,
+    render_left_player: impl FnOnce(&mut Ui, egui::Rect),
+) -> FullscreenLyricsActions {
+    let mut actions = FullscreenLyricsActions::default();
+    let full = ui.max_rect();
+    let split_x = full.left() + full.width() * 0.45;
+    let left_rect = egui::Rect::from_min_max(full.min, egui::pos2(split_x, full.bottom()));
+    let right_rect = egui::Rect::from_min_max(egui::pos2(split_x + 24.0, full.top() + 56.0), egui::pos2(full.right() - 44.0, full.bottom() - 84.0));
+
+    // Left column: selected player hero face ONLY (Vinyl, Tape, Speaker, or Poster).
+    let mut left_ui = ui.new_child(egui::UiBuilder::new().max_rect(left_rect).layout(egui::Layout::top_down(egui::Align::Center)));
+    render_left_player(&mut left_ui, left_rect);
+
+    // Top-left Back control: exits full-screen lyrics mode (Esc also works).
+    let back_rect = egui::Rect::from_min_size(egui::pos2(full.left() + 18.0, full.top() + 14.0), egui::vec2(110.0, 34.0));
+    let mut back_ui = ui.new_child(egui::UiBuilder::new().max_rect(back_rect).layout(egui::Layout::left_to_right(egui::Align::Center)));
+    if back_ui.add(egui::Button::new("← Back").corner_radius(CornerRadius::same(10))).on_hover_text("Exit See Lyrics (Esc)").clicked() {
+        actions.exit_fullscreen = true;
+    }
+
+    // Top-right floating controls: Lyrics settings + Exit See Lyrics
+    let top_bar_rect = egui::Rect::from_min_size(egui::pos2(full.right() - 280.0, full.top() + 14.0), egui::vec2(262.0, 34.0));
+    let mut top_ui = ui.new_child(egui::UiBuilder::new().max_rect(top_bar_rect).layout(egui::Layout::right_to_left(egui::Align::Center)));
+    top_ui.horizontal(|ui| {
+        if ui.add(egui::Button::new("Exit (Esc)").corner_radius(CornerRadius::same(10))).clicked() {
+            actions.exit_fullscreen = true;
+        }
+        if ui.add(egui::Button::new("Lyrics settings").corner_radius(CornerRadius::same(10))).clicked() {
+            actions.open_lyrics_settings = true;
+        }
+    });
+
+    // Right column: large per-word highlighted kinetic lyrics
+    let mut r_ui = ui.new_child(egui::UiBuilder::new().max_rect(right_rect).layout(egui::Layout::top_down(egui::Align::LEFT)));
+    r_ui.label(egui::RichText::new(title).size(22.0).strong().color(Color32::WHITE));
+    r_ui.label(egui::RichText::new(artist).size(14.0).color(palette.accent_soft));
+    r_ui.add_space(16.0);
+
+    if lyrics.lines.is_empty() {
+        r_ui.label(egui::RichText::new(if lyrics_loading { "Fetching lyrics..." } else { "No synced lyrics found for this track." }).size(24.0).color(Color32::from_white_alpha(150)));
+    } else {
+        let active_idx = lyrics.active_line_index(position_ms, lyrics_offset_ms);
+        egui::ScrollArea::vertical().id_salt("fullscreen_lyrics_scroll").auto_shrink([false, false]).show(&mut r_ui, |ui| {
+            for (idx, line) in lyrics.lines.iter().enumerate() {
+                let is_active = active_idx == Some(idx);
+                let is_past = active_idx.map(|a| idx < a).unwrap_or(false);
+                let size = if is_active { 42.0 } else if blur_unfocused { 26.0 } else { 28.0 };
+                let (tokens, active_w, _wp) = lyrics.line_words_for_display(idx, position_ms, lyrics_offset_ms, romanize_cjk);
+                let resp = paint_wrapped_word_highlighted_line(
+                    ui,
+                    &tokens,
+                    is_active,
+                    is_past,
+                    active_w,
+                    blur_unfocused,
+                    size,
+                    palette,
+                    Color32::WHITE,
+                    Color32::from_white_alpha(110),
+                );
+                if is_active {
+                    resp.scroll_to_me(Some(egui::Align::Center));
+                }
+                if resp.clicked() && lyrics.is_synced {
+                    actions.seek_to_ms = Some(line.timestamp_ms);
+                }
+                ui.add_space(18.0);
+            }
+        });
+    }
+
+    // Minimal bottom transport strip
+    let ctrl_rect = egui::Rect::from_center_size(egui::pos2(split_x + right_rect.width() * 0.5, full.bottom() - 36.0), egui::vec2(260.0, 38.0));
+    let mut c_ui = ui.new_child(egui::UiBuilder::new().max_rect(ctrl_rect).layout(egui::Layout::centered_and_justified(egui::Direction::LeftToRight)));
+    c_ui.horizontal(|ui| {
+        if ui.button("⏮").clicked() { actions.prev_track = true; }
+        if ui.button(if is_playing { "⏸" } else { "▶" }).clicked() { actions.toggle_play = true; }
+        if ui.button("⏭").clicked() { actions.next_track = true; }
+    });
+
+    actions
+}
+
+#[derive(Debug, Default)]
+pub struct LyricsSettingsActions {
+    pub offset_delta_ms: i32,
+    pub reset_offset: bool,
+    pub config_changed: bool,
+    pub refetch_lyrics: bool,
+}
+
+pub fn show_lyrics_settings_modal(
+    ctx: &egui::Context,
+    open: &mut bool,
+    lyrics_offset_ms: i32,
+    romanize_cjk: &mut bool,
+    blur_unfocused: &mut bool,
+    palette: &AdaptivePalette,
+) -> LyricsSettingsActions {
+    let mut acts = LyricsSettingsActions::default();
+    if !*open {
+        return acts;
+    }
+    egui::Window::new("Lyrics settings")
+        .order(egui::Order::Foreground)
+        .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
+        .collapsible(false)
+        .resizable(false)
+        .frame(egui::Frame::NONE)
+        .show(ctx, |ui| {
+            crate::ui::glass_shell::show_modal_glass_body(ui, 18, Margin::same(18), |ui| {
+                ui.set_min_width(340.0);
+                ui.label(egui::RichText::new("Lyrics settings").size(16.0).strong().color(palette.accent));
+                ui.add_space(10.0);
+                ui.label(format!("Timing offset: {:+} ms", lyrics_offset_ms));
+                ui.horizontal(|ui| {
+                    if ui.small_button("-250 ms").clicked() { acts.offset_delta_ms = -250; }
+                    if ui.small_button("-50 ms").clicked() { acts.offset_delta_ms = -50; }
+                    if ui.small_button("+50 ms").clicked() { acts.offset_delta_ms = 50; }
+                    if ui.small_button("+250 ms").clicked() { acts.offset_delta_ms = 250; }
+                    if ui.small_button("Reset").clicked() { acts.reset_offset = true; }
+                });
+                ui.add_space(10.0);
+                if ui.checkbox(romanize_cjk, "Romanize Japanese / Korean / CJK lyrics (Romaji & Romaja)").changed() {
+                    acts.config_changed = true;
+                }
+                if ui.checkbox(blur_unfocused, "Blur & dim unfocused lines").changed() {
+                    acts.config_changed = true;
+                }
+                ui.add_space(12.0);
+                ui.horizontal(|ui| {
+                    if ui.button("Refetch lyrics").clicked() { acts.refetch_lyrics = true; }
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui.button("Close").clicked() { *open = false; }
+                    });
+                });
+            });
+        });
+    acts
 }

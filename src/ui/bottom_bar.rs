@@ -176,7 +176,7 @@ pub fn show_persistent_bottom_bar(
     }
 
     let icon_btns = [
-        (vol.left() - 48.0, IconKind::LyricsBubble, "Toggle Synced Lyrics", lyrics_open),
+        (vol.left() - 48.0, IconKind::LyricsBubble, "See Lyrics", lyrics_open),
         (vol.left() - 82.0, IconKind::QueueList, "Toggle Play Queue", queue_open),
         (vol.left() - 116.0, IconKind::SlidersEq, "Parametric EQ", snap.peq_active),
     ];

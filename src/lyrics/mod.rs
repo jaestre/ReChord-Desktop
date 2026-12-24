@@ -23,9 +23,18 @@ use symphonia::core::probe::Hint;
 use crate::storage::persistence::lyrics_cache_file_path;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LyricWord {
+    pub start_ms: u64,
+    pub end_ms: u64,
+    pub text: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LyricLine {
     pub timestamp_ms: u64,
     pub text: String,
+    #[serde(default)]
+    pub words: Vec<LyricWord>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -156,16 +165,20 @@ impl SyncedLyrics {
             if !timestamps.is_empty() {
                 if !lyric_text.is_empty() {
                     for ts in timestamps {
+                        let (clean_text, words) = parse_enhanced_lrc_words(ts, lyric_text);
                         lines.push(LyricLine {
                             timestamp_ms: ts,
-                            text: lyric_text.to_string(),
+                            text: clean_text,
+                            words,
                         });
                     }
                 }
             } else if !trimmed.starts_with('[') {
+                let (clean_text, words) = parse_enhanced_lrc_words(0, trimmed);
                 lines.push(LyricLine {
                     timestamp_ms: 0,
-                    text: trimmed.to_string(),
+                    text: clean_text,
+                    words,
                 });
             }
         }
@@ -173,6 +186,7 @@ impl SyncedLyrics {
         if has_timestamps {
             lines.sort_by_key(|l| l.timestamp_ms);
         }
+        synthesize_line_words(&mut lines);
 
         Self {
             lines,
@@ -240,6 +254,178 @@ impl SyncedLyrics {
         let first = parts.next().unwrap_or("").to_string();
         let rest = parts.next().unwrap_or("").to_string();
         (first, rest)
+    }
+
+    /// Returns `(words, active_word_idx, word_progress_01)` for the given line,
+    /// romanizing per-word when `romanize_cjk` is enabled.
+    pub fn line_words_for_display(
+        &self,
+        idx: usize,
+        position_ms: u64,
+        global_offset_ms: i32,
+        romanize_cjk: bool,
+    ) -> (Vec<(String, u64, u64)>, Option<usize>, f32) {
+        let Some(line) = self.lines.get(idx) else {
+            return (Vec::new(), None, 0.0);
+        };
+        let total_offset = global_offset_ms as i64 + self.per_track_offset_ms as i64;
+        let adj_ms = (position_ms as i64 + total_offset).max(0) as u64;
+
+        let raw_tokens: Vec<(String, u64, u64)> = if !line.words.is_empty() {
+            line.words
+                .iter()
+                .map(|w| (w.text.clone(), w.start_ms, w.end_ms.max(w.start_ms + 120)))
+                .collect()
+        } else {
+            let parts: Vec<&str> = line.text.split_whitespace().collect();
+            if parts.is_empty() {
+                vec![(line.text.clone(), line.timestamp_ms, line.timestamp_ms + 2000)]
+            } else {
+                let next_ts = self
+                    .lines
+                    .get(idx + 1)
+                    .map(|n| n.timestamp_ms)
+                    .filter(|&t| t > line.timestamp_ms)
+                    .unwrap_or(line.timestamp_ms + 3600);
+                let span = (next_ts - line.timestamp_ms).clamp(900, 9000);
+                let weights: Vec<f64> = parts
+                    .iter()
+                    .map(|w| (w.chars().count().max(1) as f64).powf(0.85))
+                    .collect();
+                let w_sum: f64 = weights.iter().sum::<f64>().max(1.0);
+                let mut cur = line.timestamp_ms;
+                parts
+                    .iter()
+                    .zip(weights.iter())
+                    .map(|(&w, &wt)| {
+                        let dur = ((span as f64) * (wt / w_sum)).round().max(140.0) as u64;
+                        let st = cur;
+                        let en = st + dur;
+                        cur = en;
+                        (w.to_string(), st, en)
+                    })
+                    .collect()
+            }
+        };
+
+        let disp_tokens: Vec<(String, u64, u64)> = raw_tokens
+            .into_iter()
+            .map(|(txt, st, en)| {
+                let out = if romanize_cjk { romanize_cjk_line(&txt) } else { txt };
+                (out, st, en)
+            })
+            .collect();
+
+        let mut active_w = None;
+        let mut w_prog = 0.0_f32;
+        for (i, &(_, st, en)) in disp_tokens.iter().enumerate() {
+            if adj_ms >= st && adj_ms < en {
+                active_w = Some(i);
+                w_prog = ((adj_ms - st) as f32 / (en - st).max(1) as f32).clamp(0.0, 1.0);
+                break;
+            }
+        }
+        if active_w.is_none() && !disp_tokens.is_empty() {
+            if let Some(last_i) = disp_tokens.iter().rposition(|&(_, st, _)| adj_ms >= st) {
+                active_w = Some(last_i);
+                w_prog = 1.0;
+            }
+        }
+        (disp_tokens, active_w, w_prog)
+    }
+}
+
+fn parse_enhanced_lrc_words(line_ts: u64, raw: &str) -> (String, Vec<LyricWord>) {
+    if !raw.contains('<') {
+        return (raw.to_string(), Vec::new());
+    }
+    let mut words = Vec::new();
+    let mut clean = String::new();
+    let mut cur_ts = line_ts;
+    let mut rest = raw;
+    while let Some(lt) = rest.find('<') {
+        let before = rest[..lt].trim();
+        if !before.is_empty() {
+            if !clean.is_empty() {
+                clean.push(' ');
+            }
+            clean.push_str(before);
+            words.push(LyricWord {
+                start_ms: cur_ts,
+                end_ms: cur_ts + 350,
+                text: before.to_string(),
+            });
+        }
+        let after_lt = &rest[lt + 1..];
+        let Some(gt) = after_lt.find('>') else {
+            break;
+        };
+        if let Some(ts) = parse_lrc_timestamp(&after_lt[..gt]) {
+            if let Some(prev) = words.last_mut() {
+                if prev.end_ms <= ts {
+                    prev.end_ms = ts;
+                }
+            }
+            cur_ts = ts;
+        }
+        rest = &after_lt[gt + 1..];
+    }
+    let tail = rest.trim();
+    if !tail.is_empty() {
+        if !clean.is_empty() {
+            clean.push(' ');
+        }
+        clean.push_str(tail);
+        words.push(LyricWord {
+            start_ms: cur_ts,
+            end_ms: cur_ts + 500,
+            text: tail.to_string(),
+        });
+    }
+    if words.is_empty() {
+        (raw.to_string(), Vec::new())
+    } else {
+        (clean, words)
+    }
+}
+
+fn synthesize_line_words(lines: &mut [LyricLine]) {
+    let n = lines.len();
+    for i in 0..n {
+        if !lines[i].words.is_empty() {
+            continue;
+        }
+        let parts: Vec<&str> = lines[i].text.split_whitespace().collect();
+        if parts.len() <= 1 {
+            continue;
+        }
+        let start = lines[i].timestamp_ms;
+        let next_ts = lines
+            .get(i + 1)
+            .map(|l| l.timestamp_ms)
+            .filter(|&t| t > start)
+            .unwrap_or(start + 3500);
+        let span = (next_ts - start).clamp(800, 8500);
+        let weights: Vec<f64> = parts
+            .iter()
+            .map(|w| (w.chars().count().max(1) as f64).powf(0.85))
+            .collect();
+        let sum: f64 = weights.iter().sum::<f64>().max(1.0);
+        let mut t = start;
+        lines[i].words = parts
+            .iter()
+            .zip(weights.iter())
+            .map(|(&w, &wt)| {
+                let d = ((span as f64) * (wt / sum)).round().max(140.0) as u64;
+                let lw = LyricWord {
+                    start_ms: t,
+                    end_ms: t + d,
+                    text: w.to_string(),
+                };
+                t += d;
+                lw
+            })
+            .collect();
     }
 }
 
@@ -507,34 +693,213 @@ pub fn romanize_cjk_line(input: &str) -> String {
         "p", "t", "t", "ng", "t", "t", "k", "t", "p", "t",
     ];
 
-    let mut out = String::with_capacity(input.len() + 16);
-    for ch in input.chars() {
+    let chars: Vec<char> = input.chars().collect();
+    let n = chars.len();
+    let mut out = String::with_capacity(input.len() * 2 + 16);
+    let mut i = 0usize;
+    let mut last_vowel = 'a';
+    let mut prev_hangul_final = 0usize;
+    let mut sokuon_geminate: Option<char> = None;
+
+    while i < n {
+        let ch = chars[i];
         let cp = ch as u32;
+
+        // Korean Hangul syllables with liaison across adjacent syllables
         if (0xAC00..=0xD7A3).contains(&cp) {
             let idx = (cp - 0xAC00) as usize;
             let ini = idx / 588;
             let med = (idx % 588) / 28;
             let fin = idx % 28;
-            out.push_str(INITIALS[ini]);
+            let mut ini_str = INITIALS[ini];
+            if prev_hangul_final != 0 && ini == 11 {
+                ini_str = match prev_hangul_final {
+                    1 | 2 | 9 | 24 => "g",
+                    4 | 5 => "n",
+                    7 | 19 | 20 | 22 | 23 | 26 | 27 => "d",
+                    8 | 12 | 13 | 14 | 15 => "r",
+                    16 => "m",
+                    17 | 18 => "b",
+                    21 => "ng",
+                    _ => "",
+                };
+            }
+            if !out.is_empty() && !out.ends_with(' ') && prev_hangul_final == 0 && ini != 11 {
+                out.push(' ');
+            }
+            out.push_str(ini_str);
             out.push_str(MEDIALS[med]);
-            out.push_str(FINALS[fin]);
-        } else if let Some(kana) = romanize_kana_char(ch) {
-            out.push_str(kana);
-        } else {
-            out.push(ch);
+            let fin_str = FINALS[fin];
+            let next_is_vowel = chars.get(i + 1).map(|&nc| {
+                let ncp = nc as u32;
+                (0xAC00..=0xD7A3).contains(&ncp) && ((ncp - 0xAC00) as usize % 588) / 28 == 11
+            }).unwrap_or(false);
+            if !next_is_vowel {
+                out.push_str(fin_str);
+            }
+            prev_hangul_final = fin;
+            i += 1;
+            continue;
+        }
+        prev_hangul_final = 0;
+
+        // Sokuon (small tsu: っ / ッ) -> geminate next consonant
+        if ch == 'っ' || ch == 'ッ' {
+            if i + 1 < n {
+                let next_rom = romanize_kana_slice(&chars[i + 1..]);
+                let gem = next_rom.chars().next().unwrap_or('t');
+                sokuon_geminate = Some(if gem == 'c' { 't' } else { gem });
+            }
+            i += 1;
+            continue;
+        }
+
+        // Choonpu (ー) -> lengthen previous vowel
+        if ch == 'ー' {
+            out.push(last_vowel);
+            i += 1;
+            continue;
+        }
+
+        // Japanese Kana digraphs (yoon & foreign katakana)
+        if let Some((rom, consumed)) = match_kana_digraph(&chars[i..]) {
+            if let Some(g) = sokuon_geminate.take() {
+                out.push(g);
+            }
+            if let Some(v) = rom.chars().last() {
+                if matches!(v, 'a' | 'i' | 'u' | 'e' | 'o') {
+                    last_vowel = v;
+                }
+            }
+            out.push_str(rom);
+            i += consumed;
+            continue;
+        }
+
+        if let Some(rom) = romanize_kana_char(ch) {
+            if let Some(g) = sokuon_geminate.take() {
+                out.push(g);
+            }
+            if ch == 'は' && (i == 0 || chars[i - 1].is_whitespace()) {
+                out.push_str("wa");
+                last_vowel = 'a';
+            } else if ch == 'を' {
+                out.push_str("o");
+                last_vowel = 'o';
+            } else {
+                if let Some(v) = rom.chars().last() {
+                    if matches!(v, 'a' | 'i' | 'u' | 'e' | 'o') {
+                        last_vowel = v;
+                    }
+                }
+                out.push_str(rom);
+            }
+            i += 1;
+            continue;
+        }
+
+        // Kanji / CJK compound dictionary lookup (longest match up to 4 chars)
+        if is_cjk_ideograph(ch) {
+            if let Some((reading, used)) = lookup_kanji_compound(&chars[i..]) {
+                if let Some(g) = sokuon_geminate.take() {
+                    out.push(g);
+                }
+                if !out.is_empty() && !out.ends_with(' ') && !out.ends_with('-') {
+                    out.push(' ');
+                }
+                out.push_str(reading);
+                if let Some(v) = reading.chars().last() {
+                    if matches!(v, 'a' | 'i' | 'u' | 'e' | 'o') {
+                        last_vowel = v;
+                    }
+                }
+                i += used;
+                continue;
+            }
+        }
+
+        sokuon_geminate = None;
+        out.push(ch);
+        i += 1;
+    }
+
+    out.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+#[inline]
+fn is_cjk_ideograph(ch: char) -> bool {
+    let cp = ch as u32;
+    (0x4E00..=0x9FFF).contains(&cp) || (0x3400..=0x4DBF).contains(&cp)
+}
+
+fn match_kana_digraph(slice: &[char]) -> Option<(&'static str, usize)> {
+    if slice.len() < 2 {
+        return None;
+    }
+    let a = normalize_kana_to_hira(slice[0]);
+    let b = normalize_kana_to_hira(slice[1]);
+    let pair = match (a, b) {
+        ('き', 'ゃ') => Some("kya"), ('き', 'ゅ') => Some("kyu"), ('き', 'ょ') => Some("kyo"),
+        ('し', 'ゃ') => Some("sha"), ('し', 'ゅ') => Some("shu"), ('し', 'ょ') => Some("sho"), ('し', 'ぇ') => Some("she"),
+        ('ち', 'ゃ') => Some("cha"), ('ち', 'ゅ') => Some("chu"), ('ち', 'ょ') => Some("cho"), ('ち', 'ぇ') => Some("che"),
+        ('に', 'ゃ') => Some("nya"), ('に', 'ゅ') => Some("nyu"), ('に', 'ょ') => Some("nyo"),
+        ('ひ', 'ゃ') => Some("hya"), ('ひ', 'ゅ') => Some("hyu"), ('ひ', 'ょ') => Some("hyo"),
+        ('み', 'ゃ') => Some("mya"), ('み', 'ゅ') => Some("myu"), ('み', 'ょ') => Some("myo"),
+        ('り', 'ゃ') => Some("rya"), ('り', 'ゅ') => Some("ryu"), ('り', 'ょ') => Some("ryo"),
+        ('ぎ', 'ゃ') => Some("gya"), ('ぎ', 'ゅ') => Some("gyu"), ('ぎ', 'ょ') => Some("gyo"),
+        ('じ', 'ゃ') => Some("ja"),  ('じ', 'ゅ') => Some("ju"),  ('じ', 'ょ') => Some("jo"),
+        ('び', 'ゃ') => Some("bya"), ('び', 'ゅ') => Some("byu"), ('び', 'ょ') => Some("byo"),
+        ('ぴ', 'ゃ') => Some("pya"), ('ぴ', 'ゅ') => Some("pyu"), ('ぴ', 'ょ') => Some("pyo"),
+        ('て', 'ぃ') => Some("ti"),  ('で', 'ぃ') => Some("di"),  ('と', 'ぅ') => Some("tu"),
+        ('ふ', 'ぁ') => Some("fa"),  ('ふ', 'ぃ') => Some("fi"),  ('ふ', 'ぇ') => Some("fe"), ('ふ', 'ぉ') => Some("fo"),
+        ('う', 'ぃ') => Some("wi"),  ('う', 'ぇ') => Some("we"),  ('う', 'ぉ') => Some("wo"),
+        _ => None,
+    };
+    pair.map(|r| (r, 2))
+}
+
+fn romanize_kana_slice(slice: &[char]) -> &'static str {
+    if let Some((r, _)) = match_kana_digraph(slice) {
+        return r;
+    }
+    slice.first().and_then(|&c| romanize_kana_char(c)).unwrap_or("t")
+}
+
+fn normalize_kana_to_hira(ch: char) -> char {
+    let cp = ch as u32;
+    if (0x30A1..=0x30F6).contains(&cp) {
+        char::from_u32(cp - 0x60).unwrap_or(ch)
+    } else {
+        ch
+    }
+}
+
+fn lookup_kanji_compound(slice: &[char]) -> Option<(&'static str, usize)> {
+    const TABLE: &[(&str, &str)] = &[
+        ("後悔", "koukai"), ("運命", "unmei"), ("心臓", "shinzou"), ("世界", "sekai"),
+        ("瞬間", "shunkan"), ("未来", "mirai"), ("愛情", "aijou"), ("永遠", "eien"),
+        ("記憶", "kioku"), ("約束", "yakusoku"), ("希望", "kibou"), ("涙", "namida"),
+        ("光", "hikari"), ("影", "kage"), ("声", "koe"), ("風", "kaze"), ("空", "sora"),
+        ("星", "hoshi"), ("夜", "yoru"), ("朝", "asa"), ("夢", "yume"), ("愛", "ai"),
+        ("心", "kokoro"), ("君", "kimi"), ("僕", "boku"), ("私", "watashi"), ("手", "te"),
+        ("目", "me"), ("息", "iki"), ("命", "inochi"), ("旅", "tabi"), ("音", "oto"),
+        ("歌", "uta"), ("炎", "honoo"), ("花", "hana"), ("雨", "ame"), ("雪", "yuki"),
+        ("海", "umi"), ("山", "yama"), ("道", "michi"), ("時", "toki"), ("日", "hi"),
+    ];
+    let max_len = slice.len().min(4);
+    for len in (1..=max_len).rev() {
+        let cand: String = slice[..len].iter().collect();
+        for &(k, v) in TABLE {
+            if k == cand {
+                return Some((v, len));
+            }
         }
     }
-    out
+    None
 }
 
 fn romanize_kana_char(ch: char) -> Option<&'static str> {
-    // Normalize Katakana (U+30A1..=U+30F6) to Hiragana (U+3041..=U+3096)
-    let cp = ch as u32;
-    let h = if (0x30A1..=0x30F6).contains(&cp) {
-        char::from_u32(cp - 0x60)?
-    } else {
-        ch
-    };
+    let h = normalize_kana_to_hira(ch);
     Some(match h {
         'あ' | 'ぁ' => "a", 'い' | 'ぃ' => "i", 'う' | 'ぅ' => "u", 'え' | 'ぇ' => "e", 'お' | 'ぉ' => "o",
         'か' => "ka", 'き' => "ki", 'く' => "ku", 'け' => "ke", 'こ' => "ko",
@@ -550,7 +915,7 @@ fn romanize_kana_char(ch: char) -> Option<&'static str> {
         'ま' => "ma", 'み' => "mi", 'む' => "mu", 'め' => "me", 'も' => "mo",
         'や' | 'ゃ' => "ya", 'ゆ' | 'ゅ' => "yu", 'よ' | 'ょ' => "yo",
         'ら' => "ra", 'り' => "ri", 'る' => "ru", 'れ' => "re", 'ろ' => "ro",
-        'わ' => "wa", 'を' => "wo", 'ん' => "n", 'ー' => "-",
+        'わ' => "wa", 'を' => "wo", 'ん' => "n", 'ー' => "",
         _ => return None,
     })
 }

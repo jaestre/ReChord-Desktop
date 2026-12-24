@@ -318,7 +318,7 @@ pub fn show_vinyl_now_playing(
     let lyric_rect = Rect::from_min_size(Pos2::new(content_left, lyric_y), Vec2::new(content_w, 22.0 * s));
     if ui
         .interact(lyric_rect, ui.id().with("np_lyric_preview"), Sense::click())
-        .on_hover_text("Toggle Synced Lyrics Side Panel")
+        .on_hover_text("See Lyrics")
         .clicked()
     {
         actions.toggle_lyrics_drawer = true;
@@ -472,7 +472,7 @@ pub fn show_vinyl_now_playing(
     let dock_left = stage_cx - dock_span * 0.5;
 
     let dock_items = [
-        (dock_left + dock_span * 0.08, IconKind::LyricsBubble, "Toggle Synced Lyrics", false),
+        (dock_left + dock_span * 0.08, IconKind::LyricsBubble, "See Lyrics", false),
         (
             dock_left + dock_span * 0.29,
             IconKind::Shuffle,

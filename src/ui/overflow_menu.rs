@@ -34,7 +34,7 @@ pub fn show_overflow_menu(ctx: &egui::Context, open: &mut bool, anchor: Option<e
         .title_bar(false)
         .collapsible(false)
         .resizable(false)
-        .fixed_size(Vec2::new(280.0, 560.0));
+        .max_size(Vec2::new(288.0, (ctx.screen_rect().height() - 28.0).clamp(360.0, 660.0)));
     window = if let Some(a) = anchor {
         let screen = ctx.screen_rect();
         let pos = egui::pos2(
@@ -95,7 +95,7 @@ pub fn show_overflow_menu(ctx: &egui::Context, open: &mut bool, anchor: Option<e
                     ("Download", |a| a.download = true),
                     ("Song Info / Audio Pipeline", |a| a.open_song_info = true),
                     ("Sleep timer", |a| a.sleep_timer = true),
-                    ("Lyrics offset", |a| a.lyrics_offset = true),
+                    ("Lyrics settings", |a| a.lyrics_offset = true),
                     ("Copy log", |a| a.copy_log = true),
                 ];
 

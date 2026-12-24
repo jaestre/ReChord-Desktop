@@ -147,7 +147,7 @@ pub fn show_settings_view(
             }
 
             ui.add_space(4.0);
-            if ui.checkbox(&mut config.romanize_cjk_lyrics, "Auto-romanize Korean/Japanese lyrics (Hangul & Kana)").changed() {
+            if ui.checkbox(&mut config.romanize_cjk_lyrics, "Romanize Japanese / Korean / CJK lyrics (Romaji & Romaja)").changed() {
                 actions.config_changed = true;
             }
             if ui.checkbox(&mut config.blur_unfocused_lyrics, "Blur unfocused lyrics").changed() {
