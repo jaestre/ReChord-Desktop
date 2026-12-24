@@ -555,3 +555,33 @@ fn addons_account_auth_pkce_and_download_unlock_spec() {
     assert_ne!(c1, c2);
     assert_ne!(s1, s2);
 }
+
+
+#[test]
+fn unified_browser_sign_in_qobuz_scanner_and_toggle_lock_spec() {
+    use rechord_pc::addons::{AccountProvider, AddonRegistry};
+    use rechord_pc::integrations::cookie_extract::scan_bytes_for_qobuz_token;
+    use rechord_pc::storage::secure_vault::SecureSecrets;
+
+    // 1. Qobuz browser LocalStorage / cookie scanner extracts valid user_auth_token
+    let blob = b"prefix\x00\"user_auth_token\":\"qbz_live_token_9f8e7d6c5b4a3210987654321\"\x00suffix";
+    assert_eq!(
+        scan_bytes_for_qobuz_token(blob).as_deref(),
+        Some("qbz_live_token_9f8e7d6c5b4a3210987654321")
+    );
+    assert_eq!(scan_bytes_for_qobuz_token(b"\"user_auth_token\":\"undefined\""), None);
+
+    // 2. Signed-out built-in add-ons cannot stay ON even if previously saved enabled=true
+    let vault = SecureSecrets::default();
+    let mut reg = AddonRegistry::default_with_lrclib();
+    reg.ensure_builtin_streaming_addons(&vault);
+    for a in &mut reg.addons {
+        if a.account_provider.is_some() {
+            a.enabled = true; // simulate stale addons.json
+        }
+    }
+    reg.sync_account_states(&vault);
+    assert!(reg.addons.iter().filter(|a| a.account_provider.is_some()).all(|a| !a.enabled));
+    assert!(!reg.any_downloads_enabled_for_vault(&vault));
+    assert!(!reg.is_account_addon_active(AccountProvider::Qobuz, &vault));
+}

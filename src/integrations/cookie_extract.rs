@@ -431,3 +431,143 @@ pub fn extract_deezer_arl_from_browser() -> Result<String, String> {
     }
     Err("Deezer sign-in cookie not detected yet — sign in at deezer.com in your browser and click Finish sign-in.".into())
 }
+
+
+/// Pure scanner extracting a `user_auth_token` / `qobuz_token` value from raw browser
+/// LocalStorage LevelDB or JSON bytes (used for Chromium/Firefox web sign-in detection).
+pub fn scan_bytes_for_qobuz_token(bytes: &[u8]) -> Option<String> {
+    let text = String::from_utf8_lossy(bytes);
+    for key in ["user_auth_token", "qobuz_token"] {
+        let mut scan = text.as_ref();
+        while let Some(pos) = scan.find(key) {
+            let after = &scan[pos + key.len()..];
+            // Skip delimiters (`"`, `'`, `:`, `=`, whitespace, LevelDB control bytes)
+            let mut idx = 0usize;
+            let b = after.as_bytes();
+            while idx < b.len() && idx < 16 {
+                let c = b[idx];
+                if c.is_ascii_alphanumeric() || c == b'-' || c == b'_' {
+                    break;
+                }
+                idx += 1;
+            }
+            let start = idx;
+            while idx < b.len() && (idx - start) < 256 {
+                let c = b[idx];
+                if c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_' | b'.' | b'+' | b'/' | b'=') {
+                    idx += 1;
+                } else {
+                    break;
+                }
+            }
+            let cand = &after[start..idx];
+            if cand.len() >= 24 && !cand.eq_ignore_ascii_case("undefined") && !cand.eq_ignore_ascii_case("user_auth_token") {
+                return Some(cand.to_string());
+            }
+            scan = after;
+        }
+    }
+    None
+}
+
+/// Extracts a signed-in Qobuz `user_auth_token` directly from the user's web browser
+/// after signing in at `https://play.qobuz.com/login` (checks both browser cookies
+/// and LocalStorage for Chromium & Firefox — zero manual token paste or in-app password!).
+pub fn extract_qobuz_auth_token_from_browser() -> Result<String, String> {
+    // 1. Check standard browser cookies for qobuz.com
+    if let Ok(hdr) = extract_domain_cookie_header(&["qobuz.com"]) {
+        for part in hdr.split(';') {
+            if let Some((k, v)) = part.trim().split_once('=') {
+                let kl = k.trim().to_ascii_lowercase();
+                let vt = v.trim();
+                if matches!(kl.as_str(), "user_auth_token" | "qobuz_token" | "auth_token") && vt.len() >= 24 {
+                    return Ok(vt.to_string());
+                }
+            }
+        }
+    }
+
+    #[cfg(windows)]
+    {
+        // 2. Check Chromium Local Storage leveldb (Edge, Chrome, Brave) for play.qobuz.com
+        let local = dirs::data_local_dir().unwrap_or_default();
+        let roots = [
+            local.join("Microsoft").join("Edge").join("User Data"),
+            local.join("Google").join("Chrome").join("User Data"),
+            local.join("BraveSoftware").join("Brave-Browser").join("User Data"),
+        ];
+        for ud in roots {
+            for prof in chromium_profiles(&ud) {
+                let ldb_dir = prof.join("Local Storage").join("leveldb");
+                let Ok(rd) = std::fs::read_dir(&ldb_dir) else { continue; };
+                let mut files: Vec<(std::time::SystemTime, PathBuf)> = rd
+                    .flatten()
+                    .filter_map(|e| {
+                        let p = e.path();
+                        let ext = p.extension().and_then(|s| s.to_str()).unwrap_or("");
+                        if matches!(ext, "ldb" | "log") {
+                            let mt = e.metadata().and_then(|m| m.modified()).unwrap_or(std::time::SystemTime::UNIX_EPOCH);
+                            Some((mt, p))
+                        } else {
+                            None
+                        }
+                    })
+                    .collect();
+                files.sort_by(|a, b| b.0.cmp(&a.0));
+                for (_, p) in files.into_iter().take(12) {
+                    let tmp = std::env::temp_dir().join(format!("rechord_qb_ls_{}.tmp", std::process::id()));
+                    let bytes = if copy_file_shared_win(&p, &tmp) {
+                        let data = std::fs::read(&tmp).ok();
+                        let _ = std::fs::remove_file(&tmp);
+                        data
+                    } else {
+                        std::fs::read(&p).ok()
+                    };
+                    if let Some(raw) = bytes {
+                        if let Some(tok) = scan_bytes_for_qobuz_token(&raw) {
+                            return Ok(tok);
+                        }
+                    }
+                }
+            }
+        }
+
+        // 3. Check Firefox LocalStorage (`storage/default/https+++play.qobuz.com/ls/data.sqlite`)
+        if let Some(profiles_dir) = dirs::config_dir().map(|d| d.join("Mozilla").join("Firefox").join("Profiles")) {
+            if let Ok(rd) = std::fs::read_dir(&profiles_dir) {
+                for entry in rd.flatten() {
+                    let ls_db = entry.path().join("storage").join("default").join("https+++play.qobuz.com").join("ls").join("data.sqlite");
+                    if !ls_db.exists() { continue; }
+                    let tmp = std::env::temp_dir().join(format!("rechord_qb_ffls_{}.sqlite", std::process::id()));
+                    if !copy_sqlite_with_sidecars(&ls_db, &tmp) { continue; }
+                    let mut found_tok = None;
+                    if let Ok(conn) = rusqlite::Connection::open(&tmp) {
+                        if let Ok(mut stmt) = conn.prepare("SELECT key, value FROM data") {
+                            if let Ok(iter) = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, Vec<u8>>(1)?))) {
+                                for (k, v) in iter.flatten() {
+                                    let kl = k.to_ascii_lowercase();
+                                    if kl.contains("user_auth_token") || kl.contains("qobuz_token") {
+                                        let s = String::from_utf8_lossy(&v).trim().trim_matches('"').to_string();
+                                        if s.len() >= 24 {
+                                            found_tok = Some(s);
+                                            break;
+                                        }
+                                    } else if let Some(tok) = scan_bytes_for_qobuz_token(&v) {
+                                        found_tok = Some(tok);
+                                        break;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    remove_sqlite_with_sidecars(&tmp);
+                    if let Some(tok) = found_tok {
+                        return Ok(tok);
+                    }
+                }
+            }
+        }
+    }
+
+    Err("Qobuz web session not detected yet — sign in at play.qobuz.com in your browser and click Finish sign-in.".into())
+}

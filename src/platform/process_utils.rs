@@ -79,7 +79,32 @@ pub fn hidden_command(program: &str) -> Command {
 pub fn open_url_in_browser(url: &str) {
     #[cfg(windows)]
     {
-        let _ = Command::new("explorer.exe").arg(url).spawn();
+        #[link(name = "shell32")]
+        extern "system" {
+            fn ShellExecuteW(
+                hwnd: *mut std::ffi::c_void,
+                lp_operation: *const u16,
+                lp_file: *const u16,
+                lp_parameters: *const u16,
+                lp_directory: *const u16,
+                n_show_cmd: i32,
+            ) -> isize;
+        }
+        let op: Vec<u16> = "open\0".encode_utf16().collect();
+        let target: Vec<u16> = url.encode_utf16().chain(std::iter::once(0)).collect();
+        let res = unsafe {
+            ShellExecuteW(
+                std::ptr::null_mut(),
+                op.as_ptr(),
+                target.as_ptr(),
+                std::ptr::null(),
+                std::ptr::null(),
+                5, // SW_SHOWNORMAL
+            )
+        };
+        if res <= 32 {
+            let _ = Command::new("explorer.exe").arg(url).spawn();
+        }
     }
     #[cfg(target_os = "macos")]
     {
