@@ -3642,3 +3642,18 @@ The output is `target\release\rechord.exe`.
 - Release artifact: `ReChord-PC-v1.17.exe` (28,038,144 bytes, SHA-256 `C0987F209D661FCDBBF7FC4D4A39473DEBCF47FD2DCCAAB7212696416CB05D92`; not committed, `*.exe` gitignored). `ReChord-PC-v1.16.exe` retained locally.
 - **End task:** pruned `target/debug` (3.85 MB) and `target/tmp`; `target/release` retained (live build generation only); `target` now holds `release`, `.rustc_info.json`, `CACHEDIR.TAG`.
 
+## KaraokeBox Sync + RecentlyPlayed/library_view merge (2026-12-24, v1.17 rebuild)
+
+- Merged `ReChord-Desktop-v1.17-KaraokeBox-Sync-RecentFix` and deleted the temporary tree.
+- `src/ui/right_drawer.rs`: replaced the full-song `egui::ScrollArea` slideshow inside `show_fullscreen_lyrics_stage` with the **Karaoke Box Live Subtitle Renderer** (only the active timed cue, vertically centered; the currently sung word enlarged, boldened, glowing in pure white; zero grey boxes). Preserved the exact function signature, `← Back`, `Lyrics settings`, `Exit (Esc)` and transport controls.
+- `src/lyrics/mod.rs`: added `is_instrumental_track()` at the top of `resolve_lyrics_with_addons_and_cache()`; added `is_embedded_timing_trustworthy()`; stopped `apply_estimated_timing()` from fabricating fake linear `dur * i / n` timestamps on unsynced lyrics; fixed LyricsPlus intra-word syllable gluing and added real vocal-curve projection + realistic singing duration capping in `line_words_for_display()`.
+- `src/lyrics/cjk_romanizer.rs`: removed the `else if arr[1]` fallback in `request_romanization_batch`; added explicit `\u{E000}NNNN\u{E001}` index markers before every line (including line `0`), parsed by explicit marker index via `parse_indexed_marked_body()` with single-line retry; added remaining kana/romaji mappings and expanded `is_foreign_script_char()` (Hangul Jamo, a?., Halfwidth Katakana).
+- `src/ui/library_view.rs`: Browse tiles for Recently Added / Recently Played / Most Played now route into the matching `LibrarySection` and preserve the exact chronological/play-count order (search/filter still apply).
+- `tests/spec_verification.rs`: new spec `instrumental_embedded_validation_and_indexed_romanizer_spec`.
+- `MERGE_GUIDE.md` added at repo root.
+- `src/audio/wasapi_engine.rs` unchanged (only line-ending differences vs the sub).
+- Fixes applied during merge: none beyond the copied files (the sub's `lyrics/mod.rs` already contained the `finalize_and_cache`/`raw_lrc` borrow fixes).
+- `cargo test --all-targets`: **54 tests passed**. `cargo build --release`: success.
+- Release artifact: `ReChord-PC-v1.17.exe` (28,110,336 bytes, SHA-256 `02A9C72067361EC2551A01A6A72AA10B6586E8731D3E369972850903E162D53C`; not committed, `*.exe` gitignored).
+- **End task:** pruned `target/debug` and `target/tmp`; `target/release` retained (live build generation only); `target` now holds `release`, `.rustc_info.json`, `CACHEDIR.TAG`.
+

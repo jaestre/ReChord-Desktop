@@ -217,7 +217,7 @@ fn paint_wrapped_word_highlighted_line(
         let col = if is_active {
             match active_word {
                 Some(aw) if pw.idx == aw => {
-                    p.rect_filled(r.expand2(egui::vec2(6.0, 2.0)), CornerRadius::same(8), Color32::from_white_alpha(38));
+                    p.text(r.left_top() + egui::vec2(0.7, 0.0), egui::Align2::LEFT_TOP, pw.text, font.clone(), Color32::from_white_alpha(230));
                     Color32::WHITE
                 }
                 Some(aw) if pw.idx < aw => Color32::from_white_alpha(232),
@@ -290,49 +290,163 @@ pub fn show_fullscreen_lyrics_stage(
         }
     });
 
-    // Right column: large per-word highlighted kinetic lyrics
-    let mut r_ui = ui.new_child(egui::UiBuilder::new().max_rect(right_rect).layout(egui::Layout::top_down(egui::Align::LEFT)));
-    r_ui.label(egui::RichText::new(title).size(22.0).strong().color(Color32::WHITE));
-    r_ui.label(egui::RichText::new(artist).size(14.0).color(palette.accent_soft));
-    r_ui.add_space(16.0);
+    // Right column: TV-style Karaoke Box Live Subtitles (shows ONLY the currently active
+    // verse/cue in giant display typography, with the currently sung word enlarged, boldened,
+    // and softly glowing in pure white — zero scrolling slideshow list and zero grey boxes!).
+    let p = ui.painter();
+    let scale = (full.height() / 900.0).clamp(0.75, 1.85);
+    let base_sz = 46.0 * scale;
+    let active_sz = 64.0 * scale;
+    let line_h = active_sz * 1.18;
 
-    if lyrics.lines.is_empty() {
-        r_ui.label(egui::RichText::new(if lyrics_loading { "Fetching lyrics..." } else { "No synced lyrics found for this track." }).size(24.0).color(Color32::from_white_alpha(150)));
-        if !lyrics_loading {
-            if r_ui.add(egui::Button::new("Refetch lyrics").corner_radius(CornerRadius::same(10))).clicked() {
-                actions.refetch_lyrics = true;
+    // Subtle track header at top-left of right pane (non-intrusive)
+    p.text(
+        egui::pos2(right_rect.left(), right_rect.top()),
+        egui::Align2::LEFT_TOP,
+        title,
+        egui::FontId::proportional((18.0 * scale).clamp(14.0, 24.0)),
+        Color32::from_white_alpha(190),
+    );
+    p.text(
+        egui::pos2(right_rect.left(), right_rect.top() + (24.0 * scale).clamp(18.0, 32.0)),
+        egui::Align2::LEFT_TOP,
+        artist,
+        egui::FontId::proportional((13.0 * scale).clamp(11.0, 17.0)),
+        palette.accent_soft,
+    );
+
+    let subtitle_box = egui::Rect::from_min_max(
+        egui::pos2(right_rect.left(), right_rect.top() + 56.0 * scale),
+        right_rect.max,
+    );
+
+    if lyrics_loading {
+        p.text(
+            subtitle_box.center(),
+            egui::Align2::CENTER_CENTER,
+            "Fetching synced lyrics...",
+            egui::FontId::proportional(26.0 * scale),
+            Color32::from_white_alpha(175),
+        );
+    } else if lyrics.source.contains("Instrumental") {
+        p.text(
+            subtitle_box.center(),
+            egui::Align2::CENTER_CENTER,
+            "Instrumental track",
+            egui::FontId::proportional(28.0 * scale),
+            Color32::from_white_alpha(165),
+        );
+    } else if lyrics.lines.is_empty() {
+        let mut empty_ui = ui.new_child(
+            egui::UiBuilder::new()
+                .max_rect(subtitle_box)
+                .layout(egui::Layout::top_down(egui::Align::Center)),
+        );
+        empty_ui.add_space(subtitle_box.height() * 0.38);
+        empty_ui.label(
+            egui::RichText::new("No synced lyrics available for this track")
+                .size(24.0 * scale)
+                .color(Color32::from_white_alpha(175)),
+        );
+        empty_ui.add_space(12.0);
+        if empty_ui.add(egui::Button::new("Refetch lyrics").corner_radius(CornerRadius::same(10))).clicked() {
+            actions.refetch_lyrics = true;
+        }
+    } else if !lyrics.is_synced {
+        p.text(
+            subtitle_box.center(),
+            egui::Align2::CENTER_CENTER,
+            "Unsynced lyrics only — open side drawer to read",
+            egui::FontId::proportional(22.0 * scale),
+            Color32::from_white_alpha(165),
+        );
+    } else if let Some((_idx, tokens, active_w, fade)) =
+        lyrics.active_subtitle_cue(position_ms, lyrics_offset_ms, romanize_cjk)
+    {
+        let base_font = egui::FontId::proportional(base_sz);
+        let active_font = egui::FontId::proportional(active_sz);
+        let space_w = p.layout_no_wrap(" ".into(), base_font.clone(), Color32::WHITE).size().x * 1.18;
+        let max_w = subtitle_box.width().max(200.0);
+
+        struct KaraokeWord {
+            text: String,
+            width: f32,
+            is_cur: bool,
+            is_past: bool,
+        }
+
+        let mut rows: Vec<Vec<KaraokeWord>> = vec![Vec::new()];
+        let mut row_w = 0.0_f32;
+        for (wi, (w_txt, _, _)) in tokens.iter().enumerate() {
+            let is_cur = active_w == Some(wi);
+            let is_past = active_w.map(|a| wi < a).unwrap_or(false);
+            let f_use = if is_cur { &active_font } else { &base_font };
+            let ww = p.layout_no_wrap(w_txt.clone(), f_use.clone(), Color32::WHITE).size().x;
+            if !rows.last().unwrap().is_empty() && row_w + ww > max_w {
+                rows.push(Vec::new());
+                row_w = 0.0;
+            }
+            rows.last_mut().unwrap().push(KaraokeWord {
+                text: w_txt.clone(),
+                width: ww,
+                is_cur,
+                is_past,
+            });
+            row_w += ww + space_w;
+        }
+
+        let total_h = rows.len() as f32 * line_h;
+        let y0 = subtitle_box.center().y - total_h * 0.5;
+        for (ri, row) in rows.iter().enumerate() {
+            let mut x = subtitle_box.left();
+            let baseline_y = y0 + ri as f32 * line_h + active_sz * 0.84;
+            for kw in row {
+                let alpha = if kw.is_cur {
+                    (255.0 * fade) as u8
+                } else if kw.is_past {
+                    (230.0 * fade) as u8
+                } else {
+                    (148.0 * fade) as u8
+                };
+                if kw.is_cur {
+                    // Soft diffused multi-pass white luminescence + enlarged boldened word (zero grey boxes!)
+                    let glow_col = Color32::from_white_alpha((34.0 * fade) as u8);
+                    for &(ox, oy) in &[(-2.8, 0.0), (2.8, 0.0), (0.0, -2.8), (0.0, 2.8), (-1.8, -1.8), (1.8, 1.8)] {
+                        p.text(
+                            egui::pos2(x + ox, baseline_y + oy),
+                            egui::Align2::LEFT_BOTTOM,
+                            &kw.text,
+                            active_font.clone(),
+                            glow_col,
+                        );
+                    }
+                    let bold_col = Color32::from_white_alpha(alpha);
+                    p.text(egui::pos2(x + 1.0, baseline_y), egui::Align2::LEFT_BOTTOM, &kw.text, active_font.clone(), bold_col);
+                    p.text(egui::pos2(x, baseline_y), egui::Align2::LEFT_BOTTOM, &kw.text, active_font.clone(), bold_col);
+                } else {
+                    p.text(
+                        egui::pos2(x, baseline_y),
+                        egui::Align2::LEFT_BOTTOM,
+                        &kw.text,
+                        base_font.clone(),
+                        Color32::from_white_alpha(alpha),
+                    );
+                }
+                x += kw.width + space_w;
             }
         }
     } else {
-        let active_idx = lyrics.active_line_index(position_ms, lyrics_offset_ms);
-        egui::ScrollArea::vertical().id_salt("fullscreen_lyrics_scroll").auto_shrink([false, false]).show(&mut r_ui, |ui| {
-            for (idx, line) in lyrics.lines.iter().enumerate() {
-                let is_active = active_idx == Some(idx);
-                let is_past = active_idx.map(|a| idx < a).unwrap_or(false);
-                let size = if is_active { 42.0 } else if blur_unfocused { 26.0 } else { 28.0 };
-                let (tokens, active_w, _wp) = lyrics.line_words_for_display(idx, position_ms, lyrics_offset_ms, romanize_cjk);
-                let resp = paint_wrapped_word_highlighted_line(
-                    ui,
-                    &tokens,
-                    is_active,
-                    is_past,
-                    active_w,
-                    blur_unfocused,
-                    size,
-                    palette,
-                    Color32::WHITE,
-                    Color32::from_white_alpha(110),
-                );
-                if is_active {
-                    resp.scroll_to_me(Some(egui::Align::Center));
-                }
-                if resp.clicked() && lyrics.is_synced {
-                    actions.seek_to_ms = Some(line.timestamp_ms);
-                }
-                ui.add_space(18.0);
-            }
-        });
+        // Intro / instrumental interlude between cues: subtle centered waiting dots (no premature lyrics!)
+        let pulse = ((position_ms as f32 / 420.0).sin() * 0.30 + 0.55).clamp(0.25, 0.85);
+        p.text(
+            subtitle_box.center(),
+            egui::Align2::CENTER_CENTER,
+            "•  •  •",
+            egui::FontId::proportional(34.0 * scale),
+            Color32::from_white_alpha((190.0 * pulse) as u8),
+        );
     }
+    let _ = blur_unfocused;
 
     // Minimal bottom transport strip
     let ctrl_rect = egui::Rect::from_center_size(egui::pos2(split_x + right_rect.width() * 0.5, full.bottom() - 36.0), egui::vec2(260.0, 38.0));

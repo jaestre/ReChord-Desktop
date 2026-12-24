@@ -251,9 +251,50 @@ impl SyncedLyrics {
         if track_duration_secs <= 5.0 {
             return true;
         }
-        let last_ms = self.lines.last().map(|l| l.timestamp_ms).unwrap_or(0);
+        let last_ms = self
+            .lines
+            .iter()
+            .map(|l| l.end_ms.unwrap_or(l.timestamp_ms))
+            .max()
+            .unwrap_or(0);
         let dur_ms = (track_duration_secs * 1000.0) as u64;
-        last_ms >= dur_ms / 7 && last_ms <= dur_ms + 15_000
+        // Reject overrun (> +15s) or severely early-shifted / wrong-cut LRC (ends > 28s before track end).
+        let not_overrun = last_ms <= dur_ms.saturating_add(15_000);
+        let not_early_cut = if dur_ms > 60_000 {
+            dur_ms.saturating_sub(last_ms) <= 28_000
+        } else {
+            last_ms >= dur_ms / 3
+        };
+        not_overrun && not_early_cut
+    }
+
+    /// Strict accuracy double-check for embedded audio tags (catches radio-edit LRC
+    /// embedded in album tracks, intro-shifted LRC, and fake linearly-spaced LRC).
+    pub fn is_embedded_timing_trustworthy(&self, track_duration_secs: f64) -> bool {
+        if !self.is_timing_valid_for_duration(track_duration_secs) {
+            return false;
+        }
+        // Detect synthetic linear timestamps (e.g. old estimated-timing LRC starting at 00:00.00
+        // with identical stride across the first 5 lines).
+        if self.lines.len() >= 6 && self.lines[0].timestamp_ms <= 200 {
+            let d0 = self.lines[1].timestamp_ms.saturating_sub(self.lines[0].timestamp_ms);
+            let linear_fake = d0 >= 1_500
+                && (1..5).all(|k| {
+                    let dk = self.lines[k + 1].timestamp_ms.saturating_sub(self.lines[k].timestamp_ms);
+                    dk.abs_diff(d0) <= 120
+                });
+            if linear_fake {
+                return false;
+            }
+        }
+        // Detect early-intro firing (multiple sung lines packed into first 2.5s of a >90s song).
+        if track_duration_secs > 90.0 && self.lines.len() >= 4 {
+            let early_lines = self.lines.iter().take(4).filter(|l| l.timestamp_ms < 2_500).count();
+            if early_lines >= 3 {
+                return false;
+            }
+        }
+        true
     }
 
     pub fn active_line_index(&self, position_ms: u64, global_offset_ms: i32) -> Option<usize> {
@@ -375,26 +416,54 @@ impl SyncedLyrics {
                 .map(|n| n.timestamp_ms)
                 .filter(|&t| t > start_ms)
                 .unwrap_or(start_ms + 3600);
+            let avail_gap = next_ts.saturating_sub(start_ms);
+            let char_total: u64 = parts.iter().map(|w| w.chars().count().max(1) as u64).sum();
+            let natural_sing_ms = (char_total * 90 + 480).clamp(650, 4800).min(avail_gap.max(450));
             let end_ms = line
                 .end_ms
                 .or_else(|| line.words.last().map(|w| w.end_ms))
-                .filter(|&e| e > start_ms + 250)
-                .unwrap_or_else(|| start_ms + (next_ts - start_ms).clamp(900, 8000));
-            let span = (end_ms - start_ms).max(400);
+                .filter(|&e| e > start_ms + 250 && e <= next_ts.saturating_add(120))
+                .unwrap_or(start_ms + natural_sing_ms);
+            let span = end_ms.saturating_sub(start_ms).max(350);
+            // If real provider word timings exist, project cumulative progress along the true vocal curve!
+            let has_real_curve = line.words.len() >= 2
+                && line.words.last().map(|w| w.end_ms).unwrap_or(0) > start_ms + 250;
             let weights: Vec<f64> = parts
                 .iter()
                 .map(|w| (w.chars().count().max(1) as f64).powf(0.85))
                 .collect();
             let sum: f64 = weights.iter().sum::<f64>().max(1.0);
-            let mut t = start_ms;
+            let sample_curve = |frac: f64| -> u64 {
+                let f = frac.clamp(0.0, 1.0);
+                if !has_real_curve {
+                    return start_ms + (span as f64 * f).round() as u64;
+                }
+                let src_chars: Vec<f64> = line
+                    .words
+                    .iter()
+                    .map(|w| w.text.chars().count().max(1) as f64)
+                    .collect();
+                let src_sum: f64 = src_chars.iter().sum::<f64>().max(1.0);
+                let target_c = f * src_sum;
+                let mut acc = 0.0_f64;
+                for (w, &wc) in line.words.iter().zip(src_chars.iter()) {
+                    if target_c <= acc + wc {
+                        let local_f = ((target_c - acc) / wc.max(1.0)).clamp(0.0, 1.0);
+                        let w_span = w.end_ms.saturating_sub(w.start_ms) as f64;
+                        return w.start_ms + (w_span * local_f).round() as u64;
+                    }
+                    acc += wc;
+                }
+                line.words.last().map(|w| w.end_ms).unwrap_or(end_ms)
+            };
+            let mut cum = 0.0_f64;
             parts
                 .iter()
                 .zip(weights.iter())
                 .map(|(&w, &wt)| {
-                    let d = ((span as f64) * (wt / sum)).round().max(120.0) as u64;
-                    let st = t;
-                    let en = st + d;
-                    t = en;
+                    let st = sample_curve(cum / sum);
+                    cum += wt;
+                    let en = sample_curve(cum / sum).max(st + 80);
                     (w.to_string(), st, en)
                 })
                 .collect()
@@ -599,10 +668,45 @@ pub fn strict_recording_match(
     if !artists_share_credit(wanted_artist, cand_artist) {
         return false;
     }
-    if wanted_dur_secs > 10.0 && cand_dur_secs > 10.0 && (cand_dur_secs - wanted_dur_secs).abs() > 7.5 {
+    if wanted_dur_secs > 10.0 && cand_dur_secs > 10.0 && (cand_dur_secs - wanted_dur_secs).abs() > 5.5 {
         return false;
     }
     true
+}
+
+/// True when the track title, album, or filename explicitly marks an instrumental / off-vocal
+/// / karaoke backing version (e.g. `紅蓮華 -Instrumental-`, `Track (Off Vocal)`, `Song -MR-`).
+pub fn is_instrumental_track(title: &str, album: &str, file_path: Option<&Path>) -> bool {
+    let fname = file_path
+        .and_then(|p| p.file_stem())
+        .and_then(|s| s.to_str())
+        .unwrap_or("");
+    for raw in [title, fname] {
+        let low = raw.to_ascii_lowercase();
+        if low.contains("instrumental")
+            || low.contains("off vocal")
+            || low.contains("off-vocal")
+            || low.contains("offvocal")
+            || low.contains("minus one")
+            || low.contains("backing track")
+            || low.contains("no vocal")
+            || low.contains("karaoke")
+            || raw.contains("インスト")
+            || raw.contains("オフボーカル")
+            || raw.contains("カラオケ")
+            || raw.contains("반주")
+        {
+            return true;
+        }
+        // Standalone short markers like "(Inst)", "[Inst.]", "-Inst-", "(MR)", "-MR-"
+        let norm = normalize_match_str(raw);
+        let tokens: Vec<&str> = norm.split_whitespace().collect();
+        if tokens.iter().any(|&t| matches!(t, "inst" | "mr" | "offvocal" | "instrumental")) {
+            return true;
+        }
+    }
+    let alb_low = album.to_ascii_lowercase();
+    alb_low.contains("instrumental") && !title.to_ascii_lowercase().contains("vocal")
 }
 
 fn parse_enhanced_lrc_words(line_ts: u64, raw: &str) -> (String, Vec<LyricWord>) {
@@ -834,18 +938,11 @@ pub fn is_internet_available() -> bool {
         .is_ok()
 }
 
-pub fn apply_estimated_timing(parsed: &mut SyncedLyrics, duration_secs: f64) {
-    if !parsed.is_synced && duration_secs > 1.0 && parsed.lines.len() > 2 {
-        let dur_ms = (duration_secs * 1000.0) as u64;
-        let n = parsed.lines.len() as u64;
-        for (i, line) in parsed.lines.iter_mut().enumerate() {
-            line.timestamp_ms = dur_ms * i as u64 / n;
-            line.end_ms = Some(dur_ms * (i as u64 + 1) / n);
-        }
-        synthesize_line_words(&mut parsed.lines);
-        parsed.timing_estimated = true;
-        parsed.source = format!("{} (auto-synced)", parsed.source);
-    }
+/// Plain (unsynced) lyrics MUST stay marked `is_synced = false, timing_estimated = false`
+/// instead of inventing fake linear `dur * i / n` timestamps that fire over the intro and
+/// drift wildly late -> on-time -> early across verses and bridges.
+pub fn apply_estimated_timing(_parsed: &mut SyncedLyrics, _duration_secs: f64) {
+    // Intentionally a no-op: only genuine timed lyrics drive karaoke cues.
 }
 
 pub fn resolve_lyrics_with_cache(
@@ -871,6 +968,18 @@ pub fn resolve_lyrics_with_addons_and_cache(
     addons: Option<&crate::addons::AddonRegistry>,
     vault: Option<&crate::storage::secure_vault::SecureSecrets>,
 ) -> SyncedLyrics {
+    // 0. Instrumental tracks NEVER receive or display vocal lyrics!
+    if is_instrumental_track(title, album, file_path) {
+        return SyncedLyrics {
+            lines: Vec::new(),
+            is_synced: false,
+            timing_estimated: false,
+            source: "Instrumental track (no lyrics)".into(),
+            validated_online: false,
+            per_track_offset_ms: 0,
+        };
+    }
+
     let mut cache = LyricsTimingCache::load_from(cache_path);
     let saved_offset = cache.get(title, artist).map(|e| e.offset_ms).unwrap_or(0);
 
@@ -903,13 +1012,18 @@ pub fn resolve_lyrics_with_addons_and_cache(
         parsed
     };
 
-    // 1. Embedded audio tag FIRST if already present & synced (instant zero-latency offline playback!)
+    // 1. Embedded audio tag FIRST only if timestamps pass strict accuracy validation
+    //    (rejects wrong-cut radio-edit LRC, early-intro firing, and synthetic linear timestamps!).
+    let mut embedded_fallback: Option<(SyncedLyrics, String)> = None;
     if let Some(p) = file_path {
         if let Some(embedded) = read_embedded_lyrics(p) {
             let parsed = SyncedLyrics::parse_lrc(&embedded, "Embedded audio tag");
-            if parsed.is_synced && !parsed.lines.is_empty() {
+            if parsed.is_embedded_timing_trustworthy(duration_secs) {
                 if let Some(entry) = cache.get(title, artist) {
-                    if entry.romanized_lines.len() == parsed.lines.len() && !entry.romanized_lines.is_empty() {
+                    let cached_ok = entry.romanized_lines.len() == parsed.lines.len()
+                        && !entry.romanized_lines.is_empty()
+                        && entry.romanized_lines.iter().all(|l| !cjk_romanizer::contains_cjk_script(l));
+                    if cached_ok {
                         let mut p2 = parsed;
                         p2.per_track_offset_ms = entry.offset_ms;
                         p2.apply_romanized_lines(entry.romanized_lines.clone());
@@ -917,6 +1031,9 @@ pub fn resolve_lyrics_with_addons_and_cache(
                     }
                 }
                 return finalize_and_cache(parsed, &embedded, true, &mut cache);
+            } else if !parsed.lines.is_empty() {
+                // Keep as last-resort fallback if every online synced provider misses.
+                embedded_fallback = Some((parsed, embedded));
             }
         }
     }
@@ -925,7 +1042,7 @@ pub fn resolve_lyrics_with_addons_and_cache(
     if let (Some(reg), Some(sec)) = (addons, vault) {
         if let Some((raw, src)) = reg.resolve_lyrics_from_addons(sec, title, artist, album, video_id) {
             let mut parsed = SyncedLyrics::parse_lrc(&raw, &src);
-            if !parsed.lines.is_empty() {
+            if parsed.is_timing_valid_for_duration(duration_secs) {
                 parsed.validated_online = true;
                 return finalize_and_cache(parsed, &raw, true, &mut cache);
             }
@@ -934,7 +1051,7 @@ pub fn resolve_lyrics_with_addons_and_cache(
 
     // 3. LyricsPlus (Apple Music / Musixmatch / Spotify syllable-synced, strict LyricsMatcher)
     if let Some(mut parsed) = fetch_lyricsplus_strict(title, artist, album, duration_secs, video_id) {
-        if !parsed.lines.is_empty() {
+        if parsed.is_timing_valid_for_duration(duration_secs) {
             parsed.validated_online = true;
             let raw = parsed.to_lrc_string();
             return finalize_and_cache(parsed, &raw, true, &mut cache);
@@ -953,7 +1070,7 @@ pub fn resolve_lyrics_with_addons_and_cache(
     // 5. LRCLIB (exact `/api/get` + strict `LyricsMatcher` `/api/search` — zero sequel collisions!)
     if let Some((raw_lrc, online_src)) = fetch_lrclib_validated(title, artist, album, duration_secs) {
         let mut parsed = SyncedLyrics::parse_lrc(&raw_lrc, &online_src);
-        if !parsed.lines.is_empty() {
+        if parsed.is_timing_valid_for_duration(duration_secs) {
             parsed.validated_online = true;
             return finalize_and_cache(parsed, &raw_lrc, true, &mut cache);
         }
@@ -962,7 +1079,7 @@ pub fn resolve_lyrics_with_addons_and_cache(
     // 6. KuGou (massive J-Pop / K-Pop / Anime / Tokusatsu catalog, strictly verified by LyricsMatcher)
     if let Some((raw_lrc, src)) = fetch_kugou_strict(title, artist, duration_secs) {
         let mut parsed = SyncedLyrics::parse_lrc(&raw_lrc, &src);
-        if !parsed.lines.is_empty() {
+        if parsed.is_timing_valid_for_duration(duration_secs) {
             parsed.validated_online = true;
             return finalize_and_cache(parsed, &raw_lrc, true, &mut cache);
         }
@@ -1005,11 +1122,8 @@ pub fn resolve_lyrics_with_addons_and_cache(
                 }
             }
         }
-        if let Some(embedded) = read_embedded_lyrics(p) {
-            let parsed = SyncedLyrics::parse_lrc(&embedded, "Embedded audio tag");
-            if !parsed.lines.is_empty() {
-                return finalize_and_cache(parsed, &embedded, true, &mut cache);
-            }
+        if let Some((parsed, embedded)) = embedded_fallback.take() {
+            return finalize_and_cache(parsed, &embedded, false, &mut cache);
         }
     }
 
@@ -1106,13 +1220,42 @@ fn fetch_lyricsplus_strict(
                 let dur = item.get("duration").and_then(|v| v.as_u64()).unwrap_or(0);
                 let mut words = Vec::new();
                 if let Some(syls) = item.get("syllabus").and_then(|v| v.as_array()) {
+                    let has_spaces = syls.iter().any(|sy| {
+                        sy.get("text").and_then(|v| v.as_str()).map(|s| s.chars().any(char::is_whitespace)).unwrap_or(false)
+                    });
+                    let mut cur_w = String::new();
+                    let mut cur_st = start;
+                    let mut cur_en = start;
                     for sy in syls {
                         let st = sy.get("time").and_then(|v| v.as_u64()).unwrap_or(start);
-                        let sd = sy.get("duration").and_then(|v| v.as_u64()).unwrap_or(200);
-                        let txt = sy.get("text").and_then(|v| v.as_str()).unwrap_or("").trim();
-                        if !txt.is_empty() {
-                            words.push(LyricWord { start_ms: st, end_ms: st + sd.max(80), text: txt.to_string() });
+                        let sd = sy.get("duration").and_then(|v| v.as_u64()).unwrap_or(180);
+                        let raw_s = sy.get("text").and_then(|v| v.as_str()).unwrap_or("");
+                        let trimmed = raw_s.trim();
+                        if trimmed.is_empty() {
+                            if !cur_w.is_empty() {
+                                words.push(LyricWord { start_ms: cur_st, end_ms: cur_en.max(cur_st + 80), text: std::mem::take(&mut cur_w) });
+                            }
+                            continue;
                         }
+                        let starts_ws = raw_s.chars().next().map(char::is_whitespace).unwrap_or(false);
+                        let ends_ws = raw_s.chars().last().map(char::is_whitespace).unwrap_or(false);
+                        let is_cjk = trimmed.chars().any(cjk_romanizer::is_foreign_script_char);
+                        if !has_spaces || is_cjk || starts_ws {
+                            if !cur_w.is_empty() {
+                                words.push(LyricWord { start_ms: cur_st, end_ms: cur_en.max(cur_st + 80), text: std::mem::take(&mut cur_w) });
+                            }
+                        }
+                        if cur_w.is_empty() {
+                            cur_st = st;
+                        }
+                        cur_w.push_str(trimmed);
+                        cur_en = cur_en.max(st + sd.max(60));
+                        if !has_spaces || is_cjk || ends_ws {
+                            words.push(LyricWord { start_ms: cur_st, end_ms: cur_en.max(cur_st + 80), text: std::mem::take(&mut cur_w) });
+                        }
+                    }
+                    if !cur_w.is_empty() {
+                        words.push(LyricWord { start_ms: cur_st, end_ms: cur_en.max(cur_st + 80), text: cur_w });
                     }
                 }
                 let text = if !words.is_empty() {

@@ -472,9 +472,9 @@ pub fn show_library_view(ui: &mut Ui, library: &mut MediaLibrary, ui_state: &mut
                         6 => { ui_state.browse_years = true; }
                         7 => { ui_state.browse_folders = true; }
                         8 => { ui_state.section = LibrarySection::Playlists; ui_state.browse_landing = false; }
-                        9 => { ui_state.section = LibrarySection::Songs; ui_state.smart_filter = Some(SmartFilter::RecentlyAdded); ui_state.browse_landing = false; }
-                        10 => { ui_state.section = LibrarySection::Songs; ui_state.smart_filter = Some(SmartFilter::RecentlyPlayed); ui_state.browse_landing = false; }
-                        _ => { ui_state.section = LibrarySection::Songs; ui_state.smart_filter = Some(SmartFilter::MostPlayed); ui_state.browse_landing = false; }
+                        9 => { ui_state.section = LibrarySection::RecentlyAdded; ui_state.smart_filter = Some(SmartFilter::RecentlyAdded); ui_state.browse_landing = false; }
+                        10 => { ui_state.section = LibrarySection::RecentlyPlayed; ui_state.smart_filter = Some(SmartFilter::RecentlyPlayed); ui_state.browse_landing = false; }
+                        _ => { ui_state.section = LibrarySection::MostPlayed; ui_state.smart_filter = Some(SmartFilter::MostPlayed); ui_state.browse_landing = false; }
                     }
                 }
                 ui.add_space(10.0);
@@ -656,7 +656,40 @@ pub fn show_library_view(ui: &mut Ui, library: &mut MediaLibrary, ui_state: &mut
         }
         LibrarySection::Years | LibrarySection::Folders
         | LibrarySection::RecentlyAdded | LibrarySection::RecentlyPlayed | LibrarySection::MostPlayed => {
-            let mut filtered = library.filter_and_sort_tracks(&ui_state.search_query, ui_state.favorites_only, ui_state.hi_res_only, false, ui_state.min_stars, None, ui_state.sort_mode);
+            let active_smart = ui_state.smart_filter.or(match ui_state.section {
+                LibrarySection::RecentlyAdded => Some(SmartFilter::RecentlyAdded),
+                LibrarySection::RecentlyPlayed => Some(SmartFilter::RecentlyPlayed),
+                LibrarySection::MostPlayed => Some(SmartFilter::MostPlayed),
+                _ => None,
+            });
+            let mut filtered = if let Some(sf) = active_smart {
+                // Preserve exact chronological / play-count order of the smart list!
+                let mut list = match sf {
+                    SmartFilter::RecentlyAdded => library.recently_added_tracks(),
+                    SmartFilter::RecentlyPlayed => library.recently_played_tracks(),
+                    SmartFilter::MostPlayed => library.most_played_tracks(),
+                };
+                let q = ui_state.search_query.trim().to_ascii_lowercase();
+                if !q.is_empty() {
+                    list.retain(|t| {
+                        t.title.to_ascii_lowercase().contains(&q)
+                            || t.artist.to_ascii_lowercase().contains(&q)
+                            || t.album.to_ascii_lowercase().contains(&q)
+                    });
+                }
+                if ui_state.favorites_only {
+                    list.retain(|t| t.favorite);
+                }
+                if ui_state.hi_res_only {
+                    list.retain(|t| t.is_hi_res_audio());
+                }
+                if ui_state.min_stars > 0 {
+                    list.retain(|t| t.star_rating >= ui_state.min_stars);
+                }
+                list
+            } else {
+                library.filter_and_sort_tracks(&ui_state.search_query, ui_state.favorites_only, ui_state.hi_res_only, false, ui_state.min_stars, None, ui_state.sort_mode)
+            };
             if let Some(y) = ui_state.year_filter.clone() {
                 filtered.retain(|t| t.year.as_deref().unwrap_or("").trim() == y.trim());
             }
@@ -666,32 +699,33 @@ pub fn show_library_view(ui: &mut Ui, library: &mut MediaLibrary, ui_state: &mut
                     .map(|p| p.to_string_lossy().to_string())
                     .unwrap_or_default() == f);
             }
-            if let Some(sf) = ui_state.smart_filter {
-                let list = match sf {
-                    SmartFilter::RecentlyAdded => library.recently_added_tracks(),
-                    SmartFilter::RecentlyPlayed => library.recently_played_tracks(),
-                    SmartFilter::MostPlayed => library.most_played_tracks(),
-                };
-                let ids: std::collections::HashSet<String> = list.iter().map(|t| t.id.clone()).collect();
-                filtered.retain(|t| ids.contains(&t.id));
-            }
-            if ui_state.year_filter.is_some() || ui_state.folder_filter.is_some() || ui_state.smart_filter.is_some() {
+            if ui_state.year_filter.is_some() || ui_state.folder_filter.is_some() || active_smart.is_some() {
                 ui.horizontal(|ui| {
-                    let name = if let Some(sf) = ui_state.smart_filter {
-                        match sf { SmartFilter::RecentlyAdded => "Recently Added", SmartFilter::RecentlyPlayed => "Recently Played", SmartFilter::MostPlayed => "Most Played" }
-                    } else if let Some(y) = &ui_state.year_filter { y.as_str() }
-                    else if let Some(f) = &ui_state.folder_filter { f.as_str() } else { "" };
-                    ui.label(egui::RichText::new(name).size(13.0).color(palette.accent));
-                    if ui.small_button("Clear").clicked() {
-                        ui_state.year_filter = None;
-                        ui_state.folder_filter = None;
-                        ui_state.smart_filter = None;
+                    let name = if let Some(sf) = active_smart {
+                        match sf {
+                            SmartFilter::RecentlyAdded => format!("Recently Added ({} songs)", filtered.len()),
+                            SmartFilter::RecentlyPlayed => format!("Recently Played ({} songs)", filtered.len()),
+                            SmartFilter::MostPlayed => format!("Most Played ({} songs)", filtered.len()),
+                        }
+                    } else if let Some(y) = &ui_state.year_filter {
+                        y.clone()
+                    } else if let Some(f) = &ui_state.folder_filter {
+                        f.clone()
+                    } else {
+                        String::new()
+                    };
+                    ui.label(egui::RichText::new(name).size(13.0).strong().color(palette.accent));
+                    if ui_state.year_filter.is_some() || ui_state.folder_filter.is_some() {
+                        if ui.small_button("Clear").clicked() {
+                            ui_state.year_filter = None;
+                            ui_state.folder_filter = None;
+                            ui_state.smart_filter = None;
+                        }
                     }
                 });
             }
-            // The side index follows every category except Years and Genres
-            // (their track lists are not alphabetical by title).
-            let with_index = !matches!(ui_state.section, LibrarySection::Years | LibrarySection::Genres);
+            // Side A-Z index only applies to alphabetical sections, not chronological smart lists.
+            let with_index = active_smart.is_none() && !matches!(ui_state.section, LibrarySection::Years | LibrarySection::Genres);
             show_track_list(ui, &filtered, active_track_id, ui_state, badges, palette, &mut actions, &playlist_names, library, with_index);
         }
         LibrarySection::Videos => {
