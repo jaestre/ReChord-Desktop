@@ -934,3 +934,54 @@ pub fn url_encode_simple(s: &str) -> String {
     }
     out
 }
+
+
+impl AddonRegistry {
+    pub fn resolve_lyrics_from_addons(
+        &self,
+        vault: &SecureSecrets,
+        title: &str,
+        artist: &str,
+        album: &str,
+        video_id: &str,
+    ) -> Option<(String, String)> {
+        let mut providers: Vec<&AddonMetadata> = self.addons.iter().filter(|a| a.enabled && a.kind == AddonKind::LyricsProvider && !a.is_builtin).collect();
+        providers.sort_by_key(|a| a.priority);
+        for addon in providers {
+            let Some(secret) = vault.addon_secrets.get(&addon.id) else { continue; };
+            let url = secret.endpoint_url
+                .replace("{title}", &url_encode_simple(title))
+                .replace("{artist}", &url_encode_simple(artist))
+                .replace("{album}", &url_encode_simple(album))
+                .replace("{id}", &url_encode_simple(video_id));
+            let mut req = ureq::get(&url).timeout(std::time::Duration::from_secs(4)).set("User-Agent", "ReChord-PC/1.16");
+            if !secret.api_key.is_empty() { req = req.set("Authorization", &format!("Bearer {}", secret.api_key)); }
+            if let Ok(resp) = req.call() {
+                if let Ok(val) = resp.into_json::<Value>() {
+                    for key in ["syncedLyrics", "synced_lyrics", "lyrics", "plainLyrics", "text"] {
+                        if let Some(s) = val.get(key).and_then(|v| v.as_str()) {
+                            let t = s.trim();
+                            if !t.is_empty() { return Some((t.to_string(), format!("Add-on: {}", addon.name))); }
+                        }
+                    }
+                }
+            }
+        }
+        let mut audio_addons: Vec<&AddonMetadata> = self.addons.iter().filter(|a| a.enabled && a.kind == AddonKind::HiResAudio).collect();
+        audio_addons.sort_by_key(|a| a.priority);
+        for addon in audio_addons {
+            let Some(secret) = vault.addon_secrets.get(&addon.id) else { continue; };
+            let base = crate::integrations::tidal::tidal_base_url(&secret.endpoint_url, &secret.manifest_json);
+            if base.is_empty() { continue; }
+            if let Ok(items) = crate::integrations::tidal::tidal_search_with_hints(&base, title, artist) {
+                if let Some(best) = items.first() {
+                    let meta = crate::integrations::tidal::tidal_fetch_metadata(&base, &best.opaque_id);
+                    if !meta.lyrics.trim().is_empty() {
+                        return Some((meta.lyrics, format!("Add-on ({}): metadata", addon.name)));
+                    }
+                }
+            }
+        }
+        None
+    }
+}

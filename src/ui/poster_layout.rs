@@ -222,6 +222,8 @@ pub fn show_poster_now_playing(
     let sec_y = art_rect.bottom() + 176.0 * s;
     let repeat_icon = IconKind::from_repeat_mode(meta.repeat_mode);
     let sec_icons = [
+        (IconKind::LyricsBubble, "See Lyrics", false),
+        (IconKind::QueueList, "Toggle Play Queue", false),
         (IconKind::ShareArrow, "Share", false),
         (IconKind::SlidersEq, "Parametric EQ (Peace GUI)", snap.peq_active),
         (IconKind::Shuffle, "Toggle Shuffle", meta.shuffle),
@@ -255,12 +257,14 @@ pub fn show_poster_now_playing(
         draw_icon(&painter, *icon, pos, 11.5 * s, ic_col);
         if resp.clicked() {
             match i {
-                0 => actions.share_snippet = true,
-                1 => actions.open_peq = true,
-                2 => actions.toggle_shuffle = true,
-                3 => actions.cycle_repeat = true,
-                4 => actions.open_audio_output = true,
-                5 => {
+                0 => actions.toggle_lyrics_drawer = true,
+                1 => actions.toggle_queue_drawer = true,
+                2 => actions.share_snippet = true,
+                3 => actions.open_peq = true,
+                4 => actions.toggle_shuffle = true,
+                5 => actions.cycle_repeat = true,
+                6 => actions.open_audio_output = true,
+                7 => {
                     actions.open_overflow_menu = true;
                     actions.overflow_anchor = Some(r.right_top());
                 }

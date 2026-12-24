@@ -3623,3 +3623,12 @@ The output is `target\release\rechord.exe`.
 - Release artifact: `ReChord-PC-v1.17.exe` (27,583,488 bytes, SHA-256 `27A7487BBA8065FB0ADE45759FCC8CDB523DC206E5CCE06D12EB3112BEE1C0D8`; not committed, `*.exe` gitignored). `ReChord-PC-v1.16.exe` retained locally.
 - **End task:** `target/debug` (5.81 GB) and `target/tmp` pruned; `target/release` re-evaluated (single live `rechord-pc` build-script generation, 0 MB stale).
 
+## Subtitle/lyrics embed + dock merge (2026-12-24, v1.17 rebuild)
+
+- Merged `ReChord-Desktop-v1.16-SubtitleLyrics-Embed-Dock-Verified` into v1.17 and deleted the temporary tree.
+- Kept the 1.17 See Lyrics/full-screen stage + Lyrics settings wiring (including top-left `← Back` / Escape) and absorbed compatible features from the verified tree: extracted `src/lyrics/cjk_romanizer.rs`; upgraded `src/lyrics/mod.rs` with `LyricWord`/`romanized_lines` cache field, embedded-lyrics read/write (`embed_lyrics_in_audio_file` / `read_embedded_lyrics`), enhanced-LRC word parsing, synthesized word timings, and `active_subtitle_cue`; added poster/speaker lyrics+queue dock buttons and speaker lyric-preview tap; made `paint_cassette` public; added library Properties "Embedded lyrics" row and genre-tag write handling (`write_genre_file_tag`); included addon/dsd fixes.
+- Fixes applied during merge: added missing `Read/Seek/SeekFrom` imports and `words: Vec::new()` in two `LyricLine` initializers in `lyrics/mod.rs`.
+- `cargo test --all-targets`: **52 tests passed**. `cargo build --release`: success.
+- Release artifact refreshed: `ReChord-PC-v1.17.exe` (27,881,984 bytes, SHA-256 `6E04A037262C3A08AE5135779A14333158C163B0EE89A389A1C86E4E8A163981`; not committed, `*.exe` gitignored).
+- **End task:** pruned `target/debug` and `target/tmp` after rebuild; `target/release` retained (live generation only).
+
