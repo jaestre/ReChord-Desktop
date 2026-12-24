@@ -162,6 +162,7 @@ pub struct DsdMetadata {
     pub year: Option<String>,
     pub track_number: Option<u32>,
     pub genre: Option<String>,
+    pub lyrics: Option<String>,
     pub cover_bytes: Option<Vec<u8>>,
 }
 
@@ -528,11 +529,50 @@ fn parse_id3v2_into(buf: &[u8], out: &mut DsdMetadata) {
                     b"TYER" | b"TDRC" => out.year = Some(text.chars().take(4).collect()),
                     b"TCON" => out.genre = Some(text),
                     b"TRCK" => out.track_number = text.split('/').next().and_then(|s| s.trim().parse().ok()),
+                    b"TXXX" => {
+                        let up = text.to_ascii_uppercase();
+                        if up.contains("LYRICS") || up.contains("SYNCEDLYRICS") {
+                            if let Some((_, val)) = text.split_once('\0').or_else(|| text.split_once('=')) {
+                                let v = val.trim();
+                                if !v.is_empty() && out.lyrics.is_none() {
+                                    out.lyrics = Some(v.to_string());
+                                }
+                            }
+                        }
+                    }
                     _ => {}
+                }
+            }
+        } else if fid == b"USLT" && payload.len() > 6 && out.lyrics.is_none() {
+            if let Some(txt) = decode_id3_uslt(payload) {
+                if !txt.is_empty() {
+                    out.lyrics = Some(txt);
                 }
             }
         }
     }
+}
+
+fn decode_id3_uslt(payload: &[u8]) -> Option<String> {
+    let enc = payload[0];
+    let body = &payload[4..];
+    let text_bytes = match enc {
+        1 | 2 => {
+            let mut i = 0usize;
+            while i + 1 < body.len() {
+                if body[i] == 0 && body[i + 1] == 0 { i += 2; break; }
+                i += 2;
+            }
+            &body[i.min(body.len())..]
+        }
+        _ => {
+            let i = body.iter().position(|&b| b == 0).map(|p| p + 1).unwrap_or(0);
+            &body[i.min(body.len())..]
+        }
+    };
+    let mut owned = vec![enc];
+    owned.extend_from_slice(text_bytes);
+    decode_id3_text(&owned)
 }
 
 fn decode_id3_text(payload: &[u8]) -> Option<String> {

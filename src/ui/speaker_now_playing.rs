@@ -28,7 +28,7 @@ pub fn show_speaker_now_playing(
     let top_pad = 10.0 * s;
     let bot_pad = 12.0 * s;
     let hero_gap = 22.0 * s;
-    let lower_h = 188.0 * s;
+    let lower_h = 244.0 * s;
     let btn_diam = 46.0 * s;
     let btn_gap = 10.0 * s;
     let min_side_gap = (48.0 * s).clamp(36.0, 92.0);
@@ -138,6 +138,10 @@ pub fn show_speaker_now_playing(
 
     let lyric = format!("{} {}", meta.active_lyric_lead.trim(), meta.active_lyric_rest.trim());
     if !lyric.trim().is_empty() {
+        let ly_rect = Rect::from_min_size(Pos2::new(content_left, meta_top + 74.0 * s), Vec2::new(content_w, 22.0 * s));
+        if ui.interact(ly_rect, ui.id().with("spk_lyric_preview"), Sense::click()).on_hover_text("See Lyrics").clicked() {
+            actions.toggle_lyrics_drawer = true;
+        }
         painter.text(Pos2::new(content_left, meta_top + 74.0 * s), Align2::LEFT_TOP, truncate_to_width(&painter, &format!("{}  ›", lyric.trim()), FontId::proportional(13.5 * s), content_w), FontId::proportional(13.5 * s), Color32::from_white_alpha(230));
     }
 
@@ -175,6 +179,63 @@ pub fn show_speaker_now_playing(
     painter.rect_filled(Rect::from_min_max(Pos2::new(vol_rect.left(), vol_y - 4.0 * s), Pos2::new(vol_rect.right(), vol_y + 4.0 * s)), bar_cr, palette.button_fill);
     let fill_w = vol_rect.width() * meta.volume_01.clamp(0.0, 1.0);
     painter.rect_filled(Rect::from_min_max(Pos2::new(vol_rect.left(), vol_y - 4.0 * s), Pos2::new(vol_rect.left() + fill_w, vol_y + 4.0 * s)), bar_cr, palette.accent);
+
+    let badge_y = meta_top + 172.0 * s;
+    let (score, headline) = snap.fidelity_score();
+    let hi_res = snap.is_hi_res();
+    let score_text = if hi_res { format!("{score}/100 ({headline})") } else { format!("{} · {score}/100 ({headline})", snap.quality_tier_label()) };
+    let t_col = if score >= 98 { Color32::from_rgb(92, 224, 148) } else { Color32::from_gray(175) };
+    let galley = painter.layout_no_wrap(score_text, FontId::proportional(11.5 * s), t_col);
+    let (logo_sz, gap_b) = (20.0 * s, 7.0 * s);
+    let tot_bw = if hi_res { logo_sz + gap_b + galley.size().x } else { galley.size().x };
+    let bx0 = cx - tot_bw * 0.5;
+    if ui.interact(Rect::from_min_size(Pos2::new(bx0, badge_y - 10.0 * s), Vec2::new(tot_bw.max(1.0), 20.0 * s)), ui.id().with("spk_hires_badge"), Sense::click()).on_hover_text("Open Audio Pipeline").clicked() {
+        actions.open_audio_pipeline = true;
+    }
+    if hi_res {
+        let br = Rect::from_min_size(Pos2::new(bx0, badge_y - logo_sz * 0.5), Vec2::splat(logo_sz));
+        if snap.is_dsd() { badges.put_dsd_at(ui, br); } else { badges.put_audio_at(ui, br); }
+        painter.galley(Pos2::new(bx0 + logo_sz + gap_b, badge_y - galley.size().y * 0.5), galley, t_col);
+    } else {
+        painter.galley(Pos2::new(bx0, badge_y - galley.size().y * 0.5), galley, t_col);
+    }
+
+    let dock_y = meta_top + 199.0 * s;
+    let center_icon = if snap.is_external_usb_dac { IconKind::Headphones } else { IconKind::Cast };
+    let repeat_icon = IconKind::from_repeat_mode(meta.repeat_mode);
+    let dock_span = content_w.min(560.0 * s);
+    let dock_left = cx - dock_span * 0.5;
+    let dock_items = [
+        (dock_left + dock_span * 0.08, IconKind::LyricsBubble, "See Lyrics", false),
+        (dock_left + dock_span * 0.29, IconKind::Shuffle, if meta.shuffle { "Shuffle: ON" } else { "Shuffle: OFF" }, meta.shuffle),
+        (cx, center_icon, "Audio Output, External USB DAC & Listen Together", snap.is_external_usb_dac),
+        (dock_left + dock_span * 0.71, repeat_icon, meta.repeat_mode.label(), meta.repeat_mode != crate::audio::player_controller::RepeatMode::Off),
+        (dock_left + dock_span * 0.92, IconKind::QueueList, "Toggle Play Queue", false),
+    ];
+    for (idx, (dx, icon, tip, active)) in dock_items.iter().enumerate() {
+        let r = Rect::from_center_size(Pos2::new(*dx, dock_y), Vec2::splat(36.0 * s));
+        let resp = ui.interact(r, ui.id().with(("spk_dock_btn", idx)), Sense::click()).on_hover_text(*tip);
+        let col = if resp.hovered() { Color32::WHITE } else if *active { palette.accent } else { palette.accent.gamma_multiply(0.70) };
+        draw_icon(&painter, *icon, r.center(), 12.5 * s, col);
+        if resp.clicked() {
+            match idx {
+                0 => actions.toggle_lyrics_drawer = true,
+                1 => actions.toggle_shuffle = true,
+                2 => actions.open_audio_output = true,
+                3 => actions.cycle_repeat = true,
+                4 => actions.toggle_queue_drawer = true,
+                _ => {}
+            }
+        }
+    }
+
+    let dev_y = meta_top + 224.0 * s;
+    let dev_rect = Rect::from_center_size(Pos2::new(cx, dev_y), Vec2::new(content_w, 18.0 * s));
+    if ui.interact(dev_rect, ui.id().with("spk_dac_label"), Sense::click()).on_hover_text("Change Audio Output / External USB DAC").clicked() {
+        actions.open_audio_output = true;
+    }
+    let lock_suffix = if snap.backend.is_exclusive() && !snap.exclusive_lock_held { "  (DAC Released for OS Audio)" } else if meta.listen_together_active { "  ·  Listen Together Live" } else { "" };
+    painter.text(dev_rect.center(), Align2::CENTER_CENTER, truncate_to_width(&painter, &format!("{}{lock_suffix}", snap.device_name), FontId::proportional(12.0 * s), content_w), FontId::proportional(12.0 * s), palette.accent_soft);
 
     actions
 }

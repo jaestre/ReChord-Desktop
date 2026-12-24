@@ -5719,6 +5719,9 @@ impl eframe::App for ReChordApp {
  self.navigate_to(AppTab::Search);
  }
  if lib_act.request_genre_automap { self.spawn_genre_automap_job(); }
+                if let Some((fp, g)) = lib_act.write_genre_file_tag {
+                    let _ = rechord_pc::library::genre_tagger::write_genre_tag_lossless(std::path::Path::new(&fp), &g);
+                }
 
  if lib_act.library_modified { let _ = self.library.save(); }
 

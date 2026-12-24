@@ -1444,7 +1444,15 @@ fn draw_edit_and_properties_windows(ctx: &egui::Context, library: &mut MediaLibr
                     kv(ui, "Bit depth", t.bit_depth.map(|b| format!("{b} bit")).unwrap_or_default());
                     kv(ui, "Item type", format!(".{}", t.format.to_lowercase()));
                     kv(ui, "Source", t.source_label.clone());
-                    if let Some(p) = &t.file_path { kv(ui, "File location", p.clone()); }
+                    if let Some(p) = &t.file_path {
+                        kv(ui, "File location", p.clone());
+                        let emb = if crate::lyrics::read_embedded_lyrics(std::path::Path::new(p)).is_some() {
+                            "Embedded in file"
+                        } else {
+                            "None (auto-embeds when fetched)"
+                        };
+                        kv(ui, "Embedded lyrics", emb.to_string());
+                    }
                 });
                 if ui.link("Open file location").clicked() { reveal_in_explorer(&t); }
             });

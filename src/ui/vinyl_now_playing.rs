@@ -561,7 +561,7 @@ pub fn show_vinyl_now_playing(
 /// (`!vinyl.photorealistic`, supporting both Visible Black-Tape Spools and Full Mode Art)
 /// or the optional photographic `flanges_mechanism.png` deck (`vinyl.photorealistic`).
 #[allow(clippy::too_many_arguments)]
-fn paint_cassette(
+pub fn paint_cassette(
     ui: &mut Ui,
     vinyl: &VinylEngine,
     m: &NowPlayingMetrics,
