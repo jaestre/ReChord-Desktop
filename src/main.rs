@@ -5551,11 +5551,28 @@ impl eframe::App for ReChordApp {
  &self.config.tidal_manifest_url,
  &self.config.tidal_addon_json,
  );
+ let native_tidal = self.addons.is_account_addon_active(rechord_pc::addons::AccountProvider::Tidal, &self.vault);
+ let tok = self.vault.tidal_access_token.clone();
+ let rtok = self.vault.tidal_refresh_token.clone();
+ let cid = self.vault.tidal_client_id.clone();
+ let cc = self.vault.tidal_country_code.clone();
  let dest_dir = data_root_dir().join("cache").join("tidal");
  let item_for_worker = item.clone();
  thread::spawn(move || {
- let (result, codec, sample_rate, bit_depth, bitrate_kbps) =
- match tidal_download_to(&tidal_base, &item_for_worker, &dest_dir) {
+ let dl_res = if !tidal_base.is_empty() {
+ tidal_download_to(&tidal_base, &item_for_worker, &dest_dir).or_else(|e| {
+ if native_tidal {
+ rechord_pc::integrations::streaming::tidal_native_download_to(&item_for_worker, &tok, &rtok, &cid, &cc, &dest_dir, true, false)
+ } else {
+ Err(e)
+ }
+ })
+ } else if native_tidal {
+ rechord_pc::integrations::streaming::tidal_native_download_to(&item_for_worker, &tok, &rtok, &cid, &cc, &dest_dir, true, false)
+ } else {
+ Err("There are no add-ons loaded. Sign in to TIDAL or load an add-on in Sources & Add-ons.".into())
+ };
+ let (result, codec, sample_rate, bit_depth, bitrate_kbps) = match dl_res {
  Ok(d) => (Ok(d.path), d.codec, d.sample_rate, d.bit_depth, d.bitrate_kbps),
  Err(e) => (Err(e), String::new(), 0, None, 0),
  };
@@ -5593,10 +5610,27 @@ impl eframe::App for ReChordApp {
  &self.config.tidal_manifest_url,
  &self.config.tidal_addon_json,
  );
+ let native_tidal = self.addons.is_account_addon_active(rechord_pc::addons::AccountProvider::Tidal, &self.vault);
+ let tok = self.vault.tidal_access_token.clone();
+ let rtok = self.vault.tidal_refresh_token.clone();
+ let cid = self.vault.tidal_client_id.clone();
+ let cc = self.vault.tidal_country_code.clone();
  let dest_dir = data_root_dir().join("cache").join("tidal");
  thread::spawn(move || {
- let (result, codec, sample_rate, bit_depth, bitrate_kbps) =
- match tidal_download_to_policy(&tidal_base, &item, &dest_dir, true) {
+ let dl_res = if !tidal_base.is_empty() {
+ tidal_download_to_policy(&tidal_base, &item, &dest_dir, true).or_else(|e| {
+ if native_tidal {
+ rechord_pc::integrations::streaming::tidal_native_download_to(&item, &tok, &rtok, &cid, &cc, &dest_dir, true, false)
+ } else {
+ Err(e)
+ }
+ })
+ } else if native_tidal {
+ rechord_pc::integrations::streaming::tidal_native_download_to(&item, &tok, &rtok, &cid, &cc, &dest_dir, true, false)
+ } else {
+ Err("There are no add-ons loaded. Sign in to TIDAL or load an add-on in Sources & Add-ons.".into())
+ };
+ let (result, codec, sample_rate, bit_depth, bitrate_kbps) = match dl_res {
  Ok(d) => (Ok(d.path), d.codec, d.sample_rate, d.bit_depth, d.bitrate_kbps),
  Err(e) => (Err(e), String::new(), 0, None, 0),
  };
@@ -5658,7 +5692,7 @@ impl eframe::App for ReChordApp {
  let api_tok = self.vault.deezer_api_token.clone();
  let cache_dir = data_root_dir().join("cache").join("deezer_streams");
  thread::spawn(move || {
- let res = rechord_pc::integrations::deezer::download_track_to_flac(&ditem, &arl, &api_tok, &cache_dir);
+ let res = rechord_pc::integrations::deezer::stream_track_to_cache(&ditem, &arl, &api_tok, &cache_dir);
  let _ = tx.send(BgTaskResult::DeezerFileReady { item: ditem, download_only: false, result: res });
  });
  }
@@ -5679,20 +5713,38 @@ impl eframe::App for ReChordApp {
  }
  }
  if let Some(item) = s_act.tidal_download {
- if !self.addons.any_downloads_enabled() {
+ if !self.addons.any_downloads_enabled_for_vault(&self.vault) {
  self.search_ui.status_text = "Downloads are disabled until a download-capable add-on is loaded.".into();
  } else {
  self.search_ui.tidal_busy_item = Some(item.opaque_id.clone());
+ self.search_ui.status_text = format!("Downloading \"{}\" as FLAC via TIDAL...", item.title);
  let tx = self.bg_tx.clone();
  let tidal_base = self.addons.effective_audio_addon_base_url(
  &self.vault,
  &self.config.tidal_manifest_url,
  &self.config.tidal_addon_json,
  );
+ let native_tidal = self.addons.is_account_addon_active(rechord_pc::addons::AccountProvider::Tidal, &self.vault);
+ let tok = self.vault.tidal_access_token.clone();
+ let rtok = self.vault.tidal_refresh_token.clone();
+ let cid = self.vault.tidal_client_id.clone();
+ let cc = self.vault.tidal_country_code.clone();
  let dest_dir = self.config.effective_downloads_dir_for(&self.library.watched_folders);
  thread::spawn(move || {
- let (result, codec, sample_rate, bit_depth, bitrate_kbps) =
- match tidal_download_to(&tidal_base, &item, &dest_dir) {
+ let dl_res = if !tidal_base.is_empty() {
+ tidal_download_to(&tidal_base, &item, &dest_dir).or_else(|e| {
+ if native_tidal {
+ rechord_pc::integrations::streaming::tidal_native_download_to(&item, &tok, &rtok, &cid, &cc, &dest_dir, true, true)
+ } else {
+ Err(e)
+ }
+ })
+ } else if native_tidal {
+ rechord_pc::integrations::streaming::tidal_native_download_to(&item, &tok, &rtok, &cid, &cc, &dest_dir, true, true)
+ } else {
+ Err("There are no add-ons loaded. Sign in to TIDAL or load an add-on in Sources & Add-ons.".into())
+ };
+ let (result, codec, sample_rate, bit_depth, bitrate_kbps) = match dl_res {
  Ok(d) => (Ok(d.path), d.codec, d.sample_rate, d.bit_depth, d.bitrate_kbps),
  Err(e) => (Err(e), String::new(), 0, None, 0),
  };

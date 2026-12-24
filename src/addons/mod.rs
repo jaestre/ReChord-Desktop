@@ -1090,20 +1090,43 @@ impl AddonRegistry {
                         let q = format!("{artist} {title}");
                         if let Ok(hits) = crate::integrations::deezer::search_tracks(&q, 5) {
                             if let Some(best) = hits.first() {
-                                if let Ok((url, _)) = crate::integrations::deezer::resolve_track_stream_url(
-                                    &best.id,
+                                let cache_dir = crate::storage::persistence::data_root_dir().join("cache").join("deezer_streams");
+                                if let Ok(path) = crate::integrations::deezer::stream_track_to_cache(
+                                    best,
                                     &vault.deezer_arl,
                                     &vault.deezer_api_token,
+                                    &cache_dir,
                                 ) {
-                                    return Some((addon.name.clone(), url));
+                                    return Some((addon.name.clone(), path.to_string_lossy().to_string()));
                                 }
                             }
                         }
                         continue;
                     }
                     AccountProvider::Tidal => {
-                        // PKCE session authenticates TIDAL catalog/user APIs; if an external
-                        // HTTP/Vercel TIDAL add-on is also loaded, it continues in priority order.
+                        let q = format!("{artist} {title}");
+                        if let Ok(hits) = crate::integrations::streaming::tidal_native_search_tracks(
+                            &q,
+                            &vault.tidal_access_token,
+                            &vault.tidal_country_code,
+                            5,
+                        ) {
+                            if let Some(best) = hits.first() {
+                                let cache_dir = crate::storage::persistence::data_root_dir().join("cache").join("tidal");
+                                if let Ok(dl) = crate::integrations::streaming::tidal_native_download_to(
+                                    best,
+                                    &vault.tidal_access_token,
+                                    &vault.tidal_refresh_token,
+                                    &vault.tidal_client_id,
+                                    &vault.tidal_country_code,
+                                    &cache_dir,
+                                    true,
+                                    false,
+                                ) {
+                                    return Some((addon.name.clone(), dl.path.to_string_lossy().to_string()));
+                                }
+                            }
+                        }
                         continue;
                     }
                 }
