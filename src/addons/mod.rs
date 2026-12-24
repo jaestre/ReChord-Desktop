@@ -8,6 +8,68 @@ use crate::storage::secure_vault::{AddonSecretPayload, SecureSecrets};
 
 pub const MAX_BULK_ADDON_URLS: usize = 50;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum AccountProvider {
+    Qobuz,
+    Tidal,
+    Deezer,
+}
+
+impl AccountProvider {
+    pub const ALL: [Self; 3] = [Self::Qobuz, Self::Tidal, Self::Deezer];
+
+    pub fn addon_id(self) -> &'static str {
+        match self {
+            Self::Qobuz => "builtin-qobuz",
+            Self::Tidal => "builtin-tidal",
+            Self::Deezer => "builtin-deezer",
+        }
+    }
+
+    pub fn display_name(self) -> &'static str {
+        match self {
+            Self::Qobuz => "Qobuz Hi-Res",
+            Self::Tidal => "TIDAL HiFi / Max",
+            Self::Deezer => "Deezer HiFi",
+        }
+    }
+
+    pub fn icon_hint(self) -> &'static str {
+        match self {
+            Self::Qobuz => "qobuz",
+            Self::Tidal => "tidal",
+            Self::Deezer => "deezer",
+        }
+    }
+
+    pub fn is_signed_in(self, vault: &SecureSecrets) -> bool {
+        match self {
+            Self::Qobuz => vault.has_qobuz(),
+            Self::Tidal => vault.has_tidal(),
+            Self::Deezer => vault.has_deezer(),
+        }
+    }
+
+    pub fn account_summary(self, vault: &SecureSecrets) -> String {
+        match self {
+            Self::Qobuz => {
+                let n = if vault.qobuz_display_name.is_empty() { "Qobuz" } else { vault.qobuz_display_name.as_str() };
+                let s = if vault.qobuz_subscription.is_empty() { "Hi-Res FLAC" } else { vault.qobuz_subscription.as_str() };
+                format!("Signed in · {n} ({s})")
+            }
+            Self::Tidal => {
+                let l = if vault.tidal_user_label.is_empty() { "TIDAL PKCE" } else { vault.tidal_user_label.as_str() };
+                format!("Signed in · {l}")
+            }
+            Self::Deezer => {
+                let n = if vault.deezer_user_label.is_empty() { "Deezer" } else { vault.deezer_user_label.as_str() };
+                let t = if vault.deezer_tier.is_empty() { "HiFi" } else { vault.deezer_tier.as_str() };
+                format!("Signed in · {n} ({t})")
+            }
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum AddonKind { HiResAudio, LyricsProvider, MetadataSource }
 
@@ -36,6 +98,9 @@ pub struct AddonMetadata {
     /// Optional symbol hint from the manifest (e.g. "tidal"), drawn in the UI.
     #[serde(default)]
     pub icon: String,
+    /// Built-in account-backed streaming add-on (Qobuz, TIDAL PKCE, Deezer), matching Android SourcesScreen.
+    #[serde(default)]
+    pub account_provider: Option<AccountProvider>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -132,6 +197,7 @@ impl AddonRegistry {
                 last_status: "Built-in · Online Validator Active".into(),
                 is_builtin: true,
                 icon: String::new(),
+                account_provider: None,
             }],
         }
     }
@@ -214,8 +280,103 @@ impl AddonRegistry {
         false
     }
 
+    /// Android `SourceRegistry.kt` parity: ensures Qobuz, TIDAL (PKCE), and Deezer
+    /// exist as built-in Hi-Res Audio add-on entries inside `Sources & Add-ons`.
+    /// Each starts OFF (`enabled: false`) until the user signs in, keeping downloads
+    /// disabled by default until signed in or an external download add-on is loaded.
+    pub fn ensure_builtin_streaming_addons(&mut self, vault: &SecureSecrets) {
+        let mut inserted = false;
+        for (idx, prov) in AccountProvider::ALL.iter().copied().enumerate() {
+            let id = prov.addon_id();
+            if let Some(existing) = self.addons.iter_mut().find(|a| a.id == id) {
+                existing.account_provider = Some(prov);
+                existing.is_builtin = true;
+                existing.allow_downloads = true;
+                existing.kind = AddonKind::HiResAudio;
+                if existing.icon.is_empty() {
+                    existing.icon = prov.icon_hint().into();
+                }
+            } else {
+                let signed = prov.is_signed_in(vault);
+                let meta = AddonMetadata {
+                    id: id.into(),
+                    name: prov.display_name().into(),
+                    version: "1.18".into(),
+                    kind: AddonKind::HiResAudio,
+                    enabled: signed,
+                    allow_downloads: true,
+                    priority: (idx as u32) + 1,
+                    last_status: if signed {
+                        prov.account_summary(vault)
+                    } else {
+                        "Sign in to enable streaming & FLAC downloads".into()
+                    },
+                    is_builtin: true,
+                    icon: prov.icon_hint().into(),
+                    account_provider: Some(prov),
+                };
+                self.addons.insert(idx.min(self.addons.len()), meta);
+                inserted = true;
+            }
+        }
+        self.sync_account_states(vault);
+        if inserted {
+            self.normalize_priorities();
+        }
+    }
+
+    /// Keeps built-in account add-ons strictly synchronized with DPAPI vault credentials.
+    pub fn sync_account_states(&mut self, vault: &SecureSecrets) {
+        for addon in &mut self.addons {
+            if let Some(prov) = addon.account_provider {
+                if prov.is_signed_in(vault) {
+                    addon.last_status = prov.account_summary(vault);
+                } else {
+                    addon.enabled = false;
+                    addon.last_status = "Sign in to enable streaming & FLAC downloads".into();
+                }
+            }
+        }
+    }
+
+    /// Mirrors Android `SourceRegistry.onQobuzAuthChanged(signedIn)`: auto-enables the
+    /// built-in add-on when sign-in succeeds (unlocking streaming + FLAC downloads) and
+    /// turns it OFF on sign-out.
+    pub fn on_account_auth_changed(&mut self, provider: AccountProvider, signed_in: bool, vault: &SecureSecrets) {
+        self.ensure_builtin_streaming_addons(vault);
+        if let Some(addon) = self.addons.iter_mut().find(|a| a.account_provider == Some(provider)) {
+            addon.enabled = signed_in && provider.is_signed_in(vault);
+            addon.last_status = if addon.enabled {
+                provider.account_summary(vault)
+            } else {
+                "Sign in to enable streaming & FLAC downloads".into()
+            };
+        }
+        let _ = self.save();
+    }
+
+    pub fn is_account_addon_active(&self, provider: AccountProvider, vault: &SecureSecrets) -> bool {
+        provider.is_signed_in(vault)
+            && self
+                .addons
+                .iter()
+                .any(|a| a.account_provider == Some(provider) && a.enabled)
+    }
+
     pub fn any_downloads_enabled(&self) -> bool {
         self.addons.iter().any(|a| a.enabled && a.allow_downloads)
+    }
+
+    pub fn any_downloads_enabled_for_vault(&self, vault: &SecureSecrets) -> bool {
+        self.addons.iter().any(|a| {
+            if !a.enabled || !a.allow_downloads {
+                return false;
+            }
+            match a.account_provider {
+                Some(prov) => prov.is_signed_in(vault),
+                None => true,
+            }
+        })
     }
 
     pub fn has_active_audio_addon(
@@ -223,14 +384,14 @@ impl AddonRegistry {
         legacy_manifest_url: &str,
         legacy_manifest_json: &str,
     ) -> bool {
-        if self
-            .addons
-            .iter()
-            .any(|a| !a.is_builtin && a.enabled && a.kind == AddonKind::HiResAudio)
-        {
+        if self.addons.iter().any(|a| {
+            a.enabled
+                && a.kind == AddonKind::HiResAudio
+                && (!a.is_builtin || a.account_provider.is_some())
+        }) {
             return true;
         }
-        !crate::integrations::tidal::tidal_base_url(legacy_manifest_url, legacy_manifest_json)
+        !crate::integrations::streaming::tidal_base_url(legacy_manifest_url, legacy_manifest_json)
             .trim()
             .is_empty()
     }
@@ -250,7 +411,7 @@ impl AddonRegistry {
         let mut urls = Vec::new();
         for addon in candidates {
             if let Some(secret) = vault.addon_secrets.get(&addon.id) {
-                let mut base = crate::integrations::tidal::tidal_base_url(
+                let mut base = crate::integrations::streaming::tidal_base_url(
                     &secret.endpoint_url,
                     &secret.manifest_json,
                 );
@@ -265,7 +426,7 @@ impl AddonRegistry {
             }
         }
         let legacy =
-            crate::integrations::tidal::tidal_base_url(legacy_manifest_url, legacy_manifest_json);
+            crate::integrations::streaming::tidal_base_url(legacy_manifest_url, legacy_manifest_json);
         if !legacy.trim().is_empty()
             && !urls.iter().any(|u: &String| u.eq_ignore_ascii_case(&legacy))
         {
@@ -309,7 +470,7 @@ impl AddonRegistry {
         self.addons.iter().filter(|a| !a.is_builtin).any(|a| {
             vault.addon_secrets.get(&a.id).map_or(false, |sec| {
                 let existing_base = normalize_addon_base_url(&sec.endpoint_url);
-                let existing_tidal = crate::integrations::tidal::tidal_base_url(
+                let existing_tidal = crate::integrations::streaming::tidal_base_url(
                     &sec.endpoint_url,
                     &sec.manifest_json,
                 );
@@ -410,6 +571,7 @@ impl AddonRegistry {
                 .unwrap_or("")
                 .trim()
                 .to_string(),
+            account_provider: None,
         };
         if let Some(existing) = self.addons.iter_mut().find(|a| a.id == id) {
             *existing = meta;
@@ -564,6 +726,7 @@ impl AddonRegistry {
                 last_status: "Loaded · Stored in Encrypted Vault".into(),
                 is_builtin: false,
                 icon,
+                account_provider: None,
             },
         );
         self.normalize_priorities();
@@ -784,7 +947,7 @@ impl AddonRegistry {
         legacy_manifest_url: &str,
         legacy_manifest_json: &str,
         query: &str,
-    ) -> Result<Vec<crate::integrations::tidal::TidalSearchItem>, String> {
+    ) -> Result<Vec<crate::integrations::streaming::TidalSearchItem>, String> {
         let bases =
             self.ordered_audio_addon_base_urls(vault, legacy_manifest_url, legacy_manifest_json);
         if bases.is_empty() {
@@ -796,7 +959,7 @@ impl AddonRegistry {
         let mut any_ok = false;
 
         for base in bases {
-            match crate::integrations::tidal::tidal_search_interactive(&base, query) {
+            match crate::integrations::streaming::tidal_search_interactive(&base, query) {
                 Ok(items) => {
                     any_ok = true;
                     for it in items {
@@ -828,6 +991,29 @@ impl AddonRegistry {
     }
 
     pub fn test_addon_connection(addon: &AddonMetadata, vault: &SecureSecrets) -> String {
+        if let Some(prov) = addon.account_provider {
+            if !prov.is_signed_in(vault) {
+                return "Not signed in — click Sign in to connect".into();
+            }
+            return match prov {
+                AccountProvider::Qobuz => match crate::integrations::qobuz::verify_user_auth_token(
+                    &vault.qobuz_user_auth_token,
+                    &vault.qobuz_app_id,
+                    &vault.qobuz_app_secret,
+                ) {
+                    Ok(s) => format!("Online · {} ({})", s.display_name, s.subscription_label),
+                    Err(e) => format!("Session check failed: {e}"),
+                },
+                AccountProvider::Tidal => match crate::integrations::streaming::tidal_verify_access_token(&vault.tidal_access_token) {
+                    Ok(s) => format!("Online · {}", s.user_label),
+                    Err(e) => format!("Session check failed: {e}"),
+                },
+                AccountProvider::Deezer => match crate::integrations::deezer::verify_deezer_arl(&vault.deezer_arl) {
+                    Ok(s) => format!("Online · {} ({})", s.display_name, s.tier_label),
+                    Err(e) => format!("Session check failed: {e}"),
+                },
+            };
+        }
         if addon.is_builtin {
             return match ureq::get("https://lrclib.net/api/search?q=test")
                 .timeout(std::time::Duration::from_secs(3))
@@ -874,15 +1060,63 @@ impl AddonRegistry {
             .collect();
         candidates.sort_by_key(|a| a.priority);
         for addon in candidates {
+            if let Some(prov) = addon.account_provider {
+                if !prov.is_signed_in(vault) {
+                    continue;
+                }
+                match prov {
+                    AccountProvider::Qobuz => {
+                        let q = format!("{artist} {title}");
+                        if let Ok(hits) = crate::integrations::qobuz::search_tracks(
+                            &q,
+                            &vault.qobuz_user_auth_token,
+                            &vault.qobuz_app_id,
+                            5,
+                        ) {
+                            if let Some(best) = hits.first() {
+                                if let Ok(url) = crate::integrations::qobuz::get_track_stream_url(
+                                    &best.id,
+                                    &vault.qobuz_user_auth_token,
+                                    &vault.qobuz_app_id,
+                                    &vault.qobuz_app_secret,
+                                ) {
+                                    return Some((addon.name.clone(), url));
+                                }
+                            }
+                        }
+                        continue;
+                    }
+                    AccountProvider::Deezer => {
+                        let q = format!("{artist} {title}");
+                        if let Ok(hits) = crate::integrations::deezer::search_tracks(&q, 5) {
+                            if let Some(best) = hits.first() {
+                                if let Ok((url, _)) = crate::integrations::deezer::resolve_track_stream_url(
+                                    &best.id,
+                                    &vault.deezer_arl,
+                                    &vault.deezer_api_token,
+                                ) {
+                                    return Some((addon.name.clone(), url));
+                                }
+                            }
+                        }
+                        continue;
+                    }
+                    AccountProvider::Tidal => {
+                        // PKCE session authenticates TIDAL catalog/user APIs; if an external
+                        // HTTP/Vercel TIDAL add-on is also loaded, it continues in priority order.
+                        continue;
+                    }
+                }
+            }
             let Some(secret) = vault.addon_secrets.get(&addon.id) else {
                 continue;
             };
-            let base = crate::integrations::tidal::tidal_base_url(
+            let base = crate::integrations::streaming::tidal_base_url(
                 &secret.endpoint_url,
                 &secret.manifest_json,
             );
             if !base.is_empty() {
-                if let Ok((_item, dl)) = crate::integrations::tidal::tidal_find_and_download_exact(
+                if let Ok((_item, dl)) = crate::integrations::streaming::tidal_find_and_download_exact(
                     &base,
                     title,
                     artist,
@@ -971,13 +1205,13 @@ impl AddonRegistry {
         audio_addons.sort_by_key(|a| a.priority);
         for addon in audio_addons {
             let Some(secret) = vault.addon_secrets.get(&addon.id) else { continue; };
-            let base = crate::integrations::tidal::tidal_base_url(&secret.endpoint_url, &secret.manifest_json);
+            let base = crate::integrations::streaming::tidal_base_url(&secret.endpoint_url, &secret.manifest_json);
             if base.is_empty() { continue; }
-            if let Ok(items) = crate::integrations::tidal::tidal_search_with_hints(&base, title, artist) {
+            if let Ok(items) = crate::integrations::streaming::tidal_search_with_hints(&base, title, artist) {
                 if let Some(best) = items.iter().find(|it| {
                     crate::lyrics::strict_recording_match(title, artist, &it.title, &it.artist, it.duration_secs, 0.0)
                 }) {
-                    let meta = crate::integrations::tidal::tidal_fetch_metadata(&base, &best.opaque_id);
+                    let meta = crate::integrations::streaming::tidal_fetch_metadata(&base, &best.opaque_id);
                     if !meta.lyrics.trim().is_empty() {
                         return Some((meta.lyrics, format!("Add-on ({}): metadata", addon.name)));
                     }

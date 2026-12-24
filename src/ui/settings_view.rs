@@ -15,6 +15,7 @@ pub struct SettingsUiState {
     pub temp_secondary_input: String,
     pub status_notice: String,
     pub pending_ytm_link: bool,
+    pub pending_spotify_link: bool,
     pub confirming_discord_link: bool,
     /// v1.06 rebuild: Spotify playlist import now lives in Settings.
     pub spotify_playlist_url: String,
@@ -23,32 +24,10 @@ pub struct SettingsUiState {
     pub pending_ui_mode: Option<bool>,
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum LinkServiceKind { YouTubeMusic, Spotify, QobuzEmail, QobuzToken, TidalOAuth, TidalToken, DeezerArl, Discord }
+pub enum LinkServiceKind { Discord }
 impl LinkServiceKind {
-    pub fn title(self) -> &'static str {
-        match self {
-            Self::YouTubeMusic => "Link YouTube Music Account",
-            Self::Spotify => "Link Spotify Account",
-            Self::QobuzEmail => "Sign in to Qobuz (Email & Password)",
-            Self::QobuzToken => "Link Qobuz (User Auth Token)",
-            Self::TidalOAuth => "Sign in to TIDAL (Browser OAuth2 PKCE)",
-            Self::TidalToken => "Link TIDAL (Access Token)",
-            Self::DeezerArl => "Link Deezer (ARL Cookie)",
-            Self::Discord => "Custom Discord App ID (Optional)",
-        }
-    }
-    pub fn prompt(self) -> &'static str {
-        match self {
-            Self::YouTubeMusic => "Paste YouTube Music session cookie (sealed via Windows DPAPI):",
-            Self::Spotify => "Paste Spotify OAuth access token (sealed via Windows DPAPI):",
-            Self::QobuzEmail => "Uses Android-parity dynamic play.qobuz.com bundle extraction (password hashed locally via MD5; never stored):",
-            Self::QobuzToken => "Paste your Qobuz user_auth_token from play.qobuz.com (verified live via /user/get):",
-            Self::TidalOAuth => "Enter your TIDAL Developer Client ID to open login.tidal.com with local PKCE callback:",
-            Self::TidalToken => "Paste your TIDAL OAuth Bearer access token (verified live against api.tidal.com):",
-            Self::DeezerArl => "Sign in at deezer.com, copy the `arl` cookie, and paste below (verified live via deezer.getUserData):",
-            Self::Discord => "Optional: enter a 17-20 digit Discord Application Client ID (leave blank for built-in default):",
-        }
-    }
+    pub fn title(self) -> &'static str { "Custom Discord App ID (Optional)" }
+    pub fn prompt(self) -> &'static str { "Optional: enter a 17-20 digit Discord Application Client ID (leave blank for built-in default):" }
 }
 
 #[derive(Debug, Default)]
@@ -64,11 +43,8 @@ pub struct SettingsActions {
     pub import_spotify_url: Option<String>,
     pub apply_ui_mode: Option<bool>,
     pub open_addons_page: bool,
-    pub qobuz_login_email: Option<(String, String)>,
-    pub qobuz_verify_token: Option<String>,
-    pub tidal_oauth_pkce_client_id: Option<String>,
-    pub tidal_verify_token: Option<String>,
-    pub deezer_verify_arl: Option<String>,
+    pub link_spotify_browser: bool,
+    pub finish_spotify_link: bool,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -347,147 +323,49 @@ pub fn show_settings_view(
 
         ui.add_space(10.0);
         settings_card(ui, "Linked Accounts", |ui| {
-            ui.label(egui::RichText::new("Credentials are encrypted with Windows DPAPI bound to your Windows user profile and never stored in plaintext config files.").size(11.5).color(theme_t.text_muted));
+            ui.label(egui::RichText::new("Native sign-in secures a session directly into Windows DPAPI (no manual token paste or developer IDs). Native accounts are stream-only; downloading requires a download-capable add-on.").size(11.5).color(theme_t.text_muted));
             ui.add_space(8.0);
             ui.horizontal(|ui| {
                 let ytm_ok = vault.has_ytm();
                 ui.label(egui::RichText::new("YouTube Music").strong().color(theme_t.text_primary));
-                ui.label(egui::RichText::new(if ytm_ok { "● Linked · Encrypted" } else { "Not linked" }).size(12.0).color(if ytm_ok { Color32::from_rgb(235, 78, 82) } else { theme_t.text_muted }));
+                ui.label(egui::RichText::new(if ytm_ok { "● Signed in · Stream" } else { "Not linked" }).size(12.0).color(if ytm_ok { Color32::from_rgb(235, 78, 82) } else { theme_t.text_muted }));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if ytm_ok {
                         if ui.small_button("Logout").clicked() { vault.ytm_cookie_header.clear(); let _ = save_vault(vault); ui_state.pending_ytm_link = false; actions.vault_changed = true; ui_state.status_notice = "YouTube Music logged out.".into(); }
                         if ui.small_button("Relink...").clicked() { actions.link_youtube_browser = true; }
                     } else if ui_state.pending_ytm_link {
-                        if ui.small_button("Finish linking").clicked() { actions.finish_youtube_link = true; }
-                        if ui.small_button("Paste Cookie...").clicked() { ui_state.linking_service = Some(LinkServiceKind::YouTubeMusic); ui_state.temp_secret_input.clear(); }
-                    } else if ui.small_button("Link Account...").clicked() { actions.link_youtube_browser = true; }
+                        if ui.small_button("Finish sign-in").clicked() { actions.finish_youtube_link = true; }
+                    } else if ui.small_button("Sign in...").clicked() { actions.link_youtube_browser = true; }
                 });
             });
             ui.add_space(6.0);
             ui.horizontal(|ui| {
                 let sp_ok = vault.has_spotify();
                 ui.label(egui::RichText::new("Spotify").strong().color(theme_t.text_primary));
-                ui.label(egui::RichText::new(if sp_ok { "● Linked · Encrypted" } else { "Not linked" }).size(12.0).color(if sp_ok { Color32::from_rgb(30, 215, 96) } else { theme_t.text_muted }));
+                ui.label(egui::RichText::new(if sp_ok { "● Signed in · Stream" } else { "Not linked" }).size(12.0).color(if sp_ok { Color32::from_rgb(30, 215, 96) } else { theme_t.text_muted }));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if sp_ok {
-                        if ui.small_button("Logout").clicked() { vault.spotify_access_token.clear(); let _ = save_vault(vault); actions.vault_changed = true; ui_state.status_notice = "Spotify logged out.".into(); }
-                        if ui.small_button("Relink...").clicked() { ui_state.linking_service = Some(LinkServiceKind::Spotify); ui_state.temp_secret_input.clear(); }
-                    } else if ui.small_button("Link Account...").clicked() { ui_state.linking_service = Some(LinkServiceKind::Spotify); ui_state.temp_secret_input.clear(); }
+                        if ui.small_button("Logout").clicked() { vault.spotify_access_token.clear(); let _ = save_vault(vault); ui_state.pending_spotify_link = false; actions.vault_changed = true; ui_state.status_notice = "Spotify logged out.".into(); }
+                        if ui.small_button("Relink...").clicked() { actions.link_spotify_browser = true; }
+                    } else if ui_state.pending_spotify_link {
+                        if ui.small_button("Finish sign-in").clicked() { actions.finish_spotify_link = true; }
+                    } else if ui.small_button("Sign in...").clicked() { actions.link_spotify_browser = true; }
                 });
             });
             ui.add_space(6.0);
 
-            // Native Qobuz Account (Android-parity dynamic bundle.js extraction + user/login or user_auth_token)
             ui.horizontal(|ui| {
-                let q_ok = vault.has_qobuz();
-                ui.label(egui::RichText::new("Qobuz").strong().color(theme_t.text_primary));
-                let q_lbl = if q_ok {
-                    let name = if vault.qobuz_display_name.is_empty() { "Linked" } else { vault.qobuz_display_name.as_str() };
-                    let sub = if vault.qobuz_subscription.is_empty() { "Encrypted" } else { vault.qobuz_subscription.as_str() };
-                    format!("● {name} · {sub}")
+                let linked_cnt = [vault.has_qobuz(), vault.has_tidal(), vault.has_deezer()].iter().filter(|&&x| x).count();
+                ui.label(egui::RichText::new("Qobuz · TIDAL · Deezer").strong().color(theme_t.text_primary));
+                let sum = if linked_cnt == 0 {
+                    "Managed in Sources & Add-ons".to_string()
                 } else {
-                    "Not linked".to_string()
+                    format!("● {linked_cnt} active add-on{} (Streaming + FLAC Downloads)", if linked_cnt == 1 { "" } else { "s" })
                 };
-                ui.label(egui::RichText::new(q_lbl).size(12.0).color(if q_ok { Color32::from_rgb(86, 178, 255) } else { theme_t.text_muted }));
+                ui.label(egui::RichText::new(sum).size(12.0).color(if linked_cnt > 0 { Color32::from_rgb(86, 178, 255) } else { theme_t.text_muted }));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if q_ok {
-                        if ui.small_button("Logout").clicked() {
-                            vault.qobuz_user_auth_token.clear();
-                            vault.qobuz_user_id.clear();
-                            vault.qobuz_display_name.clear();
-                            vault.qobuz_subscription.clear();
-                            let _ = save_vault(vault);
-                            actions.vault_changed = true;
-                            ui_state.status_notice = "Qobuz logged out.".into();
-                        }
-                        if ui.small_button("Relink...").clicked() {
-                            ui_state.linking_service = Some(LinkServiceKind::QobuzEmail);
-                            ui_state.temp_secret_input.clear();
-                            ui_state.temp_secondary_input.clear();
-                        }
-                    } else {
-                        if ui.small_button("Paste Token...").clicked() {
-                            ui_state.linking_service = Some(LinkServiceKind::QobuzToken);
-                            ui_state.temp_secret_input.clear();
-                        }
-                        if ui.small_button("Sign in...").clicked() {
-                            ui_state.linking_service = Some(LinkServiceKind::QobuzEmail);
-                            ui_state.temp_secret_input.clear();
-                            ui_state.temp_secondary_input.clear();
-                        }
-                    }
-                });
-            });
-            ui.add_space(6.0);
-
-            // Native TIDAL Account (OAuth2 PKCE Loopback + Bearer Access Token)
-            ui.horizontal(|ui| {
-                let t_ok = vault.has_tidal();
-                ui.label(egui::RichText::new("TIDAL").strong().color(theme_t.text_primary));
-                let t_lbl = if t_ok {
-                    let lbl = if vault.tidal_user_label.is_empty() { "Linked · Encrypted" } else { vault.tidal_user_label.as_str() };
-                    format!("● {lbl}")
-                } else {
-                    "Not linked".to_string()
-                };
-                ui.label(egui::RichText::new(t_lbl).size(12.0).color(if t_ok { Color32::from_rgb(76, 212, 224) } else { theme_t.text_muted }));
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if t_ok {
-                        if ui.small_button("Logout").clicked() {
-                            vault.tidal_access_token.clear();
-                            vault.tidal_refresh_token.clear();
-                            vault.tidal_user_label.clear();
-                            let _ = save_vault(vault);
-                            actions.vault_changed = true;
-                            ui_state.status_notice = "TIDAL logged out.".into();
-                        }
-                        if ui.small_button("Relink...").clicked() {
-                            ui_state.linking_service = Some(LinkServiceKind::TidalToken);
-                            ui_state.temp_secret_input.clear();
-                        }
-                    } else {
-                        if ui.small_button("Paste Token...").clicked() {
-                            ui_state.linking_service = Some(LinkServiceKind::TidalToken);
-                            ui_state.temp_secret_input.clear();
-                        }
-                        if ui.small_button("OAuth Login...").clicked() {
-                            ui_state.linking_service = Some(LinkServiceKind::TidalOAuth);
-                            ui_state.temp_secret_input = vault.tidal_client_id.clone();
-                        }
-                    }
-                });
-            });
-            ui.add_space(6.0);
-
-            // Native Deezer Account (ARL Cookie verified live against deezer.getUserData)
-            ui.horizontal(|ui| {
-                let d_ok = vault.has_deezer();
-                ui.label(egui::RichText::new("Deezer").strong().color(theme_t.text_primary));
-                let d_lbl = if d_ok {
-                    let name = if vault.deezer_user_label.is_empty() { "Linked" } else { vault.deezer_user_label.as_str() };
-                    let tier = if vault.deezer_tier.is_empty() { "Encrypted" } else { vault.deezer_tier.as_str() };
-                    format!("● {name} · {tier}")
-                } else {
-                    "Not linked".to_string()
-                };
-                ui.label(egui::RichText::new(d_lbl).size(12.0).color(if d_ok { Color32::from_rgb(176, 118, 255) } else { theme_t.text_muted }));
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if d_ok {
-                        if ui.small_button("Logout").clicked() {
-                            vault.deezer_arl.clear();
-                            vault.deezer_user_label.clear();
-                            vault.deezer_tier.clear();
-                            let _ = save_vault(vault);
-                            actions.vault_changed = true;
-                            ui_state.status_notice = "Deezer logged out.".into();
-                        }
-                        if ui.small_button("Relink...").clicked() {
-                            ui_state.linking_service = Some(LinkServiceKind::DeezerArl);
-                            ui_state.temp_secret_input.clear();
-                        }
-                    } else if ui.small_button("Sign in (ARL)...").clicked() {
-                        ui_state.linking_service = Some(LinkServiceKind::DeezerArl);
-                        ui_state.temp_secret_input.clear();
+                    if ui.small_button("Manage in Sources & Add-ons →").clicked() {
+                        actions.open_addons_page = true;
                     }
                 });
             });
@@ -545,94 +423,26 @@ pub fn show_settings_view(
                     ui.label(egui::RichText::new(svc.title()).strong().color(theme_t.text_primary));
                     ui.label(egui::RichText::new(svc.prompt()).size(11.5).color(theme_t.text_secondary));
                     ui.add_space(4.0);
-                    if svc == LinkServiceKind::QobuzEmail {
-                        ui.horizontal(|ui| {
-                            ui.label("Email:");
-                            ui.add(egui::TextEdit::singleline(&mut ui_state.temp_secondary_input).hint_text("you@example.com").desired_width(260.0));
-                        });
-                        ui.add_space(4.0);
-                        ui.horizontal(|ui| {
-                            ui.label("Password:");
-                            ui.add(egui::TextEdit::singleline(&mut ui_state.temp_secret_input).password(true).desired_width(240.0));
-                            if ui.button("Sign in to Qobuz").clicked() {
-                                let em = ui_state.temp_secondary_input.trim().to_string();
-                                let pw = ui_state.temp_secret_input.clone();
-                                if em.is_empty() || pw.is_empty() {
-                                    ui_state.status_notice = "Enter both Qobuz email and password.".into();
-                                } else {
-                                    actions.qobuz_login_email = Some((em, pw));
-                                    ui_state.status_notice = "Signing in to Qobuz (extracting web-player credentials)...".into();
-                                    ui_state.temp_secret_input.clear();
-                                    ui_state.linking_service = None;
-                                }
+                    ui.horizontal(|ui| {
+                        ui.add(egui::TextEdit::singleline(&mut ui_state.temp_secret_input).desired_width(320.0));
+                        if ui.button("Save").clicked() {
+                            let val = ui_state.temp_secret_input.trim().to_string();
+                            if !val.is_empty() && !is_valid_discord_client_id(&val) {
+                                ui_state.status_notice = "Invalid Discord App ID — must be 17-20 digits (or leave blank for default).".into();
+                                return;
                             }
-                            if ui.small_button("Open Web").clicked() {
-                                crate::platform::process_utils::open_url_in_browser("https://play.qobuz.com/login");
-                            }
-                            if ui.button("Cancel").clicked() { ui_state.temp_secret_input.clear(); ui_state.temp_secondary_input.clear(); ui_state.linking_service = None; }
-                        });
-                    } else {
-                        let is_pw = !matches!(svc, LinkServiceKind::Discord | LinkServiceKind::TidalOAuth);
-                        ui.horizontal(|ui| {
-                            ui.add(egui::TextEdit::singleline(&mut ui_state.temp_secret_input).password(is_pw).desired_width(320.0));
-                            let btn_lbl = match svc {
-                                LinkServiceKind::QobuzToken | LinkServiceKind::TidalToken | LinkServiceKind::DeezerArl => "Verify & Save",
-                                LinkServiceKind::TidalOAuth => "Open TIDAL Login",
-                                _ => "Encrypt & Save",
-                            };
-                            if ui.button(btn_lbl).clicked() {
-                                let val = ui_state.temp_secret_input.trim().to_string();
-                                match svc {
-                                    LinkServiceKind::YouTubeMusic if !val.is_empty() => {
-                                        vault.ytm_cookie_header = val;
-                                        let _ = save_vault(vault); actions.vault_changed = true;
-                                        ui_state.status_notice = format!("{} saved securely to OS-encrypted vault.", svc.title());
-                                    }
-                                    LinkServiceKind::Spotify if !val.is_empty() => {
-                                        vault.spotify_access_token = val;
-                                        let _ = save_vault(vault); actions.vault_changed = true;
-                                        ui_state.status_notice = format!("{} saved securely to OS-encrypted vault.", svc.title());
-                                    }
-                                    LinkServiceKind::QobuzToken if !val.is_empty() => {
-                                        actions.qobuz_verify_token = Some(val);
-                                        ui_state.status_notice = "Verifying Qobuz user_auth_token...".into();
-                                    }
-                                    LinkServiceKind::TidalOAuth => {
-                                        vault.tidal_client_id = val.clone();
-                                        let _ = save_vault(vault);
-                                        actions.tidal_oauth_pkce_client_id = Some(val);
-                                        ui_state.status_notice = "Opening TIDAL OAuth2 PKCE login in your browser...".into();
-                                    }
-                                    LinkServiceKind::TidalToken if !val.is_empty() => {
-                                        actions.tidal_verify_token = Some(val);
-                                        ui_state.status_notice = "Verifying TIDAL access token...".into();
-                                    }
-                                    LinkServiceKind::DeezerArl if !val.is_empty() => {
-                                        actions.deezer_verify_arl = Some(val);
-                                        ui_state.status_notice = "Verifying Deezer ARL session...".into();
-                                    }
-                                    LinkServiceKind::Discord => {
-                                        if !val.is_empty() && !is_valid_discord_client_id(&val) {
-                                            ui_state.status_notice = "Invalid Discord App ID — must be 17-20 digits (or leave blank for default).".into();
-                                            return;
-                                        }
-                                        vault.discord_client_id = val; config.discord_rpc_enabled = true; actions.config_changed = true; actions.reconnect_discord = true;
-                                        let _ = save_vault(vault); actions.vault_changed = true;
-                                        ui_state.status_notice = format!("{} saved securely to OS-encrypted vault.", svc.title());
-                                    }
-                                    _ => {}
-                                }
-                                ui_state.temp_secret_input.clear(); ui_state.linking_service = None;
-                            }
-                            if svc == LinkServiceKind::DeezerArl && ui.small_button("Open Deezer").clicked() {
-                                crate::platform::process_utils::open_url_in_browser("https://www.deezer.com/login");
-                            }
-                            if svc == LinkServiceKind::QobuzToken && ui.small_button("Open Qobuz").clicked() {
-                                crate::platform::process_utils::open_url_in_browser("https://play.qobuz.com/login");
-                            }
-                            if ui.button("Cancel").clicked() { ui_state.temp_secret_input.clear(); ui_state.linking_service = None; }
-                        });
-                    }
+                            vault.discord_client_id = val;
+                            config.discord_rpc_enabled = true;
+                            actions.config_changed = true;
+                            actions.reconnect_discord = true;
+                            let _ = save_vault(vault);
+                            actions.vault_changed = true;
+                            ui_state.status_notice = "Discord App ID saved securely to OS-encrypted vault.".into();
+                            ui_state.temp_secret_input.clear();
+                            ui_state.linking_service = None;
+                        }
+                        if ui.button("Cancel").clicked() { ui_state.temp_secret_input.clear(); ui_state.linking_service = None; }
+                    });
                 });
             }
             if !ui_state.status_notice.is_empty() { ui.add_space(6.0); ui.label(egui::RichText::new(&ui_state.status_notice).size(11.5).color(Color32::from_rgb(92, 224, 148))); }

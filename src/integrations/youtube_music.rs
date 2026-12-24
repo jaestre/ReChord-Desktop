@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use crate::integrations::tidal::{normalize_search_tokens, search_match_score};
+use crate::integrations::streaming::{normalize_search_tokens, search_match_score};
 use crate::library::{MediaKind, TrackEntry};
 use crate::platform::process_utils::hidden_command;
 use crate::storage::persistence::data_root_dir;
