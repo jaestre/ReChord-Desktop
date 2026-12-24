@@ -1,17 +1,22 @@
 //! Dedicated App-Window Browser Sign-On via Local Chromium DevTools Protocol (CDP).
 //!
-//! Solves two fundamental Windows desktop authentication failures with zero new crates:
-//! 1. **Chrome/Edge `v20` App-Bound Encryption (ABE):** External SQLite cookie readers cannot
-//!    decrypt `v20` cookies (`arl` on Deezer, auth cookies on Qobuz). Launching an isolated
-//!    `--app=<login_url>` window with `--user-data-dir` + `--remote-debugging-port` lets
-//!    ReChord read live decrypted cookies & intercept auth headers/PKCE tokens directly over
-//!    local WebSocket (`tungstenite`) — mirroring Android's embedded `WebView` flow.
-//! 2. **TIDAL Error 11102 (`redirect_uri` mismatch):** Opening `https://listen.tidal.com/`
-//!    directly lets TIDAL's official web client run its own registered OAuth 2.0 PKCE flow
-//!    (`login.tidal.com` -> `auth.tidal.com/v1/oauth2/token`) while ReChord captures the
-//!    verified Bearer `access_token` + `refresh_token` cleanly and closes the popup.
+//! Launches an isolated Edge/Chrome `--app=<login_url>` window with `--remote-debugging-port`
+//! and attaches over localhost WebSocket (`tungstenite`):
+//! - **Windows Launcher-Stub Safe:** Never treats `child.try_wait()` exiting 0 as window closure
+//!   (Microsoft Edge / Chrome launchers hand off to a browser process and exit immediately while
+//!   the sign-in window and CDP WebSocket remain open). True window closure is detected strictly
+//!   via CDP WebSocket disconnect / `Inspector.detached` / empty `/json/list`, and `Drop` sends
+//!   CDP `Browser.close` to close the actual sign-in window cleanly on completion.
+//! - **Qobuz:** Intercepts live `X-User-Auth-Token` headers, `/user/login` response bodies,
+//!   cookies, and `localStorage`/`sessionStorage`, and reloads once if already on `Discover`.
+//! - **TIDAL:** Runs TIDAL's official web OAuth 2.0 PKCE login (`listen.tidal.com`) and captures
+//!   the verified Bearer `access_token` + `refresh_token` from `auth.tidal.com/v1/oauth2/token`
+//!   (on `Network.loadingFinished`) and `api.tidal.com` headers.
+//! - **Deezer:** Reads the live decrypted `arl` HttpOnly cookie via CDP `Network.getAllCookies`
+//!   (completely bypassing Windows Chrome/Edge `v20` App-Bound Encryption) and verifies via
+//!   `deezer.getUserData`.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::net::TcpListener;
 use std::path::PathBuf;
 use std::process::{Child, Command};
@@ -72,12 +77,20 @@ pub fn find_chromium_browser() -> Option<PathBuf> {
 
 struct CdpBrowserSession {
     child: Child,
+    port: u16,
     ws: tungstenite::WebSocket<MaybeTlsStream<std::net::TcpStream>>,
     next_id: u64,
+    close_browser_on_drop: bool,
 }
 
 impl Drop for CdpBrowserSession {
     fn drop(&mut self) {
+        if self.close_browser_on_drop {
+            // Gracefully close the actual Edge/Chrome window even if the launcher stub exited earlier.
+            let _ = self.send_cmd("Browser.close", json!({}));
+            let _ = self.ws.flush();
+            std::thread::sleep(Duration::from_millis(80));
+        }
         let _ = self.ws.close(None);
         let _ = self.child.kill();
         let _ = self.child.wait();
@@ -99,18 +112,20 @@ impl CdpBrowserSession {
             .join(provider_slug);
         let _ = std::fs::create_dir_all(&profile_dir);
 
-        let mut child = Command::new(&browser)
+        let child = Command::new(&browser)
             .arg(format!("--app={start_url}"))
-            .arg("--window-size=1100,780")
+            .arg("--window-size=1120,800")
             .arg(format!("--user-data-dir={}", profile_dir.to_string_lossy()))
             .arg(format!("--remote-debugging-port={port}"))
+            .arg("--remote-allow-origins=*")
+            .arg("--disable-background-mode")
             .arg("--no-first-run")
             .arg("--no-default-browser-check")
             .arg("--disable-default-apps")
             .spawn()
             .map_err(|e| format!("Could not launch sign-in browser window: {e}"))?;
 
-        let ws_url = wait_for_cdp_page_ws(port, &mut child, Duration::from_secs(12))?;
+        let ws_url = wait_for_cdp_page_ws(port, Duration::from_secs(14))?;
         let uri = ws_url
             .parse::<tungstenite::http::Uri>()
             .map_err(|e| format!("Invalid CDP WebSocket URI: {e}"))?;
@@ -127,8 +142,15 @@ impl CdpBrowserSession {
             _ => {}
         }
 
-        let mut sess = Self { child, ws, next_id: 1 };
+        let mut sess = Self {
+            child,
+            port,
+            ws,
+            next_id: 1,
+            close_browser_on_drop: true,
+        };
         let _ = sess.send_cmd("Network.enable", json!({}));
+        let _ = sess.send_cmd("Page.enable", json!({}));
         let _ = sess.send_cmd("Runtime.enable", json!({}));
         Ok(sess)
     }
@@ -143,18 +165,38 @@ impl CdpBrowserSession {
         Ok(id)
     }
 
-    fn is_window_closed(&mut self) -> bool {
-        matches!(self.child.try_wait(), Ok(Some(_)))
+    /// True ONLY when the CDP debug endpoint confirms zero open pages (window actually closed by user).
+    fn cdp_has_open_pages(&self) -> bool {
+        let url = format!("http://127.0.0.1:{}/json/list", self.port);
+        match ureq::get(&url).timeout(Duration::from_millis(500)).call() {
+            Ok(resp) => resp
+                .into_json::<Vec<Value>>()
+                .map(|arr| arr.iter().any(|it| it.get("type").and_then(Value::as_str) == Some("page")))
+                .unwrap_or(true),
+            Err(_) => false,
+        }
     }
 
     fn poll_frame(&mut self) -> Result<Option<Value>, String> {
         match self.ws.read() {
-            Ok(Message::Text(t)) => Ok(serde_json::from_str::<Value>(&t).ok()),
+            Ok(Message::Text(t)) => {
+                let parsed = serde_json::from_str::<Value>(&t).ok();
+                if let Some(ref v) = parsed {
+                    if v.get("method").and_then(Value::as_str) == Some("Inspector.detached") {
+                        self.close_browser_on_drop = false;
+                        return Err("Sign-in window closed before authentication completed.".into());
+                    }
+                }
+                Ok(parsed)
+            }
             Ok(Message::Ping(p)) => {
                 let _ = self.ws.send(Message::Pong(p));
                 Ok(None)
             }
-            Ok(Message::Close(_)) => Err("Sign-in window was closed.".into()),
+            Ok(Message::Close(_)) => {
+                self.close_browser_on_drop = false;
+                Err("Sign-in window closed before authentication completed.".into())
+            }
             Ok(_) => Ok(None),
             Err(tungstenite::Error::Io(ref ioe))
                 if matches!(
@@ -166,24 +208,26 @@ impl CdpBrowserSession {
             {
                 Ok(None)
             }
-            Err(e) => Err(format!("Sign-in window closed: {e}")),
+            Err(_) => {
+                self.close_browser_on_drop = false;
+                Err("Sign-in window closed before authentication completed.".into())
+            }
         }
     }
 }
 
-fn wait_for_cdp_page_ws(port: u16, child: &mut Child, timeout: Duration) -> Result<String, String> {
+fn wait_for_cdp_page_ws(port: u16, timeout: Duration) -> Result<String, String> {
     let deadline = Instant::now() + timeout;
     let url = format!("http://127.0.0.1:{port}/json/list");
     while Instant::now() < deadline {
-        if matches!(child.try_wait(), Ok(Some(_))) {
-            return Err("Sign-in browser exited before connecting. Close other windows of that profile and try again.".into());
-        }
         if let Ok(resp) = ureq::get(&url).timeout(Duration::from_millis(600)).call() {
             if let Ok(arr) = resp.into_json::<Vec<Value>>() {
                 if let Some(ws) = arr.iter().find_map(|item| {
                     let typ = item.get("type").and_then(Value::as_str).unwrap_or("");
                     if typ == "page" {
-                        item.get("webSocketDebuggerUrl").and_then(Value::as_str).map(str::to_string)
+                        item.get("webSocketDebuggerUrl")
+                            .and_then(Value::as_str)
+                            .map(str::to_string)
                     } else {
                         None
                     }
@@ -194,7 +238,10 @@ fn wait_for_cdp_page_ws(port: u16, child: &mut Child, timeout: Duration) -> Resu
         }
         std::thread::sleep(Duration::from_millis(160));
     }
-    Err("Timed out waiting for sign-in browser window to initialize.".into())
+    Err(
+        "Could not attach to the sign-in window. If an earlier sign-in popup is still open, close it and click Sign in again."
+            .into(),
+    )
 }
 
 fn header_ci<'a>(headers: &'a Value, needle: &str) -> Option<&'a str> {
@@ -240,6 +287,21 @@ pub fn extract_qobuz_from_cdp_request(params: &Value) -> Option<(String, String)
         .or_else(|| query_param_val(url, "app_id"))
         .unwrap_or_default();
     Some((tok, app_id))
+}
+
+/// Pure helper: parses a Qobuz `user_auth_token` from a JSON response body (`/user/login` or web state).
+pub fn parse_qobuz_token_from_json_body(body: &str) -> Option<String> {
+    let val: Value = serde_json::from_str(body).ok()?;
+    let raw = val
+        .get("user_auth_token")
+        .or_else(|| val.pointer("/user/user_auth_token"))
+        .and_then(Value::as_str)?;
+    let clean = qobuz::normalize_auth_token(raw)?;
+    if clean.len() >= 16 {
+        Some(clean)
+    } else {
+        None
+    }
 }
 
 /// Pure helper: parses a TIDAL Bearer access token from CDP `Network.requestWillBeSent` params.
@@ -296,34 +358,68 @@ pub fn extract_deezer_arl_from_cdp_cookies(result: &Value) -> Option<String> {
     None
 }
 
+const QOBUZ_JS_SCAN: &str = r#"(function(){try{
+  if(!window.__rcQobuzHook){
+    window.__rcQobuzHook=true;
+    var of=window.fetch;
+    if(of){window.fetch=function(u,o){try{var h=o&&o.headers;if(h){var t=h['X-User-Auth-Token']||h['x-user-auth-token']||(h.get&&h.get('X-User-Auth-Token'));var a=h['X-App-Id']||h['x-app-id']||(h.get&&h.get('X-App-Id'));if(t)window.__rcQTok=t;if(a)window.__rcQApp=a;}}catch(e){}return of.apply(this,arguments);};}
+    var ox=XMLHttpRequest.prototype.setRequestHeader;
+    XMLHttpRequest.prototype.setRequestHeader=function(k,v){try{var kl=String(k||'').toLowerCase();if(kl==='x-user-auth-token'&&v)window.__rcQTok=v;if(kl==='x-app-id'&&v)window.__rcQApp=v;}catch(e){}return ox.apply(this,arguments);};
+  }
+  if(window.__rcQTok){return JSON.stringify({user_auth_token:String(window.__rcQTok),app_id:String(window.__rcQApp||'')});}
+  var stores=[window.localStorage,window.sessionStorage];
+  for(var s=0;s<stores.length;s++){
+    var st=stores[s];if(!st)continue;
+    for(var i=0;i<st.length;i++){
+      var k=st.key(i)||'';var v=st.getItem(k)||'';
+      var kl=k.toLowerCase();
+      if((kl==='user_auth_token'||kl==='qobuz_token')&&v.length>=16){return JSON.stringify({user_auth_token:v});}
+      if(v.indexOf('user_auth_token')!==-1){
+        try{var o=JSON.parse(v);var t=o.user_auth_token||(o.user&&o.user.user_auth_token)||(o.auth&&o.auth.user_auth_token)||'';if(typeof t==='string'&&t.length>=16){return JSON.stringify({user_auth_token:t});}}catch(_){}
+      }
+    }
+  }
+  return JSON.stringify({href:String(location.href||'')});
+}catch(e){return '';}})()"#;
+
 /// Opens a dedicated `play.qobuz.com/login` app window, intercepts the live `X-User-Auth-Token`
-/// directly from Qobuz's web player (identical to Android `QobuzLoginScreen.kt`), verifies it
-/// via `/api.json/0.2/user/get`, and auto-closes the popup on success.
+/// directly from Qobuz's web player (headers, `/user/login` body, cookies, and storage),
+/// verifies it via `/api.json/0.2/user/get`, and auto-closes the popup on success.
 pub fn qobuz_browser_cdp_sign_in(
     existing_app_id: &str,
     existing_app_secret: &str,
 ) -> Result<QobuzSession, String> {
     let mut cdp = CdpBrowserSession::launch("qobuz", "https://play.qobuz.com/login")?;
-    let deadline = Instant::now() + Duration::from_secs(240);
-    let mut last_poll = Instant::now() - Duration::from_secs(5);
+    let _ = cdp.send_cmd(
+        "Page.addScriptToEvaluateOnNewDocument",
+        json!({ "source": QOBUZ_JS_SCAN }),
+    );
+    let started = Instant::now();
+    let deadline = started + Duration::from_secs(240);
+    let mut last_poll = started - Duration::from_secs(5);
+    let mut last_alive_chk = started;
+    let mut reloaded_once = false;
     let mut cookie_cmd_id: Option<u64> = None;
     let mut ls_cmd_id: Option<u64> = None;
+    let mut login_req_ids: HashSet<String> = HashSet::new();
+    let mut body_cmd_ids: HashSet<u64> = HashSet::new();
     let mut tried_tokens: HashSet<String> = HashSet::new();
 
     while Instant::now() < deadline {
-        if cdp.is_window_closed() {
-            return Err("Qobuz sign-in window closed before authentication completed.".into());
+        if last_alive_chk.elapsed() >= Duration::from_secs(4) {
+            last_alive_chk = Instant::now();
+            if !cdp.cdp_has_open_pages() {
+                cdp.close_browser_on_drop = false;
+                return Err("Qobuz sign-in window closed before authentication completed.".into());
+            }
         }
-        if last_poll.elapsed() >= Duration::from_millis(1400) {
+        if last_poll.elapsed() >= Duration::from_millis(1200) {
             last_poll = Instant::now();
             cookie_cmd_id = cdp.send_cmd("Network.getAllCookies", json!({})).ok();
             ls_cmd_id = cdp
                 .send_cmd(
                     "Runtime.evaluate",
-                    json!({
-                        "expression": "(function(){try{return (localStorage.getItem('user_auth_token')||localStorage.getItem('qobuz_token')||sessionStorage.getItem('user_auth_token')||'').toString();}catch(e){return '';}})()",
-                        "returnByValue": true
-                    }),
+                    json!({ "expression": QOBUZ_JS_SCAN, "returnByValue": true }),
                 )
                 .ok();
         }
@@ -334,34 +430,76 @@ pub fn qobuz_browser_cdp_sign_in(
 
         let mut candidate: Option<(String, String)> = None;
 
-        if msg.get("method").and_then(Value::as_str) == Some("Network.requestWillBeSent") {
-            if let Some(params) = msg.get("params") {
-                candidate = extract_qobuz_from_cdp_request(params);
+        match msg.get("method").and_then(Value::as_str) {
+            Some("Network.requestWillBeSent") => {
+                if let Some(params) = msg.get("params") {
+                    candidate = extract_qobuz_from_cdp_request(params);
+                }
             }
-        } else if let Some(id) = msg.get("id").and_then(Value::as_u64) {
-            if Some(id) == cookie_cmd_id {
-                if let Some(cookies) = msg.pointer("/result/cookies").and_then(Value::as_array) {
-                    for c in cookies {
-                        let dom = c.get("domain").and_then(Value::as_str).unwrap_or("").to_ascii_lowercase();
-                        let name = c.get("name").and_then(Value::as_str).unwrap_or("").to_ascii_lowercase();
-                        let val = c.get("value").and_then(Value::as_str).unwrap_or("");
-                        if dom.contains("qobuz.com")
-                            && matches!(name.as_str(), "user_auth_token" | "qobuz_token" | "auth_token")
-                        {
-                            if let Some(clean) = qobuz::normalize_auth_token(val) {
-                                if clean.len() >= 16 {
-                                    candidate = Some((clean, String::new()));
-                                    break;
-                                }
-                            }
+            Some("Network.responseReceived") => {
+                if let Some(params) = msg.get("params") {
+                    let url = params.pointer("/response/url").and_then(Value::as_str).unwrap_or("");
+                    let status = params.pointer("/response/status").and_then(Value::as_u64).unwrap_or(0);
+                    if status == 200 && url.contains("qobuz.com") && url.contains("/user/login") {
+                        if let Some(rid) = params.get("requestId").and_then(Value::as_str) {
+                            login_req_ids.insert(rid.to_string());
                         }
                     }
                 }
-            } else if Some(id) == ls_cmd_id {
-                if let Some(val) = msg.pointer("/result/result/value").and_then(Value::as_str) {
-                    if let Some(clean) = qobuz::normalize_auth_token(val) {
-                        if clean.len() >= 16 {
-                            candidate = Some((clean, String::new()));
+            }
+            Some("Network.loadingFinished") => {
+                if let Some(rid) = msg.pointer("/params/requestId").and_then(Value::as_str) {
+                    if login_req_ids.remove(rid) {
+                        if let Ok(cid) = cdp.send_cmd("Network.getResponseBody", json!({ "requestId": rid })) {
+                            body_cmd_ids.insert(cid);
+                        }
+                    }
+                }
+            }
+            _ => {
+                if let Some(id) = msg.get("id").and_then(Value::as_u64) {
+                    if body_cmd_ids.remove(&id) {
+                        if let Some(body) = msg.pointer("/result/body").and_then(Value::as_str) {
+                            if let Some(tok) = parse_qobuz_token_from_json_body(body) {
+                                candidate = Some((tok, String::new()));
+                            }
+                        }
+                    } else if Some(id) == cookie_cmd_id {
+                        if let Some(cookies) = msg.pointer("/result/cookies").and_then(Value::as_array) {
+                            for c in cookies {
+                                let dom = c.get("domain").and_then(Value::as_str).unwrap_or("").to_ascii_lowercase();
+                                let name = c.get("name").and_then(Value::as_str).unwrap_or("").to_ascii_lowercase();
+                                let val = c.get("value").and_then(Value::as_str).unwrap_or("");
+                                if dom.contains("qobuz.com")
+                                    && matches!(name.as_str(), "user_auth_token" | "qobuz_token" | "auth_token")
+                                {
+                                    if let Some(clean) = qobuz::normalize_auth_token(val) {
+                                        if clean.len() >= 16 {
+                                            candidate = Some((clean, String::new()));
+                                            break;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    } else if Some(id) == ls_cmd_id {
+                        if let Some(raw_val) = msg.pointer("/result/result/value").and_then(Value::as_str) {
+                            if let Ok(v) = serde_json::from_str::<Value>(raw_val) {
+                                if let Some(tok) = v.get("user_auth_token").and_then(Value::as_str).and_then(qobuz::normalize_auth_token) {
+                                    if tok.len() >= 16 {
+                                        let aid = v.get("app_id").and_then(Value::as_str).unwrap_or("").to_string();
+                                        candidate = Some((tok, aid));
+                                    }
+                                } else if !reloaded_once && started.elapsed() >= Duration::from_secs(2) {
+                                    // User was ALREADY signed in on play.qobuz.com (e.g. Discover) before
+                                    // Network.enable attached: reload once so the SPA emits X-User-Auth-Token!
+                                    let href = v.get("href").and_then(Value::as_str).unwrap_or("");
+                                    if href.contains("play.qobuz.com") && !href.contains("/login") {
+                                        reloaded_once = true;
+                                        let _ = cdp.send_cmd("Page.reload", json!({ "ignoreCache": false }));
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -385,31 +523,38 @@ pub fn qobuz_browser_cdp_sign_in(
     Err("Qobuz web sign-in timed out — please try again.".into())
 }
 
-/// Opens a dedicated `listen.tidal.com` app window so TIDAL's own official web PKCE login
+/// Opens a dedicated `listen.tidal.com` app window so TIDAL's official web OAuth 2.0 PKCE login
 /// runs without Error 11102, intercepts the real verified PKCE `access_token` (+ `refresh_token`
-/// when exchanged at `auth.tidal.com/v1/oauth2/token`), verifies live against TIDAL's API,
-/// and auto-closes the popup on success.
+/// on `Network.loadingFinished` for `auth.tidal.com/v1/oauth2/token`), verifies live against
+/// TIDAL's API, and auto-closes the popup on success.
 pub fn tidal_browser_cdp_sign_in() -> Result<TidalNativeSession, String> {
     let mut cdp = CdpBrowserSession::launch("tidal", "https://listen.tidal.com/")?;
-    let deadline = Instant::now() + Duration::from_secs(240);
-    let mut last_poll = Instant::now() - Duration::from_secs(5);
+    let started = Instant::now();
+    let deadline = started + Duration::from_secs(240);
+    let mut last_poll = started - Duration::from_secs(5);
+    let mut last_alive_chk = started;
     let mut ls_cmd_id: Option<u64> = None;
-    let mut body_req_ids: HashSet<u64> = HashSet::new();
+    let mut token_req_ids: HashSet<String> = HashSet::new();
+    let mut body_cmd_ids: HashMap<u64, String> = HashMap::new();
     let mut tried_tokens: HashSet<String> = HashSet::new();
     let mut captured_refresh = String::new();
     let mut captured_expires_epoch: u64 = 0;
 
     while Instant::now() < deadline {
-        if cdp.is_window_closed() {
-            return Err("TIDAL sign-in window closed before authentication completed.".into());
+        if last_alive_chk.elapsed() >= Duration::from_secs(4) {
+            last_alive_chk = Instant::now();
+            if !cdp.cdp_has_open_pages() {
+                cdp.close_browser_on_drop = false;
+                return Err("TIDAL sign-in window closed before authentication completed.".into());
+            }
         }
-        if last_poll.elapsed() >= Duration::from_millis(1600) {
+        if last_poll.elapsed() >= Duration::from_millis(1400) {
             last_poll = Instant::now();
             ls_cmd_id = cdp
                 .send_cmd(
                     "Runtime.evaluate",
                     json!({
-                        "expression": "(function(){try{for(var i=0;i<localStorage.length;i++){var k=localStorage.key(i)||'';var v=localStorage.getItem(k)||'';if(v.indexOf('access_token')!==-1||k.toLowerCase().indexOf('oauth')!==-1||k.toLowerCase().indexOf('token')!==-1){try{var o=JSON.parse(v);var t=o.access_token||o.token||(o.tokens&&o.tokens.access_token)||'';if(typeof t==='string'&&t.length>=32){return JSON.stringify({access_token:t,refresh_token:(o.refresh_token||(o.tokens&&o.tokens.refresh_token)||''),expires_in:(o.expires_in||86400)});}}catch(_){}}}return '';}catch(e){return '';}})()",
+                        "expression": "(function(){try{var stores=[window.localStorage,window.sessionStorage];for(var s=0;s<stores.length;s++){var st=stores[s];if(!st)continue;for(var i=0;i<st.length;i++){var k=st.key(i)||'';var v=st.getItem(k)||'';if(v.indexOf('access_token')!==-1||k.toLowerCase().indexOf('oauth')!==-1||k.toLowerCase().indexOf('token')!==-1){try{var o=JSON.parse(v);var t=o.access_token||o.token||(o.tokens&&o.tokens.access_token)||'';if(typeof t==='string'&&t.length>=32){return JSON.stringify({access_token:t,refresh_token:(o.refresh_token||(o.tokens&&o.tokens.refresh_token)||''),expires_in:(o.expires_in||86400)});}}catch(_){}}}}return '';}catch(e){return '';}})()",
                         "returnByValue": true
                     }),
                 )
@@ -434,16 +579,23 @@ pub fn tidal_browser_cdp_sign_in() -> Result<TidalNativeSession, String> {
                     let status = params.pointer("/response/status").and_then(Value::as_u64).unwrap_or(0);
                     if url.contains("auth.tidal.com/v1/oauth2/token") && status == 200 {
                         if let Some(req_id) = params.get("requestId").and_then(Value::as_str) {
-                            if let Ok(cid) = cdp.send_cmd("Network.getResponseBody", json!({ "requestId": req_id })) {
-                                body_req_ids.insert(cid);
-                            }
+                            token_req_ids.insert(req_id.to_string());
+                        }
+                    }
+                }
+            }
+            Some("Network.loadingFinished") => {
+                if let Some(rid) = msg.pointer("/params/requestId").and_then(Value::as_str) {
+                    if token_req_ids.remove(rid) {
+                        if let Ok(cid) = cdp.send_cmd("Network.getResponseBody", json!({ "requestId": rid })) {
+                            body_cmd_ids.insert(cid, rid.to_string());
                         }
                     }
                 }
             }
             _ => {
                 if let Some(id) = msg.get("id").and_then(Value::as_u64) {
-                    if body_req_ids.remove(&id) {
+                    if body_cmd_ids.remove(&id).is_some() {
                         if let Some(body) = msg.pointer("/result/body").and_then(Value::as_str) {
                             if let Some((acc, refr, exp_in)) = parse_tidal_pkce_body(body) {
                                 if !refr.is_empty() {
@@ -495,14 +647,20 @@ pub fn tidal_browser_cdp_sign_in() -> Result<TidalNativeSession, String> {
 /// verifies it live against `deezer.getUserData` (`USER_ID > 0`), and auto-closes on success.
 pub fn deezer_browser_cdp_sign_in() -> Result<DeezerSession, String> {
     let mut cdp = CdpBrowserSession::launch("deezer", "https://www.deezer.com/login")?;
-    let deadline = Instant::now() + Duration::from_secs(240);
-    let mut last_poll = Instant::now() - Duration::from_secs(5);
+    let started = Instant::now();
+    let deadline = started + Duration::from_secs(240);
+    let mut last_poll = started - Duration::from_secs(5);
+    let mut last_alive_chk = started;
     let mut cookie_cmd_id: Option<u64> = None;
     let mut tried_arls: HashSet<String> = HashSet::new();
 
     while Instant::now() < deadline {
-        if cdp.is_window_closed() {
-            return Err("Deezer sign-in window closed before authentication completed.".into());
+        if last_alive_chk.elapsed() >= Duration::from_secs(4) {
+            last_alive_chk = Instant::now();
+            if !cdp.cdp_has_open_pages() {
+                cdp.close_browser_on_drop = false;
+                return Err("Deezer sign-in window closed before authentication completed.".into());
+            }
         }
         if last_poll.elapsed() >= Duration::from_millis(1200) {
             last_poll = Instant::now();

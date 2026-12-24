@@ -3732,3 +3732,19 @@ The output is `target\release\rechord.exe`.
 - Release artifact: `ReChord-PC-v1.18.exe` (28,449,792 bytes, SHA-256 `21B8FFB4B146BBC1ACB56A5BBB78995CC200671F10C6EC3CC1B134F7B3F45586`; not committed, `*.exe` gitignored). `ReChord-PC-v1.17.exe` and `ReChord-PC-v1.16.exe` retained.
 - **End task:** pruned `target/debug` and `target/tmp`; `target/release` retained (live build generation only); `target` now holds `release`, `.rustc_info.json`, `CACHEDIR.TAG`.
 
+## WebAuth-Fixed merge (2026-12-25, v1.18 rebuild)
+
+- Merged `ReChord-Desktop-v1.18-WebAuth-Fixed` and deleted the temporary tree. Sub built on the current `main`; only `src/integrations/web_auth.rs`, `tests/spec_verification.rs` + `MERGE_GUIDE.md` differed (`src/audio/wasapi_engine.rs` content-identical, line-endings only).
+- **Fix: instant browser sign-in auto-fail on Windows** (`src/integrations/web_auth.rs`, +238/−80):
+  - Root cause: `msedge.exe`/`chrome.exe` uses a launcher stub that exits with code 0 immediately while the `--app` window and CDP WebSocket stay open; `child.try_wait()` inside `cdp.is_window_closed()` mistook that launcher exit for the user closing the window and aborted auth on the first loop tick (all 3 sign-ins auto-failed while the Edge window stayed open).
+  - Removed `child.try_wait()` liveness checks entirely — window closure is now detected strictly from CDP WebSocket close / `Inspector.detached` / empty `http://127.0.0.1:{port}/json/list`.
+  - `Drop` now sends CDP `Browser.close` before closing the WebSocket so the sign-in popup closes cleanly after completion.
+  - Added `--remote-allow-origins=*` and `--disable-background-mode` to the Chromium launch args.
+  - **Qobuz:** `Page.addScriptToEvaluateOnNewDocument` fetch/XHR hooking (1:1 Android `QobuzLoginScreen.kt`), `/user/login` body capture on `Network.loadingFinished`, full `localStorage`/`sessionStorage` scanning, and a one-time `Page.reload` when already signed in on `play.qobuz.com` so the live `X-User-Auth-Token` header is captured immediately.
+  - **TIDAL:** waits for `Network.loadingFinished` on `auth.tidal.com/v1/oauth2/token` before `Network.getResponseBody`, so `access_token` + `refresh_token` are captured reliably alongside `Authorization: Bearer` headers and storage.
+- `tests/spec_verification.rs`: +7/−1 (updated spec).
+- Fixes applied during merge: none (sub compiled as delivered).
+- `cargo test --all-targets`: **61 tests passed**. `cargo build --release`: success.
+- Release artifact: `ReChord-PC-v1.18.exe` (28,763,136 bytes, SHA-256 `7E3A7E318F4D9CFDCB10FBD8085ABAE0D283BAE8361A19204B1C214258938F19`; not committed, `*.exe` gitignored). `ReChord-PC-v1.17.exe` and `ReChord-PC-v1.16.exe` retained.
+- **End task:** pruned `target/debug` and `target/tmp`; `target/release` retained (live build generation only); `target` now holds `release`, `.rustc_info.json`, `CACHEDIR.TAG`.
+

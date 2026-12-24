@@ -591,7 +591,8 @@ fn unified_browser_sign_in_qobuz_scanner_and_toggle_lock_spec() {
 fn wasapi_exclusive_master_toggle_and_cdp_web_auth_parsers_spec() {
     use rechord_pc::integrations::web_auth::{
         extract_deezer_arl_from_cdp_cookies, extract_qobuz_from_cdp_request,
-        extract_tidal_bearer_from_cdp_request, parse_tidal_pkce_body,
+        extract_tidal_bearer_from_cdp_request, parse_qobuz_token_from_json_body,
+        parse_tidal_pkce_body,
     };
     use rechord_pc::storage::persistence::AppConfig;
 
@@ -615,6 +616,11 @@ fn wasapi_exclusive_master_toggle_and_cdp_web_auth_parsers_spec() {
     assert_eq!(
         extract_qobuz_from_cdp_request(&qb_params),
         Some(("qbz_tok_abcdef1234567890".into(), "798273057".into()))
+    );
+
+    assert_eq!(
+        parse_qobuz_token_from_json_body(r#"{"user_auth_token":"qbz_body_tok_1234567890abcd"}"#).as_deref(),
+        Some("qbz_body_tok_1234567890abcd")
     );
 
     // 3. TIDAL CDP Bearer + PKCE token body parsing (zero false cookie acceptance!)

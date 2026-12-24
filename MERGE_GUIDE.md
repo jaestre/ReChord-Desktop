@@ -1,17 +1,13 @@
-# Merge Guide — `ReChord-Desktop v1.18` (Manual WASAPI Exclusive Toggle + Reliable CDP Web Sign-In for Qobuz, TIDAL PKCE & Deezer)
+# Merge Guide — `ReChord-Desktop v1.18` (Fix Instant Browser Sign-In Auto-Fail on Windows)
 
-Built directly on top of `ReChord-Desktop-v1.18-UnifiedBrowserAuth-PKCE-Verified.zip` with **zero `Cargo.toml` / `Cargo.lock` changes**.
+Built **directly on top of `ReChord-Desktop-main.zip` (29,911,658 bytes)** with **zero `Cargo.toml` / `Cargo.lock` changes**.
+Only **2 Rust files** (`src/integrations/web_auth.rs` + `tests/spec_verification.rs`) + `MERGE_GUIDE.md` differ; every other file is **100% byte-identical**.
 
-## Summary of Changes
-1. **Manual WASAPI Exclusive Settings Toggle + Nested Options (`src/storage/persistence.rs`, `src/ui/settings_view.rs`, `src/main.rs`):**
-   - Added `AppConfig::wasapi_exclusive_enabled` (`#[serde(default = "default_true")]`) and `AppConfig::effective_prefer_exclusive_usb()`.
-   - Rendered a manual **`WASAPI Exclusive`** ON/OFF pill toggle in `Settings` with the two checkboxes nested cleanly underneath when ON:
-     - `"Prefer WASAPI Exclusive Bit-Perfect Mode for External USB DACs"`
-     - `"Auto-Release Exclusive USB DAC Lock When Paused/Stopped"`
-   - Toggling WASAPI Exclusive ON or OFF updates `PlayerController` and re-acquires the active audio sink immediately via `switch_output_device()` without losing track playback position.
-2. **Real WebView-Style CDP Sign-In Engine (`src/integrations/web_auth.rs`, `src/integrations/mod.rs`, `src/integrations/streaming.rs`, `src/ui/addons_view.rs`, `src/main.rs`):**
-   - Launches an isolated `--app=<login_url>` Microsoft Edge / Chrome / Brave sign-in window with `--remote-debugging-port` and connects via existing `tungstenite 0.24` (zero new Cargo dependencies).
-   - **Qobuz:** Opens `https://play.qobuz.com/login`, intercepts `X-User-Auth-Token` + `X-App-Id` directly from live web-player requests (1:1 Android `QobuzLoginScreen.kt` parity), verifies via `/user/get`, closes the popup automatically, and enables the add-on.
-   - **TIDAL:** Opens `https://listen.tidal.com/` so TIDAL's own official web PKCE flow runs (eliminating Error `11102`), captures the verified Bearer `access_token` + `refresh_token` from `auth.tidal.com/v1/oauth2/token` / `api.tidal.com`, verifies live against `api.tidal.com/v1/sessions`, and **removes the bogus `cookie.len() > 60` false-positive fallback** so TIDAL can never falsely mark itself signed in.
-   - **Deezer:** Opens `https://www.deezer.com/login` and reads the decrypted `arl` HttpOnly cookie directly via CDP `Network.getAllCookies` (completely bypassing Windows Chrome/Edge `v20` App-Bound Encryption!), verifies live against `deezer.getUserData` (`USER_ID > 0`), closes the popup, and enables the add-on.
-   - Displays live sign-in status and red `auth_error` feedback right inside the modal so the banner never gets stuck.
+## Root Cause & Fix (`src/integrations/web_auth.rs`)
+- **Why all 3 sign-ins auto-failed immediately while the Edge window stayed open:** On Windows, `msedge.exe` / `chrome.exe` uses a launcher stub process that hands off to the browser process and exits immediately with code `0` while the `--app` window and CDP WebSocket remain open. Calling `child.try_wait()` inside `cdp.is_window_closed()` mistook that launcher exit for the user closing the window and aborted authentication on the very first loop tick.
+- **Fixes Applied:**
+  1. Removed `child.try_wait()` liveness checks completely; window closure is now detected strictly from CDP WebSocket close / `Inspector.detached` / empty `http://127.0.0.1:{port}/json/list`.
+  2. `Drop` now sends CDP `Browser.close` before closing the WebSocket so the actual sign-in popup closes cleanly after sign-in completes.
+  3. Added `--remote-allow-origins=*` and `--disable-background-mode` to Chromium launch args.
+  4. **Qobuz:** Added `Page.addScriptToEvaluateOnNewDocument` `fetch`/`XHR` hooking (1:1 Android `QobuzLoginScreen.kt`), `/user/login` body capture on `Network.loadingFinished`, full `localStorage`/`sessionStorage` scanning, and a one-time `Page.reload` when the user is already signed in on `play.qobuz.com` (e.g. `Discover - Qobuz`) so the live `X-User-Auth-Token` header is captured immediately.
+  5. **TIDAL:** Waits for `Network.loadingFinished` on `auth.tidal.com/v1/oauth2/token` before calling `Network.getResponseBody` so both `access_token` and `refresh_token` are captured reliably alongside `Authorization: Bearer` headers and storage.
