@@ -3632,3 +3632,13 @@ The output is `target\release\rechord.exe`.
 - Release artifact refreshed: `ReChord-PC-v1.17.exe` (27,881,984 bytes, SHA-256 `6E04A037262C3A08AE5135779A14333158C163B0EE89A389A1C86E4E8A163981`; not committed, `*.exe` gitignored).
 - **End task:** pruned `target/debug` and `target/tmp` after rebuild; `target/release` retained (live generation only).
 
+## Android Lyrics Live Subtitles merge (2026-12-24, v1.17 rebuild)
+
+- Merged `ReChord-Desktop-v1.17-AndroidLyrics-LiveSubtitles-Audited` into v1.17 and deleted the temporary tree.
+- Adopted from the verified tree: online (Google `translate_a/single`, `dt=rm`) morphological romanization tier in `src/lyrics/cjk_romanizer.rs` (`romanize_lines_online`, `romanize_cjk_line_strict`, `sanitize_romanized_output`, `is_foreign_script_char`, extended kanji phrase table); added `strict_recording_match` / `titles_match_strict` in `src/lyrics/mod.rs`; addon lyrics resolution now uses strict matching and accepts `lrc` keys; new spec `strict_lyrics_matcher_blocks_sequels_and_romanizes_cleanly`.
+- Kept the 1.17 See Lyrics/full-screen stage (word-highlighted lyrics, top-left `← Back`, top-right `Lyrics settings` + `Exit (Esc)`), Escape exit, Lyrics settings modal (now also adjusting the per-track offset), and reverted the `src/audio/wasapi_engine.rs` truncated `PipelineSnapshot` literal from the merged tree.
+- Fixes applied during merge: in `resolve_lyrics_with_addons_and_cache` the `finalize_and_cache` closure now takes `&mut cache` as a parameter (10 call sites updated), and the offline-cache `raw_lrc` is cloned before the mutable borrow.
+- `cargo test --all-targets`: **53 tests passed** (52 previous + 1 new). `cargo build --release`: success.
+- Release artifact: `ReChord-PC-v1.17.exe` (28,038,144 bytes, SHA-256 `C0987F209D661FCDBBF7FC4D4A39473DEBCF47FD2DCCAAB7212696416CB05D92`; not committed, `*.exe` gitignored). `ReChord-PC-v1.16.exe` retained locally.
+- **End task:** pruned `target/debug` (3.85 MB) and `target/tmp`; `target/release` retained (live build generation only); `target` now holds `release`, `.rustc_info.json`, `CACHEDIR.TAG`.
+

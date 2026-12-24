@@ -299,3 +299,34 @@ fn dsd_official_badge_detection_and_telemetry_spec() {
     assert!(snap.is_hi_res());
     assert_eq!(snap.quality_tier_label(), "DSD Direct Stream Digital");
 }
+
+
+#[test]
+fn strict_lyrics_matcher_blocks_sequels_and_romanizes_cleanly() {
+    use rechord_pc::lyrics::{strict_recording_match, titles_match_strict, SyncedLyrics};
+    use rechord_pc::lyrics::cjk_romanizer::{contains_cjk_script, romanize_cjk_line};
+
+    // Kamen Rider Black MUST NOT match Kamen Rider Black RX
+    assert!(!titles_match_strict("仮面ライダーBLACK", "仮面ライダーBLACK RX"));
+    assert!(!titles_match_strict("Kamen Rider Black", "Kamen Rider Black RX"));
+    assert!(!strict_recording_match("仮面ライダーBLACK", "倉田てつを", "仮面ライダーBLACK RX", "宮内タカユキ", 180.0, 180.0));
+    assert!(strict_recording_match("仮面ライダーBLACK", "倉田てつを", "仮面ライダーBLACK", "倉田てつを", 182.0, 180.0));
+
+    // Leading track numbers ("01 첫사랑이죠") strip cleanly
+    assert!(titles_match_strict("01 첫사랑이죠", "첫사랑이죠"));
+
+    // Romanization must leave ZERO foreign characters
+    let jp = romanize_cjk_line("君を泣かすから だから一緒には居れないな");
+    assert!(!contains_cjk_script(&jp), "Foreign chars leaked in Japanese: {jp}");
+    let kr = romanize_cjk_line("01 첫사랑이죠");
+    assert!(!contains_cjk_script(&kr), "Foreign chars leaked in Korean: {kr}");
+
+    // Subtitle cue returns None during instrumental gaps and Some during active line
+    let lrc = SyncedLyrics::parse_lrc("[00:10.00] But nothing's gonna change my love for you\n[00:35.00] Next verse", "test");
+    assert!(lrc.active_subtitle_cue(5_000, 0, false).is_none());
+    let cue = lrc.active_subtitle_cue(12_000, 0, false).expect("active cue expected");
+    assert_eq!(cue.0, 0);
+    assert!(cue.1.len() >= 7);
+    // Long instrumental gap after 10s+9s cue_end -> clears screen
+    assert!(lrc.active_subtitle_cue(28_000, 0, false).is_none());
+}

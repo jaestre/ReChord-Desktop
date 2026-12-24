@@ -2982,9 +2982,32 @@ BgTaskResult::HostTrackResolved {
  let artist = track.artist.clone();
  let album = track.album.clone();
  let dur = track.duration_secs;
+ let vid = track.youtube_video_id.clone().unwrap_or_default();
+ let addons_snap = self.addons.clone();
+ let vault_snap = self.vault.clone();
+ let cache_p = rechord_pc::storage::persistence::lyrics_cache_file_path();
 
  thread::spawn(move || {
- let lyrics = resolve_lyrics(path_opt.as_deref(), &title, &artist, &album, dur);
+ let lyrics = rechord_pc::lyrics::resolve_lyrics_with_addons_and_cache(
+ &cache_p,
+ path_opt.as_deref(),
+ &title,
+ &artist,
+ &album,
+ dur,
+ &vid,
+ Some(&addons_snap),
+ Some(&vault_snap),
+ );
+ // Permanently embed strictly-verified online lyrics into local file on this worker thread
+ if lyrics.validated_online && !lyrics.lines.is_empty() {
+ if let Some(ref fp) = path_opt {
+ if fp.is_file() && rechord_pc::lyrics::read_embedded_lyrics(fp).is_none() {
+ let raw_lrc = lyrics.to_lrc_string();
+ let _ = rechord_pc::lyrics::embed_lyrics_in_audio_file(fp, &raw_lrc);
+ }
+ }
+ }
  let _ = tx.send(BgTaskResult::LyricsLoaded {
  track_id: tid,
  lyrics,
@@ -4180,14 +4203,13 @@ BgTaskResult::HostTrackResolved {
  self.player.seek_to_ms(ms);
  }
  if d_act.offset_delta_ms != 0 {
- self.config.lyrics_offset_ms =
- (self.config.lyrics_offset_ms + d_act.offset_delta_ms).clamp(-10_000, 10_000);
+ self.lyrics.per_track_offset_ms =
+ (self.lyrics.per_track_offset_ms + d_act.offset_delta_ms).clamp(-10_000, 10_000);
  if let Some(cur) = self.player.current_track() {
  let mut lcache = LyricsTimingCache::load();
- lcache.update_offset(&cur.title, &cur.artist, self.config.lyrics_offset_ms);
+ lcache.update_offset(&cur.title, &cur.artist, self.lyrics.per_track_offset_ms);
  let _ = lcache.save();
  }
- self.persist_config();
  }
  if d_act.refetch_lyrics {
  if let Some(t) = self.player.current_track().cloned() {
@@ -4619,6 +4641,8 @@ impl eframe::App for ReChordApp {
  // Fullscreen video: hide every chrome panel so the stage owns the screen.
  let video_fullscreen = ctx.input(|i| i.viewport().fullscreen.unwrap_or(false))
  && self.video_engine.is_active();
+ let lyrics_fullscreen_now = self.show_fullscreen_lyrics && self.active_tab == AppTab::NowPlaying && !video_fullscreen;
+ let hide_chrome = video_fullscreen || lyrics_fullscreen_now;
 
  // v1.06: Back/Forward moved from a top strip to each screen's title row.
  let can_back = !self.nav_back.is_empty() || (self.active_tab == AppTab::Library && !self.library_ui.back_stack.is_empty());
@@ -4688,14 +4712,14 @@ impl eframe::App for ReChordApp {
  // =====================================================================
  // ZONE 2b: ANDROID TAB BAR (drawn first so the media bar sits above it)
  // =====================================================================
- if !video_fullscreen && self.config.android_ui {
+ if !hide_chrome && self.config.android_ui {
  self.show_android_chrome(ctx);
  }
 
  // =====================================================================
  // ZONE 1: PERSISTENT BOTTOM BAR (ONLY OUTSIDE Now Playing!)
  // =====================================================================
- if !video_fullscreen && self.active_tab != AppTab::NowPlaying {
+ if !hide_chrome && self.active_tab != AppTab::NowPlaying {
  egui::TopBottomPanel::bottom("rechord_global_player_bar")
  .resizable(false)
  .exact_height(72.0)
@@ -4780,7 +4804,7 @@ impl eframe::App for ReChordApp {
  // =====================================================================
  // ZONE 2: CLASSIC LEFT RAIL (v1.08b redesign)
  // =====================================================================
- if !video_fullscreen && !self.config.android_ui {
+ if !hide_chrome && !self.config.android_ui {
  self.show_classic_rail(ctx);
  }
 
@@ -4793,13 +4817,13 @@ impl eframe::App for ReChordApp {
  let monitor_w = ctx.input(|i| i.viewport().monitor_size.map_or(0.0, |s| s.x));
  // v0.094: hard floor so Media Library can never be squeezed into the drawers.
  let dual_min_w = if monitor_w > 0.0 { 1280.0_f32.min(monitor_w - 24.0).max(1024.0) } else { 1280.0 };
- let desired_min_w = if !video_fullscreen && both_drawers { dual_min_w } else { 1024.0 };
+ let desired_min_w = if !hide_chrome && both_drawers { dual_min_w } else { 1024.0 };
  if (self.applied_min_inner_w - desired_min_w).abs() > 0.5 {
  self.applied_min_inner_w = desired_min_w;
  ctx.send_viewport_cmd(egui::ViewportCommand::MinInnerSize(egui::vec2(desired_min_w, 720.0)));
  }
  // v0.093/v0.094: grow once when both drawers open on a narrow window.
- if !video_fullscreen && both_drawers && !self.prev_dual_drawers && screen_w < 1560.0 {
+ if !hide_chrome && both_drawers && !self.prev_dual_drawers && screen_w < 1560.0 {
  let target_w = if monitor_w > 0.0 { 1560.0_f32.min(monitor_w - 24.0) } else { 1560.0 }.max(dual_min_w);
  if target_w > screen_w + 8.0 {
  ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(egui::vec2(target_w, ctx.screen_rect().height())));
@@ -4807,7 +4831,7 @@ impl eframe::App for ReChordApp {
  }
  self.prev_dual_drawers = both_drawers;
  let can_show_both = screen_w >= 1500.0;
- if !video_fullscreen && self.show_lyrics_drawer && self.show_queue_drawer && can_show_both {
+ if !hide_chrome && self.show_lyrics_drawer && self.show_queue_drawer && can_show_both {
  egui::SidePanel::right("rechord_queue_panel_dual")
  .resizable(true)
  .show_separator_line(false)
@@ -4858,7 +4882,7 @@ impl eframe::App for ReChordApp {
  );
  self.apply_drawer_actions(act);
  });
- } else if !video_fullscreen && (self.show_lyrics_drawer || self.show_queue_drawer) {
+ } else if !hide_chrome && (self.show_lyrics_drawer || self.show_queue_drawer) {
  egui::SidePanel::right("rechord_single_right_drawer")
  .resizable(true)
  .show_separator_line(false)
@@ -4926,7 +4950,12 @@ impl eframe::App for ReChordApp {
  // =====================================================================
  egui::CentralPanel::default()
  .frame(
- if self.config.android_ui {
+ if hide_chrome {
+ egui::Frame::new()
+ .fill(egui::Color32::TRANSPARENT)
+ .corner_radius(egui::CornerRadius::ZERO)
+ .inner_margin(egui::Margin::same(0))
+ } else if self.config.android_ui {
  egui::Frame::new()
  .fill(if self.config.glass_ui_enabled { egui::Color32::TRANSPARENT } else { rechord_pc::ui::theme::theme_tokens(ctx).canvas })
  .corner_radius(egui::CornerRadius::ZERO)
@@ -4941,7 +4970,7 @@ impl eframe::App for ReChordApp {
  },
  )
  .show(ctx, |ui| {
- if !self.config.android_ui {
+ if !hide_chrome && !self.config.android_ui {
  let stage_card = egui::Rect::from_min_max(
  ui.max_rect().min - egui::vec2(23.0, 13.0),
  ui.max_rect().max + egui::vec2(23.0, 13.0),
@@ -5488,6 +5517,16 @@ impl eframe::App for ReChordApp {
  } else {
 
  if self.show_fullscreen_lyrics && !video_fullscreen {
+     let layout_now = self.layout;
+     let vinyl_ref = &self.vinyl;
+     let speaker_ref = &self.speaker;
+     let pal_ref = &self.palette;
+     let art_gl = self.album_gl_tex;
+     let art_egui = self.album_egui_tex.as_ref().map(|t| t.id());
+     let badges_ref = &self.badges;
+     let is_playing_now = self.player.is_playing;
+     let prog_now = progress_01;
+     let album_cols = [pal_ref.vinyl_primary, pal_ref.vinyl_secondary, pal_ref.vinyl_highlight];
      let fs_act = show_fullscreen_lyrics_stage(
          ui,
          &self.lyrics,
@@ -5496,34 +5535,77 @@ impl eframe::App for ReChordApp {
          self.config.lyrics_offset_ms,
          self.config.romanize_cjk_lyrics,
          self.config.blur_unfocused_lyrics,
-         self.player.is_playing,
+         is_playing_now,
          cur_title,
          cur_artist,
-         &self.palette,
-         |left_ui, _rect| {
-             let (lyric_lead, lyric_rest) = if self.lyrics.lines.is_empty() {
-                 (String::new(), "♪".into())
-             } else {
-                 self.lyrics.active_preview_split(pos_ms, self.config.lyrics_offset_ms, self.config.romanize_cjk_lyrics)
-             };
-             let meta = TrackDisplayMeta {
-                 title: cur_title, artist: cur_artist, album: cur_album, source_subtitle: cur_source,
-                 active_lyric_lead: &lyric_lead, active_lyric_rest: &lyric_rest,
-                 is_playing: self.player.is_playing,
-                 is_liked: cur_track.as_ref().map(|t| t.favorite).unwrap_or(false),
-                 star_rating: cur_track.as_ref().map(|t| t.star_rating).unwrap_or(0),
-                 shuffle: self.player.shuffle, repeat_mode: self.player.repeat, progress_01,
-                 elapsed_str: &elapsed_str, duration_str: &duration_str, volume_01: self.player.volume_01,
-                 full_disc_mode: self.config.vinyl_full_disc_mode,
-                 cassette_full_art: self.vinyl.cassette_full_art,
-                 show_star_rating_bar: self.config.desktop_star_rating_bar,
-                 listen_together_active: self.listen_together.role != ListenRole::Idle,
-             };
-             match self.layout {
-                 PlayerLayout::Vinyl => { let _ = show_vinyl_now_playing(left_ui, &self.vinyl, &self.palette, &meta, &snap_clone, self.album_gl_tex, &self.badges, false); }
-                 PlayerLayout::Cassette => { let _ = show_vinyl_now_playing(left_ui, &self.vinyl, &self.palette, &meta, &snap_clone, self.album_gl_tex, &self.badges, true); }
-                 PlayerLayout::Speaker => { let _ = show_speaker_now_playing(left_ui, &self.speaker, &self.palette, &meta, &snap_clone, self.album_gl_tex, &self.badges); }
-                 PlayerLayout::Poster => { let _ = show_poster_now_playing(left_ui, &self.palette, &meta, &snap_clone, self.album_egui_tex.as_ref().map(|t| t.id()), self.elapsed_anim_secs, &self.badges); }
+         pal_ref,
+         |left_ui, l_rect| {
+             let pad = 28.0;
+             let avail = l_rect.shrink(pad);
+             match layout_now {
+                 PlayerLayout::Vinyl => {
+                     let r = (avail.width() / 2.28).min(avail.height() / 2.18).max(90.0);
+                     let center = egui::Pos2::new(avail.center().x - r * 0.08, avail.center().y + r * 0.04);
+                     let disc_rect = egui::Rect::from_center_size(center, egui::Vec2::splat(r * 2.0));
+                     vinyl_ref.paint_disc_in_rect(left_ui, disc_rect, None, None, album_cols, art_gl);
+                     vinyl_ref.paint_rigid_tonearm(&left_ui.painter().clone(), center, r);
+                 }
+                 PlayerLayout::Cassette => {
+                     let m_c = rechord_pc::ui::now_playing_layout::compute_now_playing_metrics_with_style(
+                         avail,
+                         true,
+                         vinyl_ref.photorealistic,
+                     );
+                     let _ = rechord_pc::ui::vinyl_now_playing::paint_cassette(
+                         left_ui,
+                         vinyl_ref,
+                         &m_c,
+                         true,
+                         is_playing_now,
+                         prog_now,
+                         album_cols,
+                         art_gl,
+                     );
+                 }
+                 PlayerLayout::Speaker => {
+                     let p = left_ui.painter().clone();
+                     if !speaker_ref.dual_output {
+                         let side = avail.width().min(avail.height()).max(140.0) * 0.88;
+                         let c = avail.center();
+                         let sp_rect = egui::Rect::from_center_size(c, egui::Vec2::splat(side));
+                         rechord_pc::ui::speaker_renderer::SpeakerEngine::paint_feathered_drop_shadow(&p, c, side * 0.5);
+                         speaker_ref.paint_speaker_in_rect(left_ui, sp_rect, None, None, album_cols, art_gl, None, None, true);
+                         rechord_pc::ui::speaker_renderer::SpeakerEngine::paint_surround_progress_arc(&p, c, side * 0.5, prog_now, pal_ref.accent);
+                     } else {
+                         let d = (avail.width() / 2.12).min(avail.height() * 0.78).max(110.0);
+                         let gap = d * 0.12;
+                         let off = d * 0.5 + gap * 0.5;
+                         for scx in [avail.center().x - off, avail.center().x + off] {
+                             let c = egui::Pos2::new(scx, avail.center().y);
+                             let sp_rect = egui::Rect::from_center_size(c, egui::Vec2::splat(d));
+                             rechord_pc::ui::speaker_renderer::SpeakerEngine::paint_feathered_drop_shadow(&p, c, d * 0.5);
+                             speaker_ref.paint_speaker_in_rect(left_ui, sp_rect, None, None, album_cols, art_gl, None, None, true);
+                             rechord_pc::ui::speaker_renderer::SpeakerEngine::paint_surround_progress_arc(&p, c, d * 0.5, prog_now, pal_ref.accent);
+                         }
+                     }
+                 }
+                 PlayerLayout::Poster => {
+                     let side = avail.width().min(avail.height()).max(150.0) * 0.82;
+                     let art_rect = egui::Rect::from_center_size(avail.center(), egui::Vec2::splat(side));
+                     if let Some(tid) = art_egui {
+                         left_ui.put(
+                             art_rect,
+                             egui::Image::new((tid, egui::Vec2::splat(side))).corner_radius(egui::CornerRadius::same(22)),
+                         );
+                     }
+                     if snap_clone.is_dsd() || snap_clone.is_hi_res() {
+                         let stamp = egui::Rect::from_min_size(
+                             egui::Pos2::new(art_rect.right() - 52.0, art_rect.bottom() - 52.0),
+                             egui::Vec2::splat(42.0),
+                         );
+                         if snap_clone.is_dsd() { badges_ref.put_dsd_at(left_ui, stamp); } else { badges_ref.put_audio_at(left_ui, stamp); }
+                     }
+                 }
              }
          },
      );
@@ -5532,6 +5614,11 @@ impl eframe::App for ReChordApp {
      }
      if fs_act.open_lyrics_settings {
          self.show_lyrics_settings = true;
+     }
+     if fs_act.refetch_lyrics {
+         if let Some(t) = self.player.current_track().cloned() {
+             self.spawn_lyrics_fetch(&t);
+         }
      }
      if fs_act.toggle_play {
          self.player.toggle_play_pause();
@@ -6254,20 +6341,21 @@ impl eframe::App for ReChordApp {
  let lset_act = show_lyrics_settings_modal(
  ctx,
  &mut self.show_lyrics_settings,
- self.config.lyrics_offset_ms,
+ self.config.lyrics_offset_ms + self.lyrics.per_track_offset_ms,
  &mut self.config.romanize_cjk_lyrics,
  &mut self.config.blur_unfocused_lyrics,
  &self.palette,
  );
  if lset_act.reset_offset || lset_act.offset_delta_ms != 0 {
      if lset_act.reset_offset {
+         self.lyrics.per_track_offset_ms = 0;
          self.config.lyrics_offset_ms = 0;
      } else {
-         self.config.lyrics_offset_ms = (self.config.lyrics_offset_ms + lset_act.offset_delta_ms).clamp(-10_000, 10_000);
+         self.lyrics.per_track_offset_ms = (self.lyrics.per_track_offset_ms + lset_act.offset_delta_ms).clamp(-10_000, 10_000);
      }
      if let Some(cur) = self.player.current_track() {
          let mut lcache = LyricsTimingCache::load();
-         lcache.update_offset(&cur.title, &cur.artist, self.config.lyrics_offset_ms);
+         lcache.update_offset(&cur.title, &cur.artist, self.lyrics.per_track_offset_ms);
          let _ = lcache.save();
      }
      self.persist_config();

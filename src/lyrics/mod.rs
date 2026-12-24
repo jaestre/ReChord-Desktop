@@ -1,15 +1,7 @@
-//! Online-Validated & Persistent Offline-Cached Synced Lyrics Engine (Edit #8).
-//!
-//! Solves unreliable lyrics timing across online & offline playback:
-//! 1. **Active Internet Detected:** Queries LRCLIB (`/api/get` + `/api/search` duration-matched
-//!    fallback within `<= 3.0s`) to validate exact monotonic timestamps for the playing track.
-//!    Whenever validated online, updates the persistent disk cache (`%APPDATA%\ReChordPC\lyrics_cache.json`)
-//!    so the exact verified timing + user offset calibration is always fresh!
-//! 2. **No Internet Detected (Offline):** Loads the verified timed lyrics & saved per-track offset
-//!    directly from `lyrics_cache.json` (falling back to local `.lrc` sidecar -> embedded tags only if uncached).
-//! 3. **CJK Romanization:** Preserves Korean Hangul -> Revised Romanization & Japanese Kana -> Hepburn.
+//! Android-Parity Multi-Provider Synced Lyrics, Strict Recording Matcher,
+//! Morphological Romanization & Lossless File Embedding Engine.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs::{self, File};
 use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
@@ -35,7 +27,11 @@ pub struct LyricWord {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LyricLine {
     pub timestamp_ms: u64,
+    #[serde(default)]
+    pub end_ms: Option<u64>,
     pub text: String,
+    #[serde(default)]
+    pub romanized: Option<String>,
     #[serde(default)]
     pub words: Vec<LyricWord>,
 }
@@ -109,6 +105,20 @@ impl LyricsTimingCache {
         duration_secs: f64,
         preserve_offset: Option<i32>,
     ) {
+        self.upsert_with_romanized(title, artist, raw_lrc, source, duration_secs, preserve_offset, Vec::new());
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn upsert_with_romanized(
+        &mut self,
+        title: &str,
+        artist: &str,
+        raw_lrc: &str,
+        source: &str,
+        duration_secs: f64,
+        preserve_offset: Option<i32>,
+        romanized_lines: Vec<String>,
+    ) {
         let key = Self::cache_key(title, artist);
         let existing_offset = self.entries.get(&key).map(|e| e.offset_ms).unwrap_or(0);
         let offset_ms = preserve_offset.unwrap_or(existing_offset);
@@ -125,7 +135,7 @@ impl LyricsTimingCache {
                 duration_secs,
                 offset_ms,
                 validated_epoch_secs: now,
-                romanized_lines: Vec::new(),
+                romanized_lines,
             },
         );
     }
@@ -144,6 +154,21 @@ impl LyricsTimingCache {
 
 impl SyncedLyrics {
     pub fn parse_lrc(raw: &str, source: &str) -> Self {
+        let trimmed_all = raw.trim_start_matches('\u{feff}').trim();
+        if trimmed_all.starts_with("<tt") || trimmed_all.contains("<tt ") || trimmed_all.contains("<body") {
+            let ttml_lines = parse_ttml_lyrics(trimmed_all);
+            if !ttml_lines.is_empty() {
+                return Self {
+                    lines: ttml_lines,
+                    is_synced: true,
+                    timing_estimated: false,
+                    source: source.to_string(),
+                    validated_online: false,
+                    per_track_offset_ms: 0,
+                };
+            }
+        }
+
         let mut lines = Vec::new();
         let mut has_timestamps = false;
 
@@ -171,17 +196,22 @@ impl SyncedLyrics {
             if !timestamps.is_empty() {
                 if !lyric_text.is_empty() {
                     for ts in timestamps {
+                        let (clean, words) = parse_enhanced_lrc_words(ts, lyric_text);
                         lines.push(LyricLine {
                             timestamp_ms: ts,
-                            text: lyric_text.to_string(),
-                            words: Vec::new(),
+                            end_ms: words.last().map(|w| w.end_ms),
+                            text: clean,
+                            romanized: None,
+                            words,
                         });
                     }
                 }
             } else if !trimmed.starts_with('[') {
                 lines.push(LyricLine {
                     timestamp_ms: 0,
+                    end_ms: None,
                     text: trimmed.to_string(),
+                    romanized: None,
                     words: Vec::new(),
                 });
             }
@@ -202,7 +232,18 @@ impl SyncedLyrics {
         }
     }
 
-    /// Validates that parsed LRC timestamps make sense against `track_duration_secs` (rejects corrupt or wrong-edit timings).
+    pub fn to_lrc_string(&self) -> String {
+        self.lines
+            .iter()
+            .map(|l| {
+                let m = l.timestamp_ms / 60_000;
+                let s = (l.timestamp_ms % 60_000) as f64 / 1000.0;
+                format!("[{m:02}:{s:05.2}] {}", l.text)
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
     pub fn is_timing_valid_for_duration(&self, track_duration_secs: f64) -> bool {
         if !self.is_synced || self.lines.len() < 3 {
             return false;
@@ -212,8 +253,7 @@ impl SyncedLyrics {
         }
         let last_ms = self.lines.last().map(|l| l.timestamp_ms).unwrap_or(0);
         let dur_ms = (track_duration_secs * 1000.0) as u64;
-        // Last lyric timestamp must fall within [15% .. 108%] of track duration
-        last_ms >= dur_ms / 7 && last_ms <= dur_ms + 12_000
+        last_ms >= dur_ms / 7 && last_ms <= dur_ms + 15_000
     }
 
     pub fn active_line_index(&self, position_ms: u64, global_offset_ms: i32) -> Option<usize> {
@@ -237,11 +277,15 @@ impl SyncedLyrics {
         let Some(line) = self.lines.get(idx) else {
             return String::new();
         };
-        if romanize_cjk {
-            romanize_cjk_line(&line.text)
-        } else {
-            line.text.clone()
+        if !romanize_cjk {
+            return line.text.clone();
         }
+        if let Some(ref rom) = line.romanized {
+            if !rom.trim().is_empty() && !cjk_romanizer::contains_cjk_script(rom) {
+                return rom.clone();
+            }
+        }
+        cjk_romanizer::romanize_cjk_line_strict(&line.text, true)
     }
 
     pub fn active_preview_split(
@@ -260,27 +304,46 @@ impl SyncedLyrics {
         (first, rest)
     }
 
+    /// Returns `(line_idx, tokens_with_times, active_word_idx, cue_fade_01)` for
+    /// movie-subtitle playback: returns `None` during instrumental gaps or before first cue.
     pub fn active_subtitle_cue(
         &self,
         position_ms: u64,
         global_offset_ms: i32,
         romanize_cjk: bool,
     ) -> Option<(usize, Vec<(String, u64, u64)>, Option<usize>, f32)> {
-        if !self.is_synced && !self.timing_estimated { return None; }
+        if self.lines.is_empty() {
+            return None;
+        }
+        if !self.is_synced && !self.timing_estimated {
+            let (tokens, active_w, _) = self.line_words_for_display(0, position_ms, global_offset_ms, romanize_cjk);
+            return Some((0, tokens, active_w, 1.0));
+        }
         let total_offset = global_offset_ms as i64 + self.per_track_offset_ms as i64;
         let adj_ms = (position_ms as i64 + total_offset).max(0) as u64;
         let idx = self.active_line_index(position_ms, global_offset_ms)?;
         let line = self.lines.get(idx)?;
-        let next_ts = self.lines.get(idx + 1).map(|n| n.timestamp_ms).unwrap_or(line.timestamp_ms + 5000);
-        let cue_end_ms = line.timestamp_ms.saturating_add(9500).min(next_ts.saturating_sub(120).max(line.timestamp_ms + 1200));
-        if adj_ms > cue_end_ms { return None; }
+        let next_ts = self
+            .lines
+            .get(idx + 1)
+            .map(|n| n.timestamp_ms)
+            .unwrap_or(line.timestamp_ms.saturating_add(5500));
+        let explicit_end = line.end_ms.filter(|&e| e > line.timestamp_ms);
+        let cue_end_ms = explicit_end
+            .unwrap_or_else(|| line.timestamp_ms.saturating_add(9000))
+            .min(next_ts.saturating_sub(80).max(line.timestamp_ms.saturating_add(900)));
+        if adj_ms > cue_end_ms.saturating_add(350) {
+            return None;
+        }
         let elapsed = adj_ms.saturating_sub(line.timestamp_ms) as f32;
-        let rem = cue_end_ms.saturating_sub(adj_ms) as f32;
-        let fade = (elapsed / 220.0).clamp(0.0, 1.0).min((rem / 280.0).clamp(0.0, 1.0));
+        let rem = cue_end_ms.saturating_add(350).saturating_sub(adj_ms) as f32;
+        let fade = (elapsed / 180.0).clamp(0.0, 1.0).min((rem / 240.0).clamp(0.0, 1.0));
         let (tokens, active_w, _) = self.line_words_for_display(idx, position_ms, global_offset_ms, romanize_cjk);
         Some((idx, tokens, active_w, fade))
     }
 
+    /// Projects exact word timings (from LyricsPlus/BetterLyrics/Enhanced LRC or syllable weights)
+    /// onto either the original or morphologically romanized text.
     pub fn line_words_for_display(
         &self,
         idx: usize,
@@ -288,24 +351,55 @@ impl SyncedLyrics {
         global_offset_ms: i32,
         romanize_cjk: bool,
     ) -> (Vec<(String, u64, u64)>, Option<usize>, f32) {
-        let Some(line) = self.lines.get(idx) else { return (Vec::new(), None, 0.0); };
+        let Some(line) = self.lines.get(idx) else {
+            return (Vec::new(), None, 0.0);
+        };
         let total_offset = global_offset_ms as i64 + self.per_track_offset_ms as i64;
         let adj_ms = (position_ms as i64 + total_offset).max(0) as u64;
-        let rom_line = if romanize_cjk { romanize_cjk_line(&line.text) } else { line.text.clone() };
-        let parts: Vec<&str> = rom_line.split_whitespace().collect();
-        if parts.is_empty() {
-            return (vec![(rom_line, line.timestamp_ms, line.timestamp_ms + 2000)], Some(0), 0.5);
-        }
-        let next_ts = self.lines.get(idx + 1).map(|n| n.timestamp_ms).filter(|&t| t > line.timestamp_ms).unwrap_or(line.timestamp_ms + 3600);
-        let span = (next_ts - line.timestamp_ms).clamp(900, 8500);
-        let weights: Vec<f64> = parts.iter().map(|w| (w.chars().count().max(1) as f64).powf(0.85)).collect();
-        let sum: f64 = weights.iter().sum::<f64>().max(1.0);
-        let mut t = line.timestamp_ms;
-        let tokens: Vec<(String, u64, u64)> = parts.iter().zip(weights.iter()).map(|(&w, &wt)| {
-            let d = ((span as f64) * (wt / sum)).round().max(150.0) as u64;
-            let st = t; let en = st + d; t = en;
-            (w.to_string(), st, en)
-        }).collect();
+        let disp = self.display_text(idx, romanize_cjk);
+
+        // If NOT romanizing (or line was already Latin) and exact word timings match word count, use them directly!
+        let parts: Vec<&str> = disp.split_whitespace().collect();
+        let tokens: Vec<(String, u64, u64)> = if !romanize_cjk && !line.words.is_empty() {
+            line.words
+                .iter()
+                .map(|w| (w.text.clone(), w.start_ms, w.end_ms.max(w.start_ms + 120)))
+                .collect()
+        } else if parts.is_empty() {
+            vec![(disp, line.timestamp_ms, line.timestamp_ms + 2000)]
+        } else {
+            let start_ms = line.words.first().map(|w| w.start_ms).unwrap_or(line.timestamp_ms);
+            let next_ts = self
+                .lines
+                .get(idx + 1)
+                .map(|n| n.timestamp_ms)
+                .filter(|&t| t > start_ms)
+                .unwrap_or(start_ms + 3600);
+            let end_ms = line
+                .end_ms
+                .or_else(|| line.words.last().map(|w| w.end_ms))
+                .filter(|&e| e > start_ms + 250)
+                .unwrap_or_else(|| start_ms + (next_ts - start_ms).clamp(900, 8000));
+            let span = (end_ms - start_ms).max(400);
+            let weights: Vec<f64> = parts
+                .iter()
+                .map(|w| (w.chars().count().max(1) as f64).powf(0.85))
+                .collect();
+            let sum: f64 = weights.iter().sum::<f64>().max(1.0);
+            let mut t = start_ms;
+            parts
+                .iter()
+                .zip(weights.iter())
+                .map(|(&w, &wt)| {
+                    let d = ((span as f64) * (wt / sum)).round().max(120.0) as u64;
+                    let st = t;
+                    let en = st + d;
+                    t = en;
+                    (w.to_string(), st, en)
+                })
+                .collect()
+        };
+
         let mut active_w = None;
         let mut wp = 0.0_f32;
         for (i, &(_, st, en)) in tokens.iter().enumerate() {
@@ -323,25 +417,285 @@ impl SyncedLyrics {
         }
         (tokens, active_w, wp)
     }
+
+    pub fn apply_romanized_lines(&mut self, romanized: Vec<String>) {
+        for (line, rm) in self.lines.iter_mut().zip(romanized.into_iter()) {
+            if !rm.trim().is_empty() {
+                line.romanized = Some(rm);
+            }
+        }
+    }
+}
+
+// =============================================================================
+// Strict Recording Identity Matcher (Ported from ReChord Android LyricsMatcher)
+// =============================================================================
+
+pub fn strip_leading_track_num(s: &str) -> &str {
+    let t = s.trim();
+    let bytes = t.as_bytes();
+    let mut i = 0usize;
+    while i < bytes.len() && bytes[i].is_ascii_digit() {
+        i += 1;
+    }
+    if i > 0 && i < bytes.len() && matches!(bytes[i], b'.' | b'-' | b')' | b' ') {
+        t[i..].trim_start_matches(|c: char| c.is_ascii_punctuation() || c.is_whitespace())
+    } else {
+        t
+    }
+}
+
+fn strip_brackets(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut depth = 0usize;
+    for ch in s.chars() {
+        if matches!(ch, '(' | '[' | '（' | '【') {
+            depth += 1;
+            out.push(' ');
+        } else if matches!(ch, ')' | ']' | '）' | '】') {
+            depth = depth.saturating_sub(1);
+            out.push(' ');
+        } else if depth == 0 {
+            out.push(ch);
+        }
+    }
+    out
+}
+
+fn extract_bracketed_contents(s: &str) -> Vec<String> {
+    let mut res = Vec::new();
+    let mut cur = String::new();
+    let mut depth = 0usize;
+    for ch in s.chars() {
+        if matches!(ch, '(' | '[' | '（' | '【') {
+            depth += 1;
+        } else if matches!(ch, ')' | ']' | '）' | '】') {
+            if depth == 1 && !cur.trim().is_empty() {
+                res.push(cur.trim().to_string());
+                cur.clear();
+            }
+            depth = depth.saturating_sub(1);
+        } else if depth > 0 {
+            cur.push(ch);
+        }
+    }
+    res
+}
+
+fn core_title(title: &str) -> String {
+    let no_num = strip_leading_track_num(title);
+    let no_br = strip_brackets(no_num);
+    let head = no_br.split(" - ").next().unwrap_or(&no_br);
+    let norm = normalize_match_str(head);
+    if norm.is_empty() {
+        normalize_match_str(no_num)
+    } else {
+        norm
+    }
+}
+
+fn version_words(title: &str) -> HashSet<String> {
+    const VWORDS: &[&str] = &[
+        "live", "remix", "remixed", "mix", "mixed", "acoustic", "unplugged", "instrumental",
+        "karaoke", "acapella", "cappella", "demo", "edit", "cover", "sped", "slowed",
+        "reverb", "nightcore", "lofi", "orchestral", "extended", "reimagined",
+        "rx", "ii", "iii", "iv", "2", "sequel", "offvocal", "tv",
+    ];
+    let mut extras = extract_bracketed_contents(title).join(" ");
+    if let Some((_, after)) = title.split_once(" - ") {
+        extras.push(' ');
+        extras.push_str(after);
+    }
+    // Also check tokens at the end of the title itself for sequel tokens like "RX", "II", "2"
+    let full_norm = normalize_match_str(title);
+    let mut out = HashSet::new();
+    for tok in normalize_match_str(&extras).split_whitespace() {
+        if VWORDS.contains(&tok) {
+            out.insert(tok.to_string());
+        }
+    }
+    for tok in full_norm.split_whitespace() {
+        if matches!(tok, "rx" | "ii" | "iii" | "iv" | "2" | "remix" | "instrumental" | "karaoke") {
+            out.insert(tok.to_string());
+        }
+    }
+    out
+}
+
+/// Exact core title + exact version/sequel word match (blocks `Black RX` for `Black`).
+pub fn titles_match_strict(wanted_title: &str, candidate_title: &str) -> bool {
+    let w_core = core_title(wanted_title);
+    let c_core = core_title(candidate_title);
+    if w_core.is_empty() || c_core.is_empty() {
+        return false;
+    }
+    if version_words(wanted_title) != version_words(candidate_title) {
+        return false;
+    }
+    if w_core == c_core {
+        return true;
+    }
+    // Allow exact match after collapsing spaces (e.g. "kamen rider black" vs "kamenriderblack")
+    let w_compact: String = w_core.chars().filter(|c| !c.is_whitespace()).collect();
+    let c_compact: String = c_core.chars().filter(|c| !c.is_whitespace()).collect();
+    !w_compact.is_empty() && w_compact == c_compact
+}
+
+fn artist_tokens(artist: &str) -> HashSet<String> {
+    let t = artist.trim();
+    if t.is_empty() || t.eq_ignore_ascii_case("unknown artist") || t.eq_ignore_ascii_case("local music") {
+        return HashSet::new();
+    }
+    let mut set = HashSet::new();
+    let cleaned = t.trim_end_matches(" - Topic").trim();
+    let full = normalize_match_str(cleaned);
+    if !full.is_empty() {
+        set.insert(full);
+    }
+    for br in extract_bracketed_contents(cleaned) {
+        let nb = normalize_match_str(&br);
+        if !nb.is_empty() {
+            set.insert(nb);
+        }
+    }
+    let no_br = strip_brackets(cleaned);
+    for sep in [",", ";", "/", "、", "・", " & ", " feat. ", " ft. ", " featuring ", " x ", " and "] {
+        if no_br.to_ascii_lowercase().contains(sep.trim()) || no_br.contains(sep) {
+            for part in no_br.split(sep) {
+                let np = normalize_match_str(part);
+                if !np.is_empty() {
+                    set.insert(np);
+                }
+            }
+        }
+    }
+    set
+}
+
+pub fn artists_share_credit(wanted_artist: &str, candidate_artist: &str) -> bool {
+    let w = artist_tokens(wanted_artist);
+    if w.is_empty() {
+        return true;
+    }
+    let c = artist_tokens(candidate_artist);
+    if c.is_empty() {
+        return false;
+    }
+    w.iter().any(|wt| c.contains(wt))
+}
+
+/// Shared recording-identity verifier used across Add-ons, LyricsPlus, LRCLIB, and KuGou.
+pub fn strict_recording_match(
+    wanted_title: &str,
+    wanted_artist: &str,
+    cand_title: &str,
+    cand_artist: &str,
+    cand_dur_secs: f64,
+    wanted_dur_secs: f64,
+) -> bool {
+    if !titles_match_strict(wanted_title, cand_title) {
+        return false;
+    }
+    if !artists_share_credit(wanted_artist, cand_artist) {
+        return false;
+    }
+    if wanted_dur_secs > 10.0 && cand_dur_secs > 10.0 && (cand_dur_secs - wanted_dur_secs).abs() > 7.5 {
+        return false;
+    }
+    true
+}
+
+fn parse_enhanced_lrc_words(line_ts: u64, raw: &str) -> (String, Vec<LyricWord>) {
+    if !raw.contains('<') {
+        return (raw.to_string(), Vec::new());
+    }
+    let mut words = Vec::new();
+    let mut clean = String::new();
+    let mut cur_ts = line_ts;
+    let mut rest = raw;
+    while let Some(lt) = rest.find('<') {
+        let before = rest[..lt].trim();
+        if !before.is_empty() {
+            if !clean.is_empty() {
+                clean.push(' ');
+            }
+            clean.push_str(before);
+            words.push(LyricWord {
+                start_ms: cur_ts,
+                end_ms: cur_ts + 350,
+                text: before.to_string(),
+            });
+        }
+        let after_lt = &rest[lt + 1..];
+        let Some(gt) = after_lt.find('>') else {
+            break;
+        };
+        if let Some(ts) = parse_lrc_timestamp(&after_lt[..gt]) {
+            if let Some(prev) = words.last_mut() {
+                if prev.end_ms <= ts {
+                    prev.end_ms = ts;
+                }
+            }
+            cur_ts = ts;
+        }
+        rest = &after_lt[gt + 1..];
+    }
+    let tail = rest.trim();
+    if !tail.is_empty() {
+        if !clean.is_empty() {
+            clean.push(' ');
+        }
+        clean.push_str(tail);
+        words.push(LyricWord {
+            start_ms: cur_ts,
+            end_ms: cur_ts + 500,
+            text: tail.to_string(),
+        });
+    }
+    if words.is_empty() {
+        (raw.to_string(), Vec::new())
+    } else {
+        (clean, words)
+    }
 }
 
 fn synthesize_line_words(lines: &mut [LyricLine]) {
     let n = lines.len();
     for i in 0..n {
-        if !lines[i].words.is_empty() { continue; }
+        if !lines[i].words.is_empty() {
+            continue;
+        }
         let parts: Vec<&str> = lines[i].text.split_whitespace().collect();
-        if parts.len() <= 1 { continue; }
+        if parts.len() <= 1 {
+            continue;
+        }
         let start = lines[i].timestamp_ms;
-        let next_ts = lines.get(i + 1).map(|l| l.timestamp_ms).filter(|&t| t > start).unwrap_or(start + 3500);
+        let next_ts = lines
+            .get(i + 1)
+            .map(|l| l.timestamp_ms)
+            .filter(|&t| t > start)
+            .unwrap_or(start + 3500);
         let span = (next_ts - start).clamp(800, 8500);
-        let weights: Vec<f64> = parts.iter().map(|w| (w.chars().count().max(1) as f64).powf(0.85)).collect();
+        let weights: Vec<f64> = parts
+            .iter()
+            .map(|w| (w.chars().count().max(1) as f64).powf(0.85))
+            .collect();
         let sum: f64 = weights.iter().sum::<f64>().max(1.0);
         let mut t = start;
-        lines[i].words = parts.iter().zip(weights.iter()).map(|(&w, &wt)| {
-            let d = ((span as f64) * (wt / sum)).round().max(140.0) as u64;
-            let lw = LyricWord { start_ms: t, end_ms: t + d, text: w.to_string() };
-            t += d; lw
-        }).collect();
+        lines[i].words = parts
+            .iter()
+            .zip(weights.iter())
+            .map(|(&w, &wt)| {
+                let d = ((span as f64) * (wt / sum)).round().max(140.0) as u64;
+                let lw = LyricWord {
+                    start_ms: t,
+                    end_ms: t + d,
+                    text: w.to_string(),
+                };
+                t += d;
+                lw
+            })
+            .collect();
     }
 }
 
@@ -355,9 +709,116 @@ fn parse_lrc_timestamp(tag: &str) -> Option<u64> {
     Some(mins * 60_000 + (secs_f * 1000.0).round() as u64)
 }
 
+fn parse_ttml_clock_ms(s: &str) -> Option<u64> {
+    let t = s.trim().trim_end_matches('s');
+    let parts: Vec<&str> = t.split(':').collect();
+    match parts.len() {
+        1 => {
+            let secs: f64 = parts[0].parse().ok()?;
+            Some((secs.max(0.0) * 1000.0).round() as u64)
+        }
+        2 => {
+            let m: u64 = parts[0].parse().ok()?;
+            let sec: f64 = parts[1].parse().ok()?;
+            Some(m * 60_000 + (sec.max(0.0) * 1000.0).round() as u64)
+        }
+        3 => {
+            let h: u64 = parts[0].parse().ok()?;
+            let m: u64 = parts[1].parse().ok()?;
+            let sec: f64 = parts[2].parse().ok()?;
+            Some(h * 3_600_000 + m * 60_000 + (sec.max(0.0) * 1000.0).round() as u64)
+        }
+        _ => None,
+    }
+}
+
+fn xml_attr_val<'a>(tag: &'a str, key: &str) -> Option<&'a str> {
+    let pat = format!("{key}=\"");
+    let pos = tag.find(&pat)?;
+    let rest = &tag[pos + pat.len()..];
+    let end = rest.find('"')?;
+    Some(&rest[..end])
+}
+
+fn unescape_xml_entities(s: &str) -> String {
+    s.replace("&amp;", "&")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&apos;", "'")
+        .replace("&#39;", "'")
+}
+
+fn strip_xml_tags(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut in_tag = false;
+    for ch in s.chars() {
+        if ch == '<' {
+            in_tag = true;
+        } else if ch == '>' {
+            in_tag = false;
+        } else if !in_tag {
+            out.push(ch);
+        }
+    }
+    unescape_xml_entities(&out)
+}
+
+/// Parses Apple Music / BetterLyrics TTML `<p begin="..." end="..."><span begin="..." end="...">`.
+fn parse_ttml_lyrics(ttml: &str) -> Vec<LyricLine> {
+    let mut lines = Vec::new();
+    let mut rest = ttml;
+    while let Some(p_start) = rest.find("<p ") {
+        let after_p = &rest[p_start..];
+        let Some(tag_end) = after_p.find('>') else { break; };
+        let open_tag = &after_p[..tag_end + 1];
+        let body_start = &after_p[tag_end + 1..];
+        let Some(p_close) = body_start.find("</p>") else { break; };
+        let inner = &body_start[..p_close];
+        rest = &body_start[p_close + 4..];
+
+        let line_begin = xml_attr_val(open_tag, "begin").and_then(parse_ttml_clock_ms);
+        let line_end = xml_attr_val(open_tag, "end").and_then(parse_ttml_clock_ms);
+        let mut words = Vec::new();
+        let mut s_rest = inner;
+        while let Some(sp_i) = s_rest.find("<span ") {
+            let sa = &s_rest[sp_i..];
+            let Some(se) = sa.find('>') else { break; };
+            let stag = &sa[..se + 1];
+            let sb = &sa[se + 1..];
+            let Some(sc) = sb.find("</span>") else { break; };
+            let stxt = strip_xml_tags(&sb[..sc]).trim().to_string();
+            s_rest = &sb[sc + 7..];
+            if stxt.is_empty() { continue; }
+            if let Some(wb) = xml_attr_val(stag, "begin").and_then(parse_ttml_clock_ms) {
+                let we = xml_attr_val(stag, "end").and_then(parse_ttml_clock_ms).unwrap_or(wb + 300);
+                words.push(LyricWord { start_ms: wb, end_ms: we.max(wb + 100), text: stxt });
+            }
+        }
+        let full_text = if !words.is_empty() {
+            words.iter().map(|w| w.text.as_str()).collect::<Vec<_>>().join(" ")
+        } else {
+            strip_xml_tags(inner).split_whitespace().collect::<Vec<_>>().join(" ")
+        };
+        if full_text.is_empty() { continue; }
+        let ts = line_begin.or_else(|| words.first().map(|w| w.start_ms)).unwrap_or(0);
+        let en = line_end.or_else(|| words.last().map(|w| w.end_ms));
+        lines.push(LyricLine {
+            timestamp_ms: ts,
+            end_ms: en,
+            text: full_text,
+            romanized: None,
+            words,
+        });
+    }
+    lines.sort_by_key(|l| l.timestamp_ms);
+    lines
+}
+
 fn normalize_match_str(s: &str) -> String {
     s.chars()
-        .filter(|c| c.is_alphanumeric() || c.is_whitespace())
+        .filter(|&c| c != '\'' && c != '\u{2019}' && c != '\u{2018}')
+        .map(|c| if c.is_alphanumeric() { c } else { ' ' })
         .collect::<String>()
         .to_lowercase()
         .split_whitespace()
@@ -365,106 +826,583 @@ fn normalize_match_str(s: &str) -> String {
         .join(" ")
 }
 
-/// Fast non-blocking connectivity check against LRCLIB (`<= 1.5s` timeout).
 pub fn is_internet_available() -> bool {
     ureq::get("https://lrclib.net/api/search?q=ping")
         .timeout(Duration::from_millis(1500))
-        .set("User-Agent", "ReChord-PC/0.7")
+        .set("User-Agent", "ReChord-PC/1.17")
         .call()
         .is_ok()
 }
 
-/// Resolves synced lyrics with ONLINE TIMING VALIDATION + OFFLINE PERSISTENT CACHE:
-/// - **When Online:** Fetches duration-verified LRC from LRCLIB (`/api/get` -> `/api/search` best duration match),
-///   validates timestamp monotonicity & track-duration fit, and UPDATES `lyrics_cache.json` automatically!
-/// - **When Offline:** Loads the verified cached LRC & saved per-track offset from `lyrics_cache.json` immediately!
-/// - Local `.lrc` sidecar and embedded audio tags remain clean fallbacks when uncached.
 pub fn apply_estimated_timing(parsed: &mut SyncedLyrics, duration_secs: f64) {
     if !parsed.is_synced && duration_secs > 1.0 && parsed.lines.len() > 2 {
-        let dur_ms = (duration_secs * 1000.0) as u64; let n = parsed.lines.len() as u64;
-        for (i, line) in parsed.lines.iter_mut().enumerate() { line.timestamp_ms = dur_ms * i as u64 / n; }
-        parsed.timing_estimated = true; parsed.source = format!("{} (plain lyrics, timing estimated)", parsed.source);
+        let dur_ms = (duration_secs * 1000.0) as u64;
+        let n = parsed.lines.len() as u64;
+        for (i, line) in parsed.lines.iter_mut().enumerate() {
+            line.timestamp_ms = dur_ms * i as u64 / n;
+            line.end_ms = Some(dur_ms * (i as u64 + 1) / n);
+        }
+        synthesize_line_words(&mut parsed.lines);
+        parsed.timing_estimated = true;
+        parsed.source = format!("{} (auto-synced)", parsed.source);
     }
 }
 
 pub fn resolve_lyrics_with_cache(
-    cache_path: &Path, file_path: Option<&Path>, title: &str, artist: &str, album: &str, duration_secs: f64,
+    cache_path: &Path,
+    file_path: Option<&Path>,
+    title: &str,
+    artist: &str,
+    album: &str,
+    duration_secs: f64,
 ) -> SyncedLyrics {
-    resolve_lyrics_with_addons_and_cache(cache_path, file_path, title, artist, album, duration_secs, None, None)
+    resolve_lyrics_with_addons_and_cache(cache_path, file_path, title, artist, album, duration_secs, "", None, None)
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn resolve_lyrics_with_addons_and_cache(
-    cache_path: &Path, file_path: Option<&Path>, title: &str, artist: &str, album: &str, duration_secs: f64,
-    addons: Option<&crate::addons::AddonRegistry>, vault: Option<&crate::storage::secure_vault::SecureSecrets>,
+    cache_path: &Path,
+    file_path: Option<&Path>,
+    title: &str,
+    artist: &str,
+    album: &str,
+    duration_secs: f64,
+    video_id: &str,
+    addons: Option<&crate::addons::AddonRegistry>,
+    vault: Option<&crate::storage::secure_vault::SecureSecrets>,
 ) -> SyncedLyrics {
     let mut cache = LyricsTimingCache::load_from(cache_path);
     let saved_offset = cache.get(title, artist).map(|e| e.offset_ms).unwrap_or(0);
-    if let (Some(reg), Some(sec)) = (addons, vault) {
-        if let Some((raw, src)) = reg.resolve_lyrics_from_addons(sec, title, artist, album, "") {
-            let mut parsed = SyncedLyrics::parse_lrc(&raw, &src);
-            if !parsed.lines.is_empty() {
-                parsed.validated_online = true;
-                parsed.per_track_offset_ms = saved_offset;
-                cache.upsert(title, artist, &raw, &src, duration_secs, Some(saved_offset));
-                let _ = cache.save_to(cache_path);
-                apply_estimated_timing(&mut parsed, duration_secs);
-                return parsed;
+
+    // Helper: finalize parsed lyrics, run online Google `dt=rm` morphological romanization
+    // when non-Latin text is present, and persist both raw LRC + romanized lines to cache.
+    let mut finalize_and_cache = |mut parsed: SyncedLyrics, raw_for_cache: &str, save_to_cache: bool, cache: &mut LyricsTimingCache| -> SyncedLyrics {
+        apply_estimated_timing(&mut parsed, duration_secs);
+        parsed.per_track_offset_ms = saved_offset;
+        let needs_rom = parsed.lines.iter().any(|l| cjk_romanizer::contains_cjk_script(&l.text));
+        let rom_lines = if needs_rom {
+            let texts: Vec<String> = parsed.lines.iter().map(|l| l.text.clone()).collect();
+            let rm = cjk_romanizer::romanize_lines_online(&texts);
+            parsed.apply_romanized_lines(rm.clone());
+            rm
+        } else {
+            Vec::new()
+        };
+        if save_to_cache {
+            cache.upsert_with_romanized(
+                title,
+                artist,
+                raw_for_cache,
+                &parsed.source,
+                duration_secs,
+                Some(saved_offset),
+                rom_lines,
+            );
+            let _ = cache.save_to(cache_path);
+        }
+        parsed
+    };
+
+    // 1. Embedded audio tag FIRST if already present & synced (instant zero-latency offline playback!)
+    if let Some(p) = file_path {
+        if let Some(embedded) = read_embedded_lyrics(p) {
+            let parsed = SyncedLyrics::parse_lrc(&embedded, "Embedded audio tag");
+            if parsed.is_synced && !parsed.lines.is_empty() {
+                if let Some(entry) = cache.get(title, artist) {
+                    if entry.romanized_lines.len() == parsed.lines.len() && !entry.romanized_lines.is_empty() {
+                        let mut p2 = parsed;
+                        p2.per_track_offset_ms = entry.offset_ms;
+                        p2.apply_romanized_lines(entry.romanized_lines.clone());
+                        return p2;
+                    }
+                }
+                return finalize_and_cache(parsed, &embedded, true, &mut cache);
             }
         }
     }
+
+    // 2. Installed LyricsProvider & TIDAL HiResAudio Add-ons (strictly verified!)
+    if let (Some(reg), Some(sec)) = (addons, vault) {
+        if let Some((raw, src)) = reg.resolve_lyrics_from_addons(sec, title, artist, album, video_id) {
+            let mut parsed = SyncedLyrics::parse_lrc(&raw, &src);
+            if !parsed.lines.is_empty() {
+                parsed.validated_online = true;
+                return finalize_and_cache(parsed, &raw, true, &mut cache);
+            }
+        }
+    }
+
+    // 3. LyricsPlus (Apple Music / Musixmatch / Spotify syllable-synced, strict LyricsMatcher)
+    if let Some(mut parsed) = fetch_lyricsplus_strict(title, artist, album, duration_secs, video_id) {
+        if !parsed.lines.is_empty() {
+            parsed.validated_online = true;
+            let raw = parsed.to_lrc_string();
+            return finalize_and_cache(parsed, &raw, true, &mut cache);
+        }
+    }
+
+    // 4. BetterLyrics + Portato (TTML word-synced)
+    if let Some(mut parsed) = fetch_betterlyrics_strict(title, artist, album, duration_secs) {
+        if !parsed.lines.is_empty() {
+            parsed.validated_online = true;
+            let raw = parsed.to_lrc_string();
+            return finalize_and_cache(parsed, &raw, true, &mut cache);
+        }
+    }
+
+    // 5. LRCLIB (exact `/api/get` + strict `LyricsMatcher` `/api/search` — zero sequel collisions!)
     if let Some((raw_lrc, online_src)) = fetch_lrclib_validated(title, artist, album, duration_secs) {
         let mut parsed = SyncedLyrics::parse_lrc(&raw_lrc, &online_src);
         if !parsed.lines.is_empty() {
             parsed.validated_online = true;
-            parsed.per_track_offset_ms = saved_offset;
-            cache.upsert(title, artist, &raw_lrc, &online_src, duration_secs, Some(saved_offset));
-            let _ = cache.save_to(cache_path);
-            apply_estimated_timing(&mut parsed, duration_secs);
-            return parsed;
+            return finalize_and_cache(parsed, &raw_lrc, true, &mut cache);
         }
     }
+
+    // 6. KuGou (massive J-Pop / K-Pop / Anime / Tokusatsu catalog, strictly verified by LyricsMatcher)
+    if let Some((raw_lrc, src)) = fetch_kugou_strict(title, artist, duration_secs) {
+        let mut parsed = SyncedLyrics::parse_lrc(&raw_lrc, &src);
+        if !parsed.lines.is_empty() {
+            parsed.validated_online = true;
+            return finalize_and_cache(parsed, &raw_lrc, true, &mut cache);
+        }
+    }
+
+    // 7. SimpMusic (videoId-indexed YouTube Music lyrics)
+    if !video_id.trim().is_empty() {
+        if let Some((raw_lrc, src)) = fetch_simpmusic(video_id, duration_secs) {
+            let mut parsed = SyncedLyrics::parse_lrc(&raw_lrc, &src);
+            if !parsed.lines.is_empty() {
+                parsed.validated_online = true;
+                return finalize_and_cache(parsed, &raw_lrc, true, &mut cache);
+            }
+        }
+    }
+
+    // 8. Persistent verified offline cache (only if previously validated; preserves romanized_lines!)
     if let Some(entry) = cache.get(title, artist) {
         let mut parsed = SyncedLyrics::parse_lrc(&entry.raw_lrc, &format!("{} (Offline Cache)", entry.source));
         parsed.per_track_offset_ms = entry.offset_ms;
         if !parsed.lines.is_empty() {
             apply_estimated_timing(&mut parsed, duration_secs);
-            return parsed;
+            if entry.romanized_lines.len() == parsed.lines.len() && !entry.romanized_lines.is_empty() {
+                parsed.apply_romanized_lines(entry.romanized_lines.clone());
+                return parsed;
+            }
+            let raw = entry.raw_lrc.clone();
+            return finalize_and_cache(parsed, &raw, true, &mut cache);
         }
     }
+
+    // 9. Local `.lrc` sidecar or plain embedded tag fallback
     if let Some(p) = file_path {
         let lrc_path = p.with_extension("lrc");
         if lrc_path.exists() {
             if let Ok(raw) = fs::read_to_string(&lrc_path) {
-                let mut parsed = SyncedLyrics::parse_lrc(&raw, "Local .lrc file");
+                let parsed = SyncedLyrics::parse_lrc(&raw, "Local .lrc file");
                 if !parsed.lines.is_empty() {
-                    parsed.per_track_offset_ms = saved_offset;
-                    cache.upsert(title, artist, &raw, "Local .lrc file", duration_secs, Some(saved_offset));
-                    let _ = cache.save_to(cache_path);
-                    apply_estimated_timing(&mut parsed, duration_secs);
-                    return parsed;
+                    return finalize_and_cache(parsed, &raw, true, &mut cache);
                 }
             }
         }
         if let Some(embedded) = read_embedded_lyrics(p) {
-            let mut parsed = SyncedLyrics::parse_lrc(&embedded, "Embedded audio tag");
+            let parsed = SyncedLyrics::parse_lrc(&embedded, "Embedded audio tag");
             if !parsed.lines.is_empty() {
-                parsed.per_track_offset_ms = saved_offset;
-                apply_estimated_timing(&mut parsed, duration_secs);
-                return parsed;
+                return finalize_and_cache(parsed, &embedded, true, &mut cache);
             }
         }
     }
-    SyncedLyrics { lines: Vec::new(), is_synced: false, timing_estimated: false, source: "No synced lyrics found".into(), validated_online: false, per_track_offset_ms: 0 }
+
+    SyncedLyrics {
+        lines: Vec::new(),
+        is_synced: false,
+        timing_estimated: false,
+        source: "No lyrics available for this track".into(),
+        validated_online: false,
+        per_track_offset_ms: 0,
+    }
 }
 
-pub fn resolve_lyrics(file_path: Option<&Path>, title: &str, artist: &str, album: &str, duration_secs: f64) -> SyncedLyrics {
+pub fn resolve_lyrics(
+    file_path: Option<&Path>,
+    title: &str,
+    artist: &str,
+    album: &str,
+    duration_secs: f64,
+) -> SyncedLyrics {
     resolve_lyrics_with_cache(&lyrics_cache_file_path(), file_path, title, artist, album, duration_secs)
 }
+
+// =============================================================================
+// Online Multi-Provider Clients (Android Parity)
+// =============================================================================
+
+fn clean_search_title(raw: &str) -> String {
+    let mut s = strip_leading_track_num(raw).to_string();
+    for sep in [" - ", " – ", " — "] {
+        if let Some((a, b)) = s.split_once(sep) {
+            if cjk_romanizer::contains_cjk_script(a) && !cjk_romanizer::contains_cjk_script(b) {
+                s = a.to_string();
+                break;
+            }
+        }
+    }
+    s.trim().to_string()
+}
+
+fn clean_search_artist(raw: &str) -> String {
+    let t = raw.trim().trim_end_matches(" - Topic").trim();
+    if t.is_empty() || t.eq_ignore_ascii_case("unknown artist") || t.eq_ignore_ascii_case("local music") {
+        return String::new();
+    }
+    t.to_string()
+}
+
+fn fetch_lyricsplus_strict(
+    title: &str,
+    artist: &str,
+    album: &str,
+    duration_secs: f64,
+    video_id: &str,
+) -> Option<SyncedLyrics> {
+    let t_clean = clean_search_title(title);
+    let a_clean = clean_search_artist(artist);
+    if t_clean.is_empty() {
+        return None;
+    }
+    for host in ["https://lyricsplus.prjktla.my.id", "https://lyricsplus.binimum.org"] {
+        let mut req = ureq::get(&format!("{host}/v2/lyrics/get"))
+            .timeout(Duration::from_secs(4))
+            .set("User-Agent", "ReChord/1.17")
+            .query("title", &t_clean);
+        if !a_clean.is_empty() {
+            req = req.query("artist", &a_clean);
+        }
+        let dur_s = if duration_secs > 1.0 { format!("{}", duration_secs.round() as i64) } else { "-1".into() };
+        req = req.query("duration", &dur_s);
+        if !album.trim().is_empty() && album != "Local Music" {
+            req = req.query("album", album);
+        }
+        if !video_id.trim().is_empty() {
+            req = req.query("id", video_id);
+        }
+        let Ok(resp) = req.call() else { continue; };
+        let Ok(val) = resp.into_json::<serde_json::Value>() else { continue; };
+        if val.get("isError").and_then(|v| v.as_bool()) == Some(true) { continue; }
+        let meta = val.get("metadata");
+        let ret_t = val.get("trackName").or_else(|| val.get("title")).or_else(|| meta.and_then(|m| m.get("trackName").or_else(|| m.get("title")))).and_then(|v| v.as_str()).unwrap_or("");
+        let ret_a = val.get("artistName").or_else(|| val.get("artist")).or_else(|| meta.and_then(|m| m.get("artistName").or_else(|| m.get("artist")))).and_then(|v| v.as_str()).unwrap_or("");
+        if !ret_t.is_empty() && !titles_match_strict(title, ret_t) {
+            continue;
+        }
+        if !a_clean.is_empty() && !ret_a.is_empty() && !artists_share_credit(&a_clean, ret_a) {
+            continue;
+        }
+        // Structured word/syllable-synced JSON
+        if let Some(arr) = val.get("lyrics").and_then(|v| v.as_array()) {
+            let mut lines = Vec::new();
+            for item in arr {
+                let start = item.get("time").and_then(|v| v.as_u64()).unwrap_or(0);
+                let dur = item.get("duration").and_then(|v| v.as_u64()).unwrap_or(0);
+                let mut words = Vec::new();
+                if let Some(syls) = item.get("syllabus").and_then(|v| v.as_array()) {
+                    for sy in syls {
+                        let st = sy.get("time").and_then(|v| v.as_u64()).unwrap_or(start);
+                        let sd = sy.get("duration").and_then(|v| v.as_u64()).unwrap_or(200);
+                        let txt = sy.get("text").and_then(|v| v.as_str()).unwrap_or("").trim();
+                        if !txt.is_empty() {
+                            words.push(LyricWord { start_ms: st, end_ms: st + sd.max(80), text: txt.to_string() });
+                        }
+                    }
+                }
+                let text = if !words.is_empty() {
+                    words.iter().map(|w| w.text.as_str()).collect::<Vec<_>>().join(" ")
+                } else {
+                    item.get("text").and_then(|v| v.as_str()).unwrap_or("").trim().to_string()
+                };
+                if !text.is_empty() {
+                    let ts = words.first().map(|w| w.start_ms.min(start)).unwrap_or(start);
+                    let en = words.last().map(|w| w.end_ms).or_else(|| if dur > 0 { Some(start + dur) } else { None });
+                    lines.push(LyricLine { timestamp_ms: ts, end_ms: en, text, romanized: None, words });
+                }
+            }
+            if !lines.is_empty() {
+                lines.sort_by_key(|l| l.timestamp_ms);
+                return Some(SyncedLyrics {
+                    lines,
+                    is_synced: true,
+                    timing_estimated: false,
+                    source: "LyricsPlus (Word-Synced)".into(),
+                    validated_online: true,
+                    per_track_offset_ms: 0,
+                });
+            }
+        }
+        if let Some(synced) = val.get("syncedLyrics").and_then(|v| v.as_str()) {
+            if !synced.trim().is_empty() {
+                return Some(SyncedLyrics::parse_lrc(synced, "LyricsPlus"));
+            }
+        }
+        if let Some(plain) = val.get("plainLyrics").and_then(|v| v.as_str()) {
+            if !plain.trim().is_empty() {
+                return Some(SyncedLyrics::parse_lrc(plain, "LyricsPlus (Plain)"));
+            }
+        }
+    }
+    None
+}
+
+fn fetch_betterlyrics_strict(title: &str, artist: &str, album: &str, duration_secs: f64) -> Option<SyncedLyrics> {
+    let t_clean = clean_search_title(title);
+    let a_clean = clean_search_artist(artist);
+    if t_clean.is_empty() || a_clean.is_empty() {
+        return None;
+    }
+    for (ep, label) in [
+        ("https://lyrics-api.boidu.dev/getLyrics", "BetterLyrics (TTML)"),
+        ("https://lyrics-api.boidu.dev/qq/getLyrics", "BetterLyrics Portato"),
+    ] {
+        let mut req = ureq::get(ep)
+            .timeout(Duration::from_secs(4))
+            .set("User-Agent", "ReChord/1.17")
+            .query("s", &t_clean)
+            .query("a", &a_clean);
+        if duration_secs > 1.0 {
+            let d = format!("{}", duration_secs.round() as u64);
+            req = req.query("d", &d);
+        }
+        if !album.trim().is_empty() && album != "Local Music" {
+            req = req.query("al", album);
+        }
+        let Ok(resp) = req.call() else { continue; };
+        let Ok(body) = resp.into_string() else { continue; };
+        if body.trim().is_empty() { continue; }
+        let raw_doc = if let Ok(v) = serde_json::from_str::<serde_json::Value>(&body) {
+            v.get("ttml")
+                .or_else(|| v.get("lyrics"))
+                .or_else(|| v.get("syncedLyrics"))
+                .and_then(|x| x.as_str())
+                .unwrap_or("")
+                .to_string()
+        } else {
+            body
+        };
+        if raw_doc.trim().is_empty() { continue; }
+        let parsed = SyncedLyrics::parse_lrc(&raw_doc, label);
+        if !parsed.lines.is_empty() && (duration_secs <= 5.0 || parsed.is_timing_valid_for_duration(duration_secs)) {
+            return Some(parsed);
+        }
+    }
+    None
+}
+
+fn fetch_lrclib_validated(title: &str, artist: &str, album: &str, duration_secs: f64) -> Option<(String, String)> {
+    let t_clean = clean_search_title(title);
+    let a_clean = clean_search_artist(artist);
+    let try_get = |t_q: &str, a_q: &str, alb_q: Option<&str>| -> Option<(String, String)> {
+        if t_q.is_empty() || a_q.is_empty() { return None; }
+        let mut req = ureq::get("https://lrclib.net/api/get")
+            .timeout(Duration::from_secs(3))
+            .set("User-Agent", "ReChord/1.17")
+            .query("track_name", t_q)
+            .query("artist_name", a_q);
+        if let Some(al) = alb_q.filter(|s| !s.trim().is_empty() && *s != "Local Music") {
+            req = req.query("album_name", al);
+        }
+        if duration_secs > 1.0 && alb_q.is_some() {
+            let dur_str = format!("{}", duration_secs.round() as u64);
+            req = req.query("duration", &dur_str);
+        }
+        let json = req.call().ok()?.into_json::<serde_json::Value>().ok()?;
+        let ret_t = json.get("trackName").or_else(|| json.get("name")).and_then(|v| v.as_str()).unwrap_or(t_q);
+        let ret_a = json.get("artistName").and_then(|v| v.as_str()).unwrap_or(a_q);
+        let ret_d = json.get("duration").and_then(|v| v.as_f64()).unwrap_or(0.0);
+        if !strict_recording_match(title, artist, ret_t, ret_a, ret_d, duration_secs) {
+            return None;
+        }
+        if let Some(synced) = json.get("syncedLyrics").and_then(|v| v.as_str()) {
+            if !synced.trim().is_empty() { return Some((synced.to_string(), "LRCLIB (Exact Match)".into())); }
+        }
+        if let Some(plain) = json.get("plainLyrics").and_then(|v| v.as_str()) {
+            if !plain.trim().is_empty() { return Some((plain.to_string(), "LRCLIB (Plain)".into())); }
+        }
+        None
+    };
+
+    if let Some(hit) = try_get(title, artist, Some(album))
+        .or_else(|| try_get(&t_clean, &a_clean, None))
+    {
+        return Some(hit);
+    }
+
+    let queries = [
+        if a_clean.is_empty() { t_clean.clone() } else { format!("{a_clean} {t_clean}") },
+        t_clean,
+    ];
+    let mut best_synced: Option<(f64, String)> = None;
+    let mut best_plain: Option<String> = None;
+
+    for q in queries {
+        let qt = q.trim();
+        if qt.is_empty() { continue; }
+        let Ok(resp) = ureq::get("https://lrclib.net/api/search")
+            .timeout(Duration::from_secs(3))
+            .set("User-Agent", "ReChord/1.17")
+            .query("q", qt)
+            .call()
+        else { continue; };
+        let Ok(arr) = resp.into_json::<Vec<serde_json::Value>>() else { continue; };
+        for item in arr {
+            let cand_title = item.get("trackName").or_else(|| item.get("name")).and_then(|v| v.as_str()).unwrap_or("");
+            let cand_artist = item.get("artistName").and_then(|v| v.as_str()).unwrap_or("");
+            let cand_dur = item.get("duration").and_then(|v| v.as_f64()).unwrap_or(0.0);
+            if !strict_recording_match(title, artist, cand_title, cand_artist, cand_dur, duration_secs) {
+                continue;
+            }
+            let diff = if duration_secs > 1.0 && cand_dur > 1.0 { (cand_dur - duration_secs).abs() } else { 5.0 };
+            if let Some(synced) = item.get("syncedLyrics").and_then(|v| v.as_str()) {
+                if !synced.trim().is_empty() && best_synced.as_ref().map(|(bd, _)| diff < *bd).unwrap_or(true) {
+                    best_synced = Some((diff, synced.to_string()));
+                }
+            } else if best_plain.is_none() {
+                if let Some(plain) = item.get("plainLyrics").and_then(|v| v.as_str()) {
+                    if !plain.trim().is_empty() { best_plain = Some(plain.to_string()); }
+                }
+            }
+        }
+        if best_synced.is_some() { break; }
+    }
+    if let Some((_, lrc)) = best_synced { return Some((lrc, "LRCLIB (Strict Match)".into())); }
+    best_plain.map(|p| (p, "LRCLIB (Plain)".into()))
+}
+
+fn fetch_kugou_strict(title: &str, artist: &str, duration_secs: f64) -> Option<(String, String)> {
+    let t_clean = clean_search_title(title);
+    let a_clean = clean_search_artist(artist);
+    if t_clean.is_empty() { return None; }
+    let kw = if a_clean.is_empty() { t_clean.clone() } else { format!("{t_clean} - {a_clean}") };
+
+    let mut req = ureq::get("https://lyrics.kugou.com/search")
+        .timeout(Duration::from_secs(4))
+        .set("User-Agent", "ReChord/1.17")
+        .query("ver", "1")
+        .query("man", "yes")
+        .query("client", "pc")
+        .query("keyword", &kw);
+    if duration_secs > 1.0 {
+        let d_ms = format!("{}", (duration_secs * 1000.0).round() as u64);
+        req = req.query("duration", &d_ms);
+    }
+    let val: serde_json::Value = req.call().ok()?.into_json().ok()?;
+    let cands = val.get("candidates")?.as_array()?;
+    let mut matching: Vec<(f64, String, String)> = Vec::new();
+    for c in cands {
+        let song = c.get("song").and_then(|v| v.as_str()).unwrap_or("");
+        let singer = c.get("singer").and_then(|v| v.as_str()).unwrap_or("");
+        let dur_s = c.get("duration").and_then(|v| v.as_f64()).unwrap_or(0.0) / 1000.0;
+        if !strict_recording_match(title, artist, song, singer, dur_s, duration_secs) {
+            continue;
+        }
+        let id = c.get("id").and_then(|v| v.as_str()).unwrap_or("");
+        let ak = c.get("accesskey").and_then(|v| v.as_str()).unwrap_or("");
+        if id.is_empty() || ak.is_empty() { continue; }
+        let diff = if duration_secs > 1.0 && dur_s > 1.0 { (dur_s - duration_secs).abs() } else { 5.0 };
+        matching.push((diff, id.to_string(), ak.to_string()));
+    }
+    matching.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
+    for (_, id, ak) in matching.into_iter().take(2) {
+        let Ok(resp) = ureq::get("https://lyrics.kugou.com/download")
+            .timeout(Duration::from_secs(4))
+            .set("User-Agent", "ReChord/1.17")
+            .query("fmt", "lrc")
+            .query("charset", "utf8")
+            .query("client", "pc")
+            .query("ver", "1")
+            .query("id", &id)
+            .query("accesskey", &ak)
+            .call()
+        else { continue; };
+        let Ok(dl) = resp.into_json::<serde_json::Value>() else { continue; };
+        let Some(b64) = dl.get("content").and_then(|v| v.as_str()) else { continue; };
+        if let Some(lrc) = decode_base64_utf8(b64) {
+            if !lrc.trim().is_empty() {
+                return Some((lrc, "KuGou (Strict Match)".into()));
+            }
+        }
+    }
+    None
+}
+
+fn fetch_simpmusic(video_id: &str, duration_secs: f64) -> Option<(String, String)> {
+    let vid = video_id.trim();
+    if vid.is_empty() { return None; }
+    let url = format!("https://api-lyrics.simpmusic.org/v1/{vid}");
+    let val: serde_json::Value = ureq::get(&url)
+        .timeout(Duration::from_secs(4))
+        .set("User-Agent", "ReChord/1.17")
+        .call()
+        .ok()?
+        .into_json()
+        .ok()?;
+    let arr = val.get("data").and_then(|v| v.as_array())?;
+    for item in arr {
+        if let Some(s) = item.get("syncedLyrics").and_then(|v| v.as_str()) {
+            if !s.trim().is_empty() {
+                let p = SyncedLyrics::parse_lrc(s, "SimpMusic");
+                if duration_secs <= 5.0 || p.is_timing_valid_for_duration(duration_secs) {
+                    return Some((s.to_string(), "SimpMusic".into()));
+                }
+            }
+        }
+    }
+    for item in arr {
+        if let Some(p) = item.get("plainLyrics").and_then(|v| v.as_str()) {
+            if !p.trim().is_empty() {
+                return Some((p.to_string(), "SimpMusic (Plain)".into()));
+            }
+        }
+    }
+    None
+}
+
+fn decode_base64_utf8(input: &str) -> Option<String> {
+    fn val(b: u8) -> Option<u8> {
+        match b {
+            b'A'..=b'Z' => Some(b - b'A'),
+            b'a'..=b'z' => Some(b - b'a' + 26),
+            b'0'..=b'9' => Some(b - b'0' + 52),
+            b'+' => Some(62),
+            b'/' => Some(63),
+            _ => None,
+        }
+    }
+    let clean: Vec<u8> = input.bytes().filter(|b| !b.is_ascii_whitespace()).collect();
+    let mut out = Vec::with_capacity(clean.len() * 3 / 4);
+    let mut buf = 0u32;
+    let mut bits = 0u8;
+    for b in clean {
+        if b == b'=' { break; }
+        let v = val(b)?;
+        buf = (buf << 6) | (v as u32);
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.push(((buf >> bits) & 0xFF) as u8);
+        }
+    }
+    String::from_utf8(out).ok()
+}
+
+// =============================================================================
+// Embedded Lyrics Reader & Permanent Lossless File Embedder
+// =============================================================================
 
 pub fn read_embedded_lyrics(path: &Path) -> Option<String> {
     if crate::audio::dsd::is_dsd_path(path) {
         if let Ok(info) = crate::audio::dsd::probe_dsd_file(path) {
-            if let Some(l) = info.metadata.lyrics { if !l.trim().is_empty() { return Some(l); } }
+            if let Some(l) = info.metadata.lyrics {
+                if !l.trim().is_empty() { return Some(l); }
+            }
         }
         return None;
     }
@@ -476,11 +1414,21 @@ pub fn read_embedded_lyrics(path: &Path) -> Option<String> {
     let mss = MediaSourceStream::new(Box::new(file), Default::default());
     let mut hint = Hint::new();
     if !ext.is_empty() { hint.with_extension(&ext); }
-    let mut probed = symphonia::default::get_probe().format(&hint, mss, &FormatOptions::default(), &MetadataOptions::default()).ok()?;
+    let mut probed = symphonia::default::get_probe()
+        .format(&hint, mss, &FormatOptions::default(), &MetadataOptions::default())
+        .ok()?;
     let find_in = |rev: &symphonia::core::meta::MetadataRevision| -> Option<String> {
         for tag in rev.tags() {
             let k = tag.key.to_ascii_lowercase();
-            if tag.std_key == Some(StandardTagKey::Lyrics) || k == "lyrics" || k == "unsyncedlyrics" || k == "syncedlyrics" || k == "©lyr" || k.starts_with("uslt") || k.starts_with("sylt") || k.contains("lyrics") {
+            if tag.std_key == Some(StandardTagKey::Lyrics)
+                || k == "lyrics"
+                || k == "unsyncedlyrics"
+                || k == "syncedlyrics"
+                || k == "©lyr"
+                || k.starts_with("uslt")
+                || k.starts_with("sylt")
+                || k.contains("lyrics")
+            {
                 let v = tag.value.to_string();
                 if !v.trim().is_empty() { return Some(v); }
             }
@@ -529,87 +1477,21 @@ fn read_flac_vorbis_lyrics(path: &Path) -> Option<String> {
                 }
             }
             return None;
-        } else { let _ = f.seek(SeekFrom::Current(blen as i64)); }
+        } else {
+            let _ = f.seek(SeekFrom::Current(blen as i64));
+        }
         if is_last { break; }
     }
     None
-}
-
-fn clean_search_title(raw: &str) -> String {
-    let mut s = raw.to_string();
-    for sep in [" - ", " – ", " — "] {
-        if let Some((a, b)) = s.split_once(sep) {
-            if cjk_romanizer::contains_cjk_script(a) && !cjk_romanizer::contains_cjk_script(b) { s = a.to_string(); break; }
-        }
-    }
-    if let Some(p) = s.find('(') { s.truncate(p); }
-    if let Some(p) = s.find('（') { s.truncate(p); }
-    s.trim().to_string()
-}
-
-fn clean_search_artist(raw: &str) -> String {
-    let t = raw.trim();
-    if t.is_empty() || t.eq_ignore_ascii_case("unknown artist") || t.eq_ignore_ascii_case("local music") { return String::new(); }
-    let lower = t.to_ascii_lowercase();
-    for marker in [" feat.", " ft.", " featuring ", " & ", " x "] {
-        if let Some(idx) = lower.find(marker) { return t[..idx].trim().to_string(); }
-    }
-    t.to_string()
-}
-
-fn fetch_lrclib_validated(title: &str, artist: &str, album: &str, duration_secs: f64) -> Option<(String, String)> {
-    let t_clean = clean_search_title(title);
-    let a_clean = clean_search_artist(artist);
-    let try_get = |t_q: &str, a_q: &str, alb_q: Option<&str>| -> Option<(String, String)> {
-        if t_q.is_empty() || a_q.is_empty() { return None; }
-        let mut req = ureq::get("https://lrclib.net/api/get").timeout(Duration::from_secs(3)).set("User-Agent", "ReChord-PC/1.16").query("track_name", t_q).query("artist_name", a_q);
-        if let Some(al) = alb_q.filter(|s| !s.trim().is_empty() && *s != "Local Music") { req = req.query("album_name", al); }
-        if duration_secs > 1.0 && alb_q.is_some() {
-            let dur_str = format!("{}", duration_secs.round() as u64);
-            req = req.query("duration", &dur_str);
-        }
-        let json = req.call().ok()?.into_json::<serde_json::Value>().ok()?;
-        if let Some(synced) = json.get("syncedLyrics").and_then(|v| v.as_str()) {
-            if !synced.trim().is_empty() { return Some((synced.to_string(), "LRCLIB (Online Validated)".into())); }
-        }
-        if let Some(plain) = json.get("plainLyrics").and_then(|v| v.as_str()) {
-            if !plain.trim().is_empty() { return Some((plain.to_string(), "LRCLIB (Plain Lyrics)".into())); }
-        }
-        None
-    };
-    if let Some(hit) = try_get(title, artist, Some(album)).or_else(|| try_get(&t_clean, &a_clean, None)).or_else(|| try_get(title, &a_clean, None)) {
-        return Some(hit);
-    }
-    let queries = [format!("{} {}", a_clean, t_clean), t_clean, title.trim().to_string()];
-    let mut best_synced: Option<(f64, String)> = None;
-    let mut best_plain: Option<String> = None;
-    for q in queries {
-        let qt = q.trim();
-        if qt.is_empty() { continue; }
-        let Ok(resp) = ureq::get("https://lrclib.net/api/search").timeout(Duration::from_secs(3)).set("User-Agent", "ReChord-PC/1.16").query("q", qt).call() else { continue; };
-        let Ok(arr) = resp.into_json::<Vec<serde_json::Value>>() else { continue; };
-        for item in arr {
-            let cand_dur = item.get("duration").and_then(|v| v.as_f64()).unwrap_or(0.0);
-            let diff = if duration_secs > 1.0 && cand_dur > 1.0 { (cand_dur - duration_secs).abs() } else { 12.0 };
-            if let Some(synced) = item.get("syncedLyrics").and_then(|v| v.as_str()) {
-                if !synced.trim().is_empty() && best_synced.as_ref().map(|(bd, _)| diff < *bd).unwrap_or(true) { best_synced = Some((diff, synced.to_string())); }
-            } else if best_plain.is_none() {
-                if let Some(plain) = item.get("plainLyrics").and_then(|v| v.as_str()) {
-                    if !plain.trim().is_empty() { best_plain = Some(plain.to_string()); }
-                }
-            }
-        }
-        if best_synced.is_some() { break; }
-    }
-    if let Some((_, lrc)) = best_synced { return Some((lrc, "LRCLIB (Fuzzy Matched)".into())); }
-    best_plain.map(|p| (p, "LRCLIB (Plain Fallback)".into()))
 }
 
 pub fn embed_lyrics_in_audio_file(path: &Path, lyrics_text: &str) -> Result<(), String> {
     let trimmed = lyrics_text.trim();
     if trimmed.is_empty() { return Err("Empty lyrics".into()); }
     if !path.is_file() { return Err("Audio file not found".into()); }
-    if crate::audio::dsd::is_dsd_path(path) { return Err("DSD container lyrics are cached offline in lyrics_cache.json".into()); }
+    if crate::audio::dsd::is_dsd_path(path) {
+        return Err("DSD lyrics cached in lyrics_cache.json".into());
+    }
     let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
     match ext.as_str() {
         "flac" => embed_flac_vorbis_lyrics(path, trimmed),
@@ -636,7 +1518,7 @@ fn embed_flac_vorbis_lyrics(path: &Path, lyrics: &str) -> Result<(), String> {
         pos += blen;
         if is_last { audio_start = pos; break; }
     }
-    let mut vendor = "ReChord-PC/1.16".to_string();
+    let mut vendor = "ReChord-PC/1.17".to_string();
     let mut comments: Vec<String> = Vec::new();
     for (btype, _, body) in &blocks {
         if *btype == 4 && body.len() >= 8 {

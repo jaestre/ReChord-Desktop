@@ -239,6 +239,7 @@ fn paint_wrapped_word_highlighted_line(
 pub struct FullscreenLyricsActions {
     pub exit_fullscreen: bool,
     pub open_lyrics_settings: bool,
+    pub refetch_lyrics: bool,
     pub toggle_play: bool,
     pub prev_track: bool,
     pub next_track: bool,
@@ -297,6 +298,11 @@ pub fn show_fullscreen_lyrics_stage(
 
     if lyrics.lines.is_empty() {
         r_ui.label(egui::RichText::new(if lyrics_loading { "Fetching lyrics..." } else { "No synced lyrics found for this track." }).size(24.0).color(Color32::from_white_alpha(150)));
+        if !lyrics_loading {
+            if r_ui.add(egui::Button::new("Refetch lyrics").corner_radius(CornerRadius::same(10))).clicked() {
+                actions.refetch_lyrics = true;
+            }
+        }
     } else {
         let active_idx = lyrics.active_line_index(position_ms, lyrics_offset_ms);
         egui::ScrollArea::vertical().id_salt("fullscreen_lyrics_scroll").auto_shrink([false, false]).show(&mut r_ui, |ui| {
