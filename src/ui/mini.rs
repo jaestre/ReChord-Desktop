@@ -914,7 +914,7 @@ impl Mini {
         // Named like a browser's picture in picture while it's one. Wayland lets no app put
         // itself above others: a KDE window rule for this title (and the app, BitChord) can.
         if video_active() {
-            ctx.send_viewport_cmd(ViewportCommand::Title(if to_mini { tr!("player-pip") } else { "BitChord" }.into()));
+            ctx.send_viewport_cmd(ViewportCommand::Title(if to_mini { tr!("player-pip") } else { "ReChord" }.into()));
         }
         let mut step = Step::Resize;
         if to_mini {

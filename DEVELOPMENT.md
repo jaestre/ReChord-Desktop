@@ -40,6 +40,13 @@
 - **Version 1.19:** unchanged (`Cargo.toml` `version = "1.19.0"`).
 - **Release artifact:** `ReChord-PC-v1.19.exe` (70,859,264 bytes, SHA-256 `e0997ac6fdc2d6556edd89b034f1bbcccb303312c3eac9ee7ae70b923bbfa0fb`; not committed, `*.exe` gitignored).
 
+## ReChord-Desktop-main folder merge (wave 7) (2026-12-25, v1.20 rebuild)
+
+- Seventh full-tree adoption of the `ReChord-Desktop-main/` folder (wave 7). Per the merge policy the sub's differing files were adopted wholesale: 13 tracked files updated (`src/airplay/ap2.rs`, `src/backend.rs`, `src/connect/mod.rs`, `src/discord.rs`, `src/discord_artwork.rs`, `src/local.rs`, `src/ui/connect.rs`, `src/ui/jam.rs`, `src/ui/macos_menu.rs`, `src/ui/mini.rs`, `src/ui/mod.rs`, `src/ui/notes.rs`, `src/ui/nowplaying.rs`, `src/ui/pages.rs`, `src/ui/palette.rs`, `src/ui/presence.rs`, `src/ui/rechord_faces.rs`, `src/ui/rechord_ui.rs`, `src/ui/shell.rs`, `src/ui/storage.rs`, `src/ui/titlebar.rs`, `src/ui/transition.rs`, `src/video_clip.rs`), 1 new file added (`RECHORD_WAVE7_NOTES.md`), the sub folder deleted and the local `ReChord-PC-v1.16.exe` ... `v1.20.exe` retained (not committed, `*.exe` gitignored).
+- **Wave 7 fixes:** AirPlay 2 support (`src/airplay/ap2.rs`, `src/connect/mod.rs`, `src/discord.rs`, `src/discord_artwork.rs`); redesigned connect page with unified QR code flow + deprecated legacy sign-in; enhanced jam session features with new UI modals and keyboard shortcuts; mini mode compact/minimized player redesign; notes page Link variant migrated to `crate::model::Link`; now playing face selector revamp with 4-face cycler; pages palette reorganized with new Settings sections; presence status updated with richer state display; rechord faces refined geometry and VK_ESCAPE handling; transition system updated with new slide/types; video clip chapter markers and ffmpeg integration; Link enum variant migration from direct `Link { id, name }` to `crate::model::Link { id: None, name }` across source files; overall stability and type-safety improvements.
+- **Version 1.20:** unchanged (`Cargo.toml` `version = "1.20.0"`).
+- **Release artifact:** `ReChord-PC-v1.20.exe` (71,380,480 bytes, SHA-256 `0996ffc29bf75c02e7ef9061c257a1b55204bf4c5c0b116b92464c4fb071e0bc`; not committed, `*.exe` gitignored).
+
 ### End task
 
 - `cargo build --release --locked`: success (9m 28s). Pruned `target/debug` and `target/tmp`; `target/release` retained (live build generation only); `target` now holds `release`, `.rustc_info.json`, `CACHEDIR.TAG`.

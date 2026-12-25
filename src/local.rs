@@ -283,6 +283,45 @@ pub fn format_sticker(id: &str) -> Option<crate::rechord_phase1::AudioFormatStic
 }
 
 /// Returns the cached `LocalMeta` for a single local track ID (for Now Playing specs & stickers).
+/// Updates editable display metadata for a local track and persists `local.json`.
+pub fn update_metadata(
+    id: &str,
+    title: String,
+    artist: String,
+    album: String,
+    album_artist: String,
+    genre: String,
+    year: String,
+) -> bool {
+    let mut updated = false;
+    {
+        let mut st = STATE.write().unwrap();
+        if let Some(e) = st.index.iter_mut().find(|e| e.track.id == id) {
+            let t = title.trim();
+            if !t.is_empty() {
+                e.track.title = t.to_owned();
+            }
+            let a = artist.trim();
+            e.track.artists = if a.is_empty() {
+                Vec::new()
+            } else {
+                vec![crate::model::Link { id: None, name: a.to_owned() }]
+            };
+            let al = album.trim();
+            e.track.album = (!al.is_empty()).then(|| crate::model::Link { id: None, name: al.to_owned() });
+            e.album_artist = album_artist.trim().to_owned();
+            e.genre = genre.trim().to_owned();
+            e.year = year.trim().to_owned();
+            updated = true;
+        }
+    }
+    if updated {
+        REVISED.fetch_add(1, Ordering::Relaxed);
+        write_index();
+    }
+    updated
+}
+
 pub fn meta_for(id: &str) -> Option<LocalMeta> {
     if !is_local(id) {
         return None;

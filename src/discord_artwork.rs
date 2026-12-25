@@ -70,7 +70,7 @@ impl Mode {
             Self::Off => "Off",
             Self::Album => "Album artwork",
             Self::Artist => "Artist artwork",
-            Self::Logo => "BitChord icon",
+            Self::Logo => "ReChord icon",
             Self::Status => "Playback status",
             Self::SpinAlbum => "Rotating album artwork",
             Self::SpinArtist => "Rotating artist artwork",

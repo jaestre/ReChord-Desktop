@@ -299,20 +299,15 @@ fn panel_motion(app: &App, ctx: &egui::Context, no_lyrics: bool) -> PanelMotion 
             if app.np_tab == NpTab::Lyrics && prev.is_some_and(|s| s.tab != NpTab::Lyrics) {
                 lyrics_open = true;
             }
+            // Always open the panel when the user explicitly picks Lyrics (shows loading spinner or
+            // "No lyrics found" + Retry instead of silently ignoring the click!).
             let want = match app.np_tab {
                 NpTab::Art => false,
                 NpTab::UpNext | NpTab::Comments => true,
                 NpTab::Lyrics => {
-                    let loaded_lyrics = if no_lyrics {
-                        Some(false)
-                    } else if app.lyrics.is_some() {
-                        Some(true)
-                    } else {
-                        None
-                    };
-                    let open = lyrics_panel_wanted(loaded_lyrics, lyrics_open);
-                    lyrics_open = open;
-                    open
+                    lyrics_open = true;
+                    let _ = (no_lyrics, lyrics_panel_wanted(Some(true), lyrics_open));
+                    true
                 }
             };
             let next = PanelState { pass, tab: app.np_tab, last_panel, lyrics_open, want };
@@ -517,7 +512,7 @@ fn body(app: &mut App, ui: &mut Ui, now: f64, flight: Option<Flight>) {
                 let x = ((w - 0.45) / 0.55).clamp(0.0, 1.0);
                 x * x * (3.0 - 2.0 * x)
             };
-            if vis <= 0.001 || (tab == NpTab::Lyrics && no_lyrics) {
+            if vis <= 0.001 {
                 continue;
             }
             let rise = if panel_tab == tab { 18.0 * (1.0 - vis) } else { 0.0 };
@@ -538,13 +533,20 @@ fn body(app: &mut App, ui: &mut Ui, now: f64, flight: Option<Flight>) {
         }
     }
 
-    // Render v1.18's proportionally scaled 8-button vertical glass side rail across ALL 4 faces
-    // (Poster, Vinyl, Tape Reel, Speaker) — strictly beside the hero stage, with ZERO redundant
-    // lower-right corner buttons in fullscreen Now Playing!
-    let show_rail = !narrow && !app.rechord.show_customize_modal && !app.rechord.show_share_clip_modal && !lyrics_only;
+    // ALWAYS keep the 8-button vertical glass side rail accessible across ALL 4 faces and window sizes
+    // (only stepped aside while a foreground modal is actively open over it!).
+    let show_rail = !app.rechord.show_customize_modal && !app.rechord.show_share_clip_modal;
     if show_rail {
-        let rail_y = (content.top() + (content.height() - 180.0) * 0.5).clamp(content.top() + 190.0 * ui_scale, content.bottom() - 220.0);
-        let rail_bounds = super::rechord_faces::paint_now_playing_side_rail(app, ui, rail_anchor_x, rail_y, &heard, playing(app), ui_scale);
+        let rail_scale = if narrow || lyrics_only { ui_scale.min(0.95) } else { ui_scale };
+        let rx = if narrow || lyrics_only {
+            area.right() - 28.0 * rail_scale
+        } else {
+            rail_anchor_x
+        };
+        let lo = content.top() + 175.0 * rail_scale;
+        let hi = (content.bottom() - 185.0 * rail_scale).max(lo + 1.0);
+        let rail_y = (content.top() + (content.height() - 160.0) * 0.5).clamp(lo, hi);
+        let rail_bounds = super::rechord_faces::paint_now_playing_side_rail(app, ui, rx, rail_y, &heard, playing(app), rail_scale);
         ui.ctx().data_mut(|d| d.insert_temp(egui::Id::new("np_rail_bounds"), rail_bounds));
     } else {
         ui.ctx().data_mut(|d| d.insert_temp(egui::Id::new("np_rail_bounds"), Rect::NOTHING));
@@ -1277,13 +1279,19 @@ fn cover_column(app: &mut App, ui: &mut Ui, col: Rect, track: &crate::model::Tra
     } else {
         drawn
     };
-    let (face_drawn, speaker_seek) = if !flying {
-        super::rechord_faces::paint_now_playing_face(app, ui, hero_stage, track, playing(app), stage_frac, stage_pos, stage_total, px)
+    let face_out = if !flying {
+        super::rechord_faces::paint_now_playing_face(app, ui, hero_stage, track, playing(app), stage_frac, px)
     } else {
-        (false, None)
+        super::rechord_faces::FaceSeekOutcome::default()
     };
-    if let Some(frac) = speaker_seek && stage_total > 0.0 {
-        app.actions.push(Action::Seek(frac * stage_total));
+    let face_drawn = face_out.drawn;
+    if stage_total > 0.0 {
+        if let Some(frac) = face_out.dragging_frac {
+            app.seek_drag = Some((frac * stage_total).clamp(0.0, stage_total));
+        } else if let Some(frac) = face_out.commit_frac {
+            app.seek_drag = None;
+            app.actions.push(Action::Seek((frac * stage_total).clamp(0.0, stage_total)));
+        }
     }
     if face_drawn {
         // ReChord Vinyl / Tape Reel / Speaker face rendered directly over the glass stage.
@@ -1318,8 +1326,10 @@ fn cover_column(app: &mut App, ui: &mut Ui, col: Rect, track: &crate::model::Tra
     ui.set_opacity(saved);
     // Stats for nerds, on the foot of the sleeve: what the decoder is being fed.
     nerd_stats(app, ui, art, round);
-    // The wheel over the cover sets the volume.
-    app.volume_wheel.cover(ui, art, round);
+    // The wheel over the cover sets the volume (skip while actively dragging a custom face seek control).
+    if face_out.dragging_frac.is_none() {
+        app.volume_wheel.cover(ui, art, round);
+    }
     // Title and artists: 17 semibold over 15 secondary, left-aligned to the art.
     let w = side;
     let x0 = art.left();
@@ -1514,7 +1524,7 @@ fn cover_column(app: &mut App, ui: &mut Ui, col: Rect, track: &crate::model::Tra
     let dx0 = art.center().x - dock_w * 0.5;
     let step_x = dock_w / 4.0;
     let shuffled = app.steered().map(|r| r.shuffle).unwrap_or_else(|| app.queue.shuffled());
-    let lyr_on = app.np_tab == NpTab::Lyrics && !no_lyrics;
+    let lyr_on = app.np_tab == NpTab::Lyrics;
     let q_on = app.np_tab == NpTab::UpNext;
     let (rep_ic, rep_on) = match app.queue.repeat {
         Repeat::Off => (super::rechord_faces::VecIcon::Repeat, false),
@@ -1541,7 +1551,17 @@ fn cover_column(app: &mut App, ui: &mut Ui, col: Rect, track: &crate::model::Tra
         let col = if on { accent } else { theme::lerp_color(Color32::from_white_alpha(180), Color32::WHITE, h) };
         super::rechord_faces::draw_vec_icon(ui.painter(), ic, r.center(), dock_icon_r, col);
         match i {
-            0 if resp.clicked() => app.np_tab = if lyr_on { NpTab::Art } else { NpTab::Lyrics },
+            0 if resp.clicked() => {
+                if lyr_on {
+                    app.np_tab = NpTab::Art;
+                } else {
+                    app.np_tab = NpTab::Lyrics;
+                    if app.lyrics.as_ref().is_none_or(|(id, _)| id != &track.id) || no_lyrics {
+                        app.lyrics = None;
+                        app.backend.request(crate::backend::Req::Lyrics(track.clone()));
+                    }
+                }
+            }
             1 if resp.clicked() => app.shuffle_toggle(),
             2 => super::pages::play_on_menu(app, &resp, 320.0),
             3 if resp.clicked() => app.repeat_toggle(),
@@ -1605,9 +1625,16 @@ fn lyrics_panel(app: &mut App, ui: &mut Ui, rect: Rect, now: f64, centered: bool
             synced(app, ui, panel, &id, lyrics, now, centered);
         }
     } else {
-        ui.add_space(rect.height() * 0.4);
+        ui.add_space(rect.height() * 0.36);
         ui.vertical_centered(|ui| {
             ui.label(egui::RichText::new("No lyrics found for this song").font(theme::semibold(20.0)).color(theme::text_dim()));
+            ui.add_space(12.0);
+            if widgets::pill(ui, "Retry lyrics lookup", Some(icon::SEARCH), false).clicked()
+                && let Some(cur) = app.current().cloned()
+            {
+                app.lyrics = None;
+                app.backend.request(crate::backend::Req::Lyrics(cur));
+            }
         });
     }
     app.lyrics = Some((id, set));

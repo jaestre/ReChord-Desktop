@@ -54,6 +54,47 @@ pub const VINYL_FINISH_NAMES: [&str; 16] = [
 
 pub const SPEAKER_FINISH_NAMES: [&str; 3] = ["Paper", "Woven", "Aluminum"];
 
+#[derive(Clone, Debug, Default)]
+pub struct LocalEditForm {
+    pub id: String,
+    pub path: PathBuf,
+    pub title: String,
+    pub artist: String,
+    pub album: String,
+    pub album_artist: String,
+    pub genre: String,
+    pub year: String,
+}
+
+pub const ALPHA_BUCKETS: [&str; 31] = [
+    "A", "B", "C", "D", "E", "F", "G", "H", "I", "J", "K", "L", "M",
+    "N", "O", "P", "Q", "R", "S", "T", "U", "V", "W", "X", "Y", "Z",
+    "É", "あ", "漢", "한", "#",
+];
+
+fn alpha_bucket_of(name: &str) -> &'static str {
+    let ch = match name.trim().chars().next() {
+        Some(c) => c,
+        None => return "#",
+    };
+    if ch.is_ascii_alphabetic() {
+        let idx = (ch.to_ascii_uppercase() as u8 - b'A') as usize;
+        return ALPHA_BUCKETS[idx.min(25)];
+    }
+    let cp = ch as u32;
+    if (0x3040..=0x30FF).contains(&cp) {
+        "あ"
+    } else if (0x4E00..=0x9FFF).contains(&cp) || (0x3400..=0x4DBF).contains(&cp) {
+        "漢"
+    } else if (0xAC00..=0xD7AF).contains(&cp) || (0x1100..=0x11FF).contains(&cp) {
+        "한"
+    } else if ch.is_alphabetic() {
+        "É"
+    } else {
+        "#"
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Default)]
 pub enum RecapPeriod {
     #[default]
@@ -165,6 +206,11 @@ pub struct ReChordState {
     pub server_search_busy: bool,
     pub server_search_results: Vec<crate::rechord_servers::ServerTrack>,
     pub server_search_rx: Arc<Mutex<Option<(String, Vec<crate::rechord_servers::ServerTrack>)>>>,
+    // Wave 7: Local Music right-click Edit/Properties modals + A-Z letter guide scroll jump
+    pub local_edit_modal: Option<LocalEditForm>,
+    pub local_props_modal: Option<crate::local::LocalMeta>,
+    pub local_scroll_to_row: Option<usize>,
+    pub local_active_bucket: Option<&'static str>,
 }
 
 impl Default for ReChordState {
@@ -252,6 +298,10 @@ impl Default for ReChordState {
             server_search_busy: false,
             server_search_results: Vec::new(),
             server_search_rx: Arc::new(Mutex::new(None)),
+            local_edit_modal: None,
+            local_props_modal: None,
+            local_scroll_to_row: None,
+            local_active_bucket: None,
         }
     }
 }
@@ -761,7 +811,11 @@ pub fn local_music_body(app: &mut App, ui: &mut Ui) {
         | LocalLibrarySection::RecentlyPlayed
         | LocalLibrarySection::MostPlayed => {
             let mut list: Vec<&crate::local::LocalMeta> = filtered;
+            let show_alpha = matches!(sec, LocalLibrarySection::Songs | LocalLibrarySection::HiRes);
             match sec {
+                LocalLibrarySection::Songs => {
+                    list.sort_by(|a, b| a.track.title.to_ascii_lowercase().cmp(&b.track.title.to_ascii_lowercase()));
+                }
                 LocalLibrarySection::HiRes => {
                     list.retain(|e| {
                         matches!(
@@ -769,6 +823,7 @@ pub fn local_music_body(app: &mut App, ui: &mut Ui) {
                             AudioFormatSticker::HiRes | AudioFormatSticker::Dsd
                         )
                     });
+                    list.sort_by(|a, b| a.track.title.to_ascii_lowercase().cmp(&b.track.title.to_ascii_lowercase()));
                 }
                 LocalLibrarySection::RecentlyAdded => list.sort_by(|a, b| b.added_epoch.cmp(&a.added_epoch)),
                 LocalLibrarySection::RecentlyPlayed => {
@@ -781,7 +836,7 @@ pub fn local_music_body(app: &mut App, ui: &mut Ui) {
                 }
                 _ => {}
             }
-            render_local_track_rows(app, ui, &list);
+            render_local_track_rows(app, ui, &list, show_alpha);
         }
         _ => {
             // Grouped category views: Artists, Albums (with sleeved vinyl option!), Album Artists, Genres, Years, Folders, Playlists
@@ -823,7 +878,7 @@ pub fn local_music_body(app: &mut App, ui: &mut Ui) {
                 if let Some(items) = groups.get(&selected) {
                     ui.label(RichText::new(format!("{selected} ({} tracks)", items.len())).font(theme::bold(16.0)).color(theme::text()));
                     ui.add_space(6.0);
-                    render_local_track_rows(app, ui, items);
+                    render_local_track_rows(app, ui, items, false);
                     return;
                 }
             }
@@ -896,58 +951,188 @@ pub fn local_music_body(app: &mut App, ui: &mut Ui) {
     }
 }
 
-fn render_local_track_rows(app: &mut App, ui: &mut Ui, list: &[&crate::local::LocalMeta]) {
-    let tracks_all: Vec<Track> = list.iter().map(|e| e.track.clone()).collect();
-    for (idx, meta) in list.iter().enumerate().take(400) {
-        let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 52.0), Sense::click());
-        let bg = if resp.hovered() { theme::glass(0.11) } else { theme::glass(0.03) };
-        ui.painter().rect_filled(rect, CornerRadius::same(8), bg);
-        let art = Rect::from_min_size(pos2(rect.left() + 8.0, rect.top() + 6.0), vec2(40.0, 40.0));
-        widgets::paint_cover(ui, art, &meta.track.thumbs, 6.0, 1.0);
-        ui.painter().text(
-            pos2(art.right() + 12.0, rect.top() + 10.0),
-            Align2::LEFT_TOP,
-            &meta.track.title,
-            theme::semibold(13.5),
-            theme::text(),
-        );
-        let sub = format!(
-            "{} · {} · {}{}",
-            meta.track.artist_line(),
-            meta.format_ext,
-            if meta.sample_rate > 0 { format!("{:.1} kHz", meta.sample_rate as f32 / 1000.0) } else { String::new() },
-            meta.bit_depth.map(|b| format!(" / {b}-bit")).unwrap_or_default()
-        );
-        ui.painter().text(
-            pos2(art.right() + 12.0, rect.top() + 29.0),
-            Align2::LEFT_TOP,
-            sub,
-            theme::regular(11.5),
-            theme::text_dim(),
-        );
-        // Aspect-ratio-locked Format sticker (DSD / Hi-Res / Lossless / Lossy) on right side
-        let sticker = crate::rechord_phase1::classify_format_sticker(&meta.format_ext, meta.sample_rate, meta.bit_depth);
-        let badge_rect = Rect::from_center_size(pos2(rect.right() - 82.0, rect.center().y), vec2(36.0, 24.0));
-        paint_format_sticker(ui, badge_rect, sticker);
+/// Virtualized Local Music track list with full right-click file menu (`Edit information`,
+/// `Properties`, `See Artist`, `Go to file`, `Play next`, `Add to queue`) AND v1.18's right-edge
+/// vertical alphabet letter guide (`A–Z É あ 漢 한 #`)!
+fn render_local_track_rows(app: &mut App, ui: &mut Ui, list: &[&crate::local::LocalMeta], show_alpha: bool) {
+    if list.is_empty() {
+        ui.label(RichText::new("No matching local tracks.").color(theme::text_dim()));
+        return;
+    }
 
-        if let Some(d) = meta.track.duration {
-            ui.painter().text(
-                pos2(rect.right() - 14.0, rect.center().y),
-                Align2::RIGHT_CENTER,
-                format!("{}:{:02}", d / 60, d % 60),
-                theme::regular(12.0),
-                theme::text_dim(),
+    let mut bucket_first: HashMap<&'static str, usize> = HashMap::new();
+    if show_alpha {
+        for (i, m) in list.iter().enumerate() {
+            bucket_first.entry(alpha_bucket_of(&m.track.title)).or_insert(i);
+        }
+    }
+
+    let rail_w = if show_alpha { 26.0 } else { 0.0 };
+    let avail = ui.available_rect_before_wrap();
+    let list_h = avail.height().max(420.0);
+    let list_w = (avail.width() - rail_w - if show_alpha { 6.0 } else { 0.0 }).max(240.0);
+    let (stage_rect, _) = ui.allocate_exact_size(vec2(avail.width(), list_h), Sense::hover());
+
+    // 1. Right-side v1.18 interactive vertical alphabet letter guide (`A..Z É あ 漢 한 #`)
+    if show_alpha {
+        let rail_r = Rect::from_min_size(pos2(stage_rect.right() - rail_w, stage_rect.top()), vec2(rail_w, list_h));
+        let rail_resp = ui
+            .interact(rail_r, egui::Id::new("rechord-local-alpha-rail"), Sense::click_and_drag())
+            .on_hover_cursor(egui::CursorIcon::PointingHand);
+        let step_h = (list_h / ALPHA_BUCKETS.len() as f32).max(12.0);
+        let accent = app.accent_color();
+        if (rail_resp.clicked() || rail_resp.dragged())
+            && let Some(ptr) = rail_resp.interact_pointer_pos()
+        {
+            let bidx = (((ptr.y - rail_r.top()) / step_h).floor() as usize).min(ALPHA_BUCKETS.len() - 1);
+            let target_bucket = ALPHA_BUCKETS[bidx];
+            app.rechord.local_active_bucket = Some(target_bucket);
+            if let Some(&row_i) = bucket_first.get(target_bucket) {
+                app.rechord.local_scroll_to_row = Some(row_i);
+            } else {
+                for next_b in &ALPHA_BUCKETS[bidx..] {
+                    if let Some(&row_i) = bucket_first.get(next_b) {
+                        app.rechord.local_scroll_to_row = Some(row_i);
+                        break;
+                    }
+                }
+            }
+        }
+        let p = ui.painter();
+        for (i, &lbl) in ALPHA_BUCKETS.iter().enumerate() {
+            let cy = rail_r.top() + (i as f32 + 0.5) * step_h;
+            let has_items = bucket_first.contains_key(lbl);
+            let is_active = app.rechord.local_active_bucket == Some(lbl);
+            let col = if is_active {
+                accent
+            } else if has_items {
+                theme::text_dim()
+            } else {
+                theme::with_alpha(theme::text_dim(), 0.28)
+            };
+            p.text(
+                pos2(rail_r.center().x, cy),
+                Align2::CENTER_CENTER,
+                lbl,
+                theme::semibold((step_h * 0.62).clamp(9.5, 12.5)),
+                col,
             );
         }
-        if resp.clicked() {
-            app.actions.push(Action::Play(tracks_all.clone(), idx));
+    }
+
+    // 2. Virtualized 60fps ScrollArea for all 5,500+ tracks (zero 400-track cap!)
+    let row_h = 55.0f32;
+    let list_rect = Rect::from_min_size(stage_rect.min, vec2(list_w, list_h));
+    let mut lui = ui.new_child(egui::UiBuilder::new().max_rect(list_rect).layout(egui::Layout::top_down(egui::Align::Min)));
+    lui.set_clip_rect(list_rect);
+
+    let mut sa = egui::ScrollArea::vertical()
+        .id_salt(("rechord-local-tracks-virt", app.rechord.local_section as u8, app.rechord.local_selected_group.as_deref().unwrap_or("")))
+        .auto_shrink([false, false]);
+    if let Some(target_row) = app.rechord.local_scroll_to_row.take() {
+        sa = sa.vertical_scroll_offset(target_row as f32 * row_h);
+    }
+
+    sa.show_rows(&mut lui, row_h, list.len(), |ui, row_range| {
+        if show_alpha
+            && let Some(first) = list.get(row_range.start)
+        {
+            app.rechord.local_active_bucket = Some(alpha_bucket_of(&first.track.title));
         }
-        ui.add_space(3.0);
-    }
-    if list.len() > 400 {
-        ui.add_space(6.0);
-        ui.label(RichText::new(format!("Showing first 400 of {} matching tracks — narrow with Filter above.", list.len())).color(theme::text_dim()));
-    }
+        for idx in row_range {
+            let meta = list[idx];
+            let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 52.0), Sense::click());
+            let bg = if resp.hovered() { theme::glass(0.11) } else { theme::glass(0.03) };
+            ui.painter().rect_filled(rect, CornerRadius::same(8), bg);
+            let art = Rect::from_min_size(pos2(rect.left() + 8.0, rect.top() + 6.0), vec2(40.0, 40.0));
+            widgets::paint_cover(ui, art, &meta.track.thumbs, 6.0, 1.0);
+            let text_max_w = (rect.width() - 180.0).max(80.0);
+            widgets::text_at(
+                ui,
+                pos2(art.right() + 12.0, rect.top() + 10.0),
+                &meta.track.title,
+                theme::semibold(13.5),
+                theme::text(),
+                text_max_w,
+            );
+            let sub = format!(
+                "{} · {} · {}{}",
+                meta.track.artist_line(),
+                meta.format_ext,
+                if meta.sample_rate > 0 { format!("{:.1} kHz", meta.sample_rate as f32 / 1000.0) } else { String::new() },
+                meta.bit_depth.map(|b| format!(" / {b}-bit")).unwrap_or_default()
+            );
+            widgets::text_at(
+                ui,
+                pos2(art.right() + 12.0, rect.top() + 29.0),
+                &sub,
+                theme::regular(11.5),
+                theme::text_dim(),
+                text_max_w,
+            );
+
+            let sticker = crate::rechord_phase1::classify_format_sticker(&meta.format_ext, meta.sample_rate, meta.bit_depth);
+            let badge_rect = Rect::from_center_size(pos2(rect.right() - 82.0, rect.center().y), vec2(36.0, 24.0));
+            paint_format_sticker(ui, badge_rect, sticker);
+
+            if let Some(d) = meta.track.duration {
+                ui.painter().text(
+                    pos2(rect.right() - 14.0, rect.center().y),
+                    Align2::RIGHT_CENTER,
+                    format!("{}:{:02}", d / 60, d % 60),
+                    theme::regular(12.0),
+                    theme::text_dim(),
+                );
+            }
+
+            if resp.clicked() {
+                let tracks_all: Vec<Track> = list.iter().map(|e| e.track.clone()).collect();
+                app.actions.push(Action::Play(tracks_all, idx));
+            }
+
+            // Full v1.18 right-click file context menu (`Edit information`, `Properties`, `See Artist`, `Go to file`)!
+            glass::popup(widgets::right_click_menu(&resp).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside), |ui| {
+                ui.set_min_width(196.0);
+                if widgets::menu_action(ui, Some(theme::icon::SPARKLES), "Edit information") {
+                    app.rechord.local_edit_modal = Some(LocalEditForm {
+                        id: meta.track.id.clone(),
+                        path: meta.path.clone(),
+                        title: meta.track.title.clone(),
+                        artist: meta.track.artist_line(),
+                        album: meta.track.album.as_ref().map(|a| a.name.clone()).unwrap_or_default(),
+                        album_artist: meta.album_artist.clone(),
+                        genre: meta.genre.clone(),
+                        year: meta.year.clone(),
+                    });
+                    ui.close();
+                }
+                if widgets::menu_action(ui, Some(theme::icon::MUSIC), "Properties") {
+                    app.rechord.local_props_modal = Some(meta.clone());
+                    ui.close();
+                }
+                if widgets::menu_action(ui, Some(theme::icon::CIRCLE_USER), "See Artist") {
+                    let artist = meta.track.artist_line();
+                    app.rechord.local_section = LocalLibrarySection::Artists;
+                    app.rechord.local_selected_group = Some(if artist.is_empty() { "Unknown Artist".into() } else { artist });
+                    ui.close();
+                }
+                if widgets::menu_action(ui, Some(theme::icon::FOLDER_OPEN), "Go to file") {
+                    crate::downloads::show_file(&meta.path);
+                    ui.close();
+                }
+                ui.separator();
+                if widgets::menu_action(ui, Some(theme::icon::SKIP_FORWARD), "Play next") {
+                    app.actions.push(Action::PlayNext(meta.track.clone()));
+                    ui.close();
+                }
+                if widgets::menu_action(ui, Some(theme::icon::LIST_PLUS), "Add to queue") {
+                    app.actions.push(Action::Enqueue(meta.track.clone()));
+                    ui.close();
+                }
+            });
+            ui.add_space(3.0);
+        }
+    });
 }
 
 /// Your Listening Experience & ReChord Recap page (#4, #13, #17).
@@ -1179,105 +1364,266 @@ pub fn modals(app: &mut App, ctx: &egui::Context) {
     super::rechord_faces::show_appearance_modal(app, ctx);
     super::rechord_replay::show_replay_story_modal(app, ctx);
 
+    // Unified Foreground Share Clip modal — NEVER drops behind Now Playing (`Order::Middle`) and
+    // NEVER gets stuck open hiding the 8-button side rail!
     if app.rechord.show_share_clip_modal {
-        let mut open = true;
-        let current = app.current().cloned();
-        egui::Window::new("Share 15-Second Audio Clip")
-            .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
-            .collapsible(false)
-            .resizable(false)
-            .open(&mut open)
-            .show(ctx, |ui| {
-                ui.set_min_width(400.0);
-                let Some(track) = current else {
-                    ui.label("Play a song first to clip 15 seconds.");
-                    return;
-                };
-                let face = app.rechord.active_face;
-                let photo = app.rechord.face_config.enabled && face.supports_photorealistic();
-                ui.label(RichText::new(format!("{} — {}", track.title, track.artist_line())).strong());
-                ui.label(
-                    RichText::new(format!(
-                        "Active Player Face: {}{}",
-                        face.label(),
-                        if photo { " (Photorealistic)" } else { "" }
-                    ))
-                    .color(theme::text_dim()),
-                );
-                ui.add_space(8.0);
-                let max_start = track.duration.unwrap_or(180).saturating_sub(15) as f32;
-                ui.horizontal(|ui| {
-                    ui.label("Clip start (s):");
-                    ui.add(egui::Slider::new(&mut app.rechord.share_start_secs, 0.0..=max_start.max(1.0)));
-                });
-                ui.add_space(10.0);
-                let busy = app.rechord.share_busy;
-                if ui.add_enabled(!busy, egui::Button::new(if busy { "Rendering 1080×1920 15s MP4…" } else { "Export 15s 9:16 Story Clip (MP4)" })).clicked() {
-                    let src_audio = crate::local::path(&track.id)
-                        .or_else(|| crate::downloads::file_for(&track))
-                        .or_else(|| crate::rechord_addons::cached_addon_path(app.backend.data_dir(), &track.id));
-                    if let Some(src_path) = src_audio {
-                        if let Some(ffmpeg) = resolve_bundled_tool("ffmpeg", app.backend.data_dir()) {
-                            let accent = app.accent_color();
-                            let vinyl_base = super::rechord_faces::resolve_vinyl_base_rgb(
-                                app.rechord.vinyl_color_mode,
-                                accent,
-                                app.rechord.vinyl_custom_rgb,
-                            );
-                            let speaker_base = super::rechord_faces::resolve_speaker_base_rgb(
-                                app.rechord.speaker_color_mode,
-                                accent,
-                                app.rechord.speaker_custom_rgb,
-                            );
-                            let badge_txt = if photo && face.supports_photorealistic() {
-                                format!("{} · Photorealistic", face.label())
-                            } else {
-                                face.label().to_owned()
-                            };
-                            let text_sprites = crate::video_clip::PreRenderedTextSprites {
-                                badge_img: crate::video_clip::rasterize_text_sprite(ui.ctx(), &badge_txt, theme::semibold(28.0), 420.0, Color32::WHITE),
-                                title_img: crate::video_clip::rasterize_text_sprite(ui.ctx(), &track.title, theme::bold(52.0), 920.0, Color32::WHITE),
-                                artist_img: crate::video_clip::rasterize_text_sprite(ui.ctx(), &track.artist_line(), theme::regular(34.0), 920.0, Color32::from_white_alpha(220)),
-                                brand_img: crate::video_clip::rasterize_text_sprite(ui.ctx(), "ReChord", theme::bold(34.0), 260.0, Color32::from_white_alpha(230)),
-                            };
-                            let spec = crate::video_clip::StoryClipSpec {
-                                source_audio: src_path,
-                                cover_path: crate::local::cover_file(&track.id),
-                                cover_url: track.thumbs.last().map(|t| t.url.clone()),
-                                output_dir: crate::downloads::folder(),
-                                start_secs: app.rechord.share_start_secs as f64,
-                                face,
-                                photorealistic: photo,
-                                vinyl_finish: app.rechord.face_config.vinyl_finish_index,
-                                vinyl_base_rgb: vinyl_base,
-                                cassette_full_art: app.rechord.cassette_full_art,
-                                cassette_brown_tape: app.rechord.cassette_brown_tape,
-                                speaker_finish: app.rechord.face_config.speaker_cone_finish_index,
-                                speaker_base_rgb: speaker_base,
-                                speaker_color_mode: app.rechord.speaker_color_mode,
-                                title: track.title.clone(),
-                                artist: track.artist_line(),
-                                accent_rgb: [accent.r(), accent.g(), accent.b()],
-                                text_sprites,
-                            };
-                            app.rechord.share_busy = true;
-                            let slot = app.rechord.share_status.clone();
-                            let ctx = ui.ctx().clone();
-                            std::thread::spawn(move || {
-                                let out = crate::video_clip::export_story_snippet_mp4(&spec, &ffmpeg);
-                                *slot.lock().unwrap() = Some(out);
-                                ctx.request_repaint();
-                            });
-                        } else {
-                            app.toast("FFmpeg not found in bin\\ or PATH — required for 15s 9:16 MP4 export.".to_owned());
-                        }
-                    } else {
-                        app.toast("Play a Local, Downloaded, or Add-on track to export its 15s 9:16 Story Clip.".to_owned());
-                    }
-                }
-            });
-        if !open {
+        if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
             app.rechord.show_share_clip_modal = false;
+        } else {
+            let current = app.current().cloned();
+            let area_id = egui::Id::new("rechord_share_clip_fg");
+            ctx.move_to_top(egui::LayerId::new(egui::Order::Foreground, area_id));
+            egui::Area::new(area_id)
+                .order(egui::Order::Foreground)
+                .fixed_pos(Pos2::ZERO)
+                .constrain(false)
+                .show(ctx, |ui| {
+                    let screen = ctx.viewport_rect();
+                    let card_w = 440.0_f32.min(screen.width() - 32.0);
+                    let card_h = 264.0_f32;
+                    let card_rect = Rect::from_center_size(screen.center(), vec2(card_w, card_h));
+                    let scrim = ui.allocate_rect(screen, Sense::click());
+                    ui.painter().rect_filled(screen, 0.0, Color32::from_black_alpha(150));
+                    if scrim.clicked() && scrim.interact_pointer_pos().is_none_or(|p| !card_rect.contains(p)) {
+                        app.rechord.show_share_clip_modal = false;
+                        return;
+                    }
+                    ui.painter().rect_filled(card_rect, CornerRadius::same(16), Color32::from_rgba_unmultiplied(22, 25, 34, 252));
+                    ui.painter().rect_stroke(card_rect, CornerRadius::same(16), Stroke::new(1.0, Color32::from_white_alpha(44)), egui::StrokeKind::Inside);
+                    let inner = card_rect.shrink(18.0);
+                    let mut cui = ui.new_child(egui::UiBuilder::new().max_rect(inner).layout(egui::Layout::top_down(egui::Align::Min)));
+                    cui.horizontal(|ui| {
+                        ui.label(RichText::new("Share 15-Second Story Clip").font(theme::semibold(18.0)).color(Color32::WHITE));
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if widgets::pill(ui, "Close", None, false).clicked() {
+                                app.rechord.show_share_clip_modal = false;
+                            }
+                        });
+                    });
+                    cui.add_space(10.0);
+                    let Some(track) = current else {
+                        cui.label("Play a song first to clip 15 seconds.");
+                        return;
+                    };
+                    let face = app.rechord.active_face;
+                    cui.label(RichText::new(format!("{} — {}", track.title, track.artist_line())).strong().color(Color32::WHITE));
+                    cui.add_space(4.0);
+                    cui.horizontal(|ui| {
+                        ui.label(RichText::new(format!("Active Face: {}", face.label())).color(theme::text_dim()));
+                        if face.supports_photorealistic() {
+                            ui.add_space(10.0);
+                            ui.checkbox(&mut app.rechord.face_config.enabled, "Photorealistic assets");
+                        }
+                    });
+                    let photo = app.rechord.face_config.enabled && face.supports_photorealistic();
+                    cui.add_space(10.0);
+                    let max_start = track.duration.unwrap_or(180).saturating_sub(15) as f32;
+                    cui.horizontal(|ui| {
+                        ui.label("Clip start (s):");
+                        ui.add(egui::Slider::new(&mut app.rechord.share_start_secs, 0.0..=max_start.max(1.0)));
+                    });
+                    cui.add_space(14.0);
+                    let busy = app.rechord.share_busy;
+                    if cui.add_enabled(!busy, egui::Button::new(if busy { "Rendering 1080×1920 15s MP4…" } else { "Export 15s 9:16 Story Clip (MP4)" })).clicked() {
+                        let src_audio = crate::local::path(&track.id)
+                            .or_else(|| crate::downloads::file_for(&track))
+                            .or_else(|| crate::rechord_addons::cached_addon_path(app.backend.data_dir(), &track.id));
+                        if let Some(src_path) = src_audio {
+                            if let Some(ffmpeg) = resolve_bundled_tool("ffmpeg", app.backend.data_dir()) {
+                                let accent = app.accent_color();
+                                let vinyl_base = super::rechord_faces::resolve_vinyl_base_rgb(
+                                    app.rechord.vinyl_color_mode,
+                                    accent,
+                                    app.rechord.vinyl_custom_rgb,
+                                );
+                                let speaker_base = super::rechord_faces::resolve_speaker_base_rgb(
+                                    app.rechord.speaker_color_mode,
+                                    accent,
+                                    app.rechord.speaker_custom_rgb,
+                                );
+                                let badge_txt = if photo {
+                                    format!("{} · Photorealistic", face.label())
+                                } else {
+                                    face.label().to_owned()
+                                };
+                                let text_sprites = crate::video_clip::PreRenderedTextSprites {
+                                    badge_img: crate::video_clip::rasterize_text_sprite(cui.ctx(), &badge_txt, theme::semibold(28.0), 420.0, Color32::WHITE),
+                                    title_img: crate::video_clip::rasterize_text_sprite(cui.ctx(), &track.title, theme::bold(52.0), 920.0, Color32::WHITE),
+                                    artist_img: crate::video_clip::rasterize_text_sprite(cui.ctx(), &track.artist_line(), theme::regular(34.0), 920.0, Color32::from_white_alpha(220)),
+                                    brand_img: crate::video_clip::rasterize_text_sprite(cui.ctx(), "ReChord", theme::bold(34.0), 260.0, Color32::from_white_alpha(230)),
+                                };
+                                let spec = crate::video_clip::StoryClipSpec {
+                                    source_audio: src_path,
+                                    cover_path: crate::local::cover_file(&track.id),
+                                    cover_url: track.thumbs.last().map(|t| t.url.clone()),
+                                    output_dir: crate::downloads::folder(),
+                                    start_secs: app.rechord.share_start_secs as f64,
+                                    face,
+                                    photorealistic: photo,
+                                    vinyl_finish: app.rechord.face_config.vinyl_finish_index,
+                                    vinyl_base_rgb: vinyl_base,
+                                    cassette_full_art: app.rechord.cassette_full_art,
+                                    cassette_brown_tape: app.rechord.cassette_brown_tape,
+                                    speaker_finish: app.rechord.face_config.speaker_cone_finish_index,
+                                    speaker_base_rgb: speaker_base,
+                                    speaker_color_mode: app.rechord.speaker_color_mode,
+                                    title: track.title.clone(),
+                                    artist: track.artist_line(),
+                                    accent_rgb: [accent.r(), accent.g(), accent.b()],
+                                    text_sprites,
+                                };
+                                app.rechord.share_busy = true;
+                                app.rechord.show_share_clip_modal = false;
+                                app.toast("Rendering 15s 9:16 Story Clip in background…".to_owned());
+                                let slot = app.rechord.share_status.clone();
+                                let ctx_c = cui.ctx().clone();
+                                std::thread::spawn(move || {
+                                    let out = crate::video_clip::export_story_snippet_mp4(&spec, &ffmpeg);
+                                    *slot.lock().unwrap() = Some(out);
+                                    ctx_c.request_repaint();
+                                });
+                            } else {
+                                app.toast("FFmpeg not found in bin\\ or PATH — required for 15s 9:16 MP4 export.".to_owned());
+                            }
+                        } else {
+                            app.toast("Play a Local, Downloaded, or Add-on track to export its 15s 9:16 Story Clip.".to_owned());
+                        }
+                    }
+                });
+        }
+    }
+
+    // Foreground Right-Click Modal 1: Edit information (local track tags)
+    if app.rechord.local_edit_modal.is_some() {
+        if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+            app.rechord.local_edit_modal = None;
+        } else {
+            let area_id = egui::Id::new("rechord_local_edit_fg");
+            ctx.move_to_top(egui::LayerId::new(egui::Order::Foreground, area_id));
+            let mut close = false;
+            let mut save = false;
+            egui::Area::new(area_id)
+                .order(egui::Order::Foreground)
+                .fixed_pos(Pos2::ZERO)
+                .constrain(false)
+                .show(ctx, |ui| {
+                    let screen = ctx.viewport_rect();
+                    let card_rect = Rect::from_center_size(screen.center(), vec2(440.0_f32.min(screen.width() - 32.0), 360.0));
+                    let scrim = ui.allocate_rect(screen, Sense::click());
+                    ui.painter().rect_filled(screen, 0.0, Color32::from_black_alpha(150));
+                    if scrim.clicked() && scrim.interact_pointer_pos().is_none_or(|p| !card_rect.contains(p)) {
+                        close = true;
+                        return;
+                    }
+                    ui.painter().rect_filled(card_rect, CornerRadius::same(16), Color32::from_rgba_unmultiplied(22, 25, 34, 252));
+                    ui.painter().rect_stroke(card_rect, CornerRadius::same(16), Stroke::new(1.0, Color32::from_white_alpha(44)), egui::StrokeKind::Inside);
+                    let inner = card_rect.shrink(18.0);
+                    let mut cui = ui.new_child(egui::UiBuilder::new().max_rect(inner).layout(egui::Layout::top_down(egui::Align::Min)));
+                    cui.label(RichText::new("Edit information").font(theme::semibold(18.0)).color(Color32::WHITE));
+                    cui.add_space(10.0);
+                    if let Some(form) = &mut app.rechord.local_edit_modal {
+                        for (lbl, val) in [
+                            ("Title", &mut form.title),
+                            ("Artist", &mut form.artist),
+                            ("Album", &mut form.album),
+                            ("Album Artist", &mut form.album_artist),
+                            ("Genre", &mut form.genre),
+                            ("Year", &mut form.year),
+                        ] {
+                            cui.horizontal(|ui| {
+                                ui.add_sized(vec2(96.0, 24.0), egui::Label::new(RichText::new(lbl).color(theme::text_dim())));
+                                ui.add(egui::TextEdit::singleline(val).desired_width(290.0));
+                            });
+                            cui.add_space(6.0);
+                        }
+                    }
+                    cui.add_space(10.0);
+                    cui.horizontal(|ui| {
+                        if widgets::pill(ui, "Save", None, true).clicked() {
+                            save = true;
+                        }
+                        if widgets::pill(ui, "Cancel", None, false).clicked() {
+                            close = true;
+                        }
+                    });
+                });
+            if save
+                && let Some(f) = app.rechord.local_edit_modal.take()
+            {
+                crate::local::update_metadata(&f.id, f.title, f.artist, f.album, f.album_artist, f.genre, f.year);
+                app.read_local();
+                app.toast("Track information updated.".to_owned());
+            } else if close {
+                app.rechord.local_edit_modal = None;
+            }
+        }
+    }
+
+    // Foreground Right-Click Modal 2: File Properties
+    if let Some(meta) = app.rechord.local_props_modal.clone() {
+        if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+            app.rechord.local_props_modal = None;
+        } else {
+            let area_id = egui::Id::new("rechord_local_props_fg");
+            ctx.move_to_top(egui::LayerId::new(egui::Order::Foreground, area_id));
+            let mut close = false;
+            egui::Area::new(area_id)
+                .order(egui::Order::Foreground)
+                .fixed_pos(Pos2::ZERO)
+                .constrain(false)
+                .show(ctx, |ui| {
+                    let screen = ctx.viewport_rect();
+                    let card_rect = Rect::from_center_size(screen.center(), vec2(480.0_f32.min(screen.width() - 32.0), 340.0));
+                    let scrim = ui.allocate_rect(screen, Sense::click());
+                    ui.painter().rect_filled(screen, 0.0, Color32::from_black_alpha(150));
+                    if scrim.clicked() && scrim.interact_pointer_pos().is_none_or(|p| !card_rect.contains(p)) {
+                        close = true;
+                        return;
+                    }
+                    ui.painter().rect_filled(card_rect, CornerRadius::same(16), Color32::from_rgba_unmultiplied(22, 25, 34, 252));
+                    ui.painter().rect_stroke(card_rect, CornerRadius::same(16), Stroke::new(1.0, Color32::from_white_alpha(44)), egui::StrokeKind::Inside);
+                    let inner = card_rect.shrink(18.0);
+                    let mut cui = ui.new_child(egui::UiBuilder::new().max_rect(inner).layout(egui::Layout::top_down(egui::Align::Min)));
+                    cui.horizontal(|ui| {
+                        ui.label(RichText::new("Properties").font(theme::semibold(18.0)).color(Color32::WHITE));
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if widgets::pill(ui, "Close", None, false).clicked() {
+                                close = true;
+                            }
+                        });
+                    });
+                    cui.add_space(10.0);
+                    let size_str = std::fs::metadata(&meta.path)
+                        .map(|m| format!("{:.2} MB ({} bytes)", m.len() as f64 / (1024.0 * 1024.0), m.len()))
+                        .unwrap_or_else(|_| "Unavailable".into());
+                    let dur_str = meta.track.duration.map(|d| format!("{}:{:02}", d / 60, d % 60)).unwrap_or_else(|| "—".into());
+                    let rate_str = if meta.sample_rate > 0 { format!("{:.1} kHz", meta.sample_rate as f64 / 1000.0) } else { "—".into() };
+                    let depth_str = meta.bit_depth.map(|b| format!("{b}-bit")).unwrap_or_else(|| "—".into());
+                    let rows = [
+                        ("Title", meta.track.title.clone()),
+                        ("Artist", meta.track.artist_line()),
+                        ("Album", meta.track.album.as_ref().map(|a| a.name.clone()).unwrap_or_else(|| "—".into())),
+                        ("Format", format!("{} · {} / {}", meta.format_ext, rate_str, depth_str)),
+                        ("Duration", dur_str),
+                        ("File size", size_str),
+                        ("Plays", meta.play_count.to_string()),
+                        ("Location", meta.path.display().to_string()),
+                    ];
+                    for (k, v) in rows {
+                        cui.horizontal(|ui| {
+                            ui.add_sized(vec2(88.0, 20.0), egui::Label::new(RichText::new(k).color(theme::text_dim())));
+                            ui.add(egui::Label::new(RichText::new(v).color(Color32::WHITE)).wrap());
+                        });
+                        cui.add_space(3.0);
+                    }
+                    cui.add_space(10.0);
+                    if widgets::pill(ui, "Go to file", Some(theme::icon::FOLDER_OPEN), false).clicked() {
+                        crate::downloads::show_file(&meta.path);
+                    }
+                });
+            if close {
+                app.rechord.local_props_modal = None;
+            }
         }
     }
 }

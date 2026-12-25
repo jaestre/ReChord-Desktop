@@ -77,7 +77,6 @@ const SPEAKER_ARC_FRACTION: f32 = 0.902;
 const SPEAKER_SURROUND_OUTER: f32 = 0.858;
 const SPEAKER_CONE_FRACTION: f32 = 0.720;
 const SPEAKER_CAP_FRACTION: f32 = 0.330;
-const SPEAKER_BEZEL_MULT: f32 = 1.08;
 const CONE_TRAVEL: f32 = 0.070;
 const SCREEN_TRAVEL: f32 = 0.045;
 
@@ -311,15 +310,27 @@ pub fn resolve_vinyl_base_rgb(color_mode: usize, accent: Color32, custom: [u8; 3
     }
 }
 
+/// Seek gesture outcome returned by interactive Vinyl tonearm, Tape Reel spool, and Speaker arc.
+#[derive(Clone, Copy, Default)]
+pub struct FaceSeekOutcome {
+    pub drawn: bool,
+    pub dragging_frac: Option<f32>,
+    pub commit_frac: Option<f32>,
+}
+
 pub fn resolve_speaker_base_rgb(color_mode: usize, accent: Color32, custom: [u8; 3]) -> [u8; 3] {
     match color_mode {
-        0 => [92, 96, 106],
+        0 => [82, 86, 96],
         1 => [
-            ((accent.r() as f32 * 0.74) + 44.0).clamp(52.0, 226.0) as u8,
-            ((accent.g() as f32 * 0.74) + 52.0).clamp(58.0, 228.0) as u8,
-            ((accent.b() as f32 * 0.80) + 60.0).clamp(66.0, 238.0) as u8,
+            ((accent.r() as f32 * 0.62) + 32.0).clamp(42.0, 178.0) as u8,
+            ((accent.g() as f32 * 0.62) + 36.0).clamp(46.0, 182.0) as u8,
+            ((accent.b() as f32 * 0.68) + 44.0).clamp(54.0, 196.0) as u8,
         ],
-        _ => custom,
+        _ => [
+            (custom[0] as f32 * 0.85).clamp(32.0, 200.0) as u8,
+            (custom[1] as f32 * 0.85).clamp(32.0, 200.0) as u8,
+            (custom[2] as f32 * 0.85).clamp(32.0, 200.0) as u8,
+        ],
     }
 }
 
@@ -633,12 +644,12 @@ pub fn generate_speaker_cone_rgba(finish_idx: usize, base_rgb: [u8; 3], dim: usi
                     ]
                 }
                 _ => {
-                    // Brushed aluminum: strong twin anisotropic metallic lobes + fine concentric lathe lines
-                    let lobe1 = (ang * 2.0 - 0.785).cos().abs().powf(1.9) * 0.42;
-                    let lobe2 = (ang * 2.0 + 0.785).cos().abs().powf(3.2) * 0.16;
-                    let lathe = (r * 72.0 * TAU).sin() * 0.025;
-                    let shade = (1.0 - center_ao - outer_ao + lathe + ridge_3d * 0.9).clamp(0.14, 1.22);
-                    let m = lerp3(base, [0.92, 0.95, 0.99], 0.22);
+                    // Brushed aluminum: crisp v1.18 radial brushed sheen without blowing out to pure white
+                    let lobe1 = (ang * 2.0 - 0.785).cos().abs().powf(2.2) * 0.26;
+                    let lobe2 = (ang * 2.0 + 0.785).cos().abs().powf(3.4) * 0.10;
+                    let lathe = (r * 76.0 * TAU).sin() * 0.028;
+                    let shade = (0.94 - center_ao - outer_ao + lathe + ridge_3d * 0.9).clamp(0.14, 1.06);
+                    let m = lerp3(base, [0.84, 0.88, 0.94], 0.18);
                     [
                         m[0] * shade + lobe1 + lobe2,
                         m[1] * shade + lobe1 + lobe2,
@@ -683,9 +694,52 @@ pub fn speaker_cone_only_texture(
     tex
 }
 
-/// Paints a single 2.5D multi-layer Android-matched Speaker Driver (stationary frame, dynamic
-/// rubber surround, independently moving frustum cone, INSIDE-OUT cone ripples, and circular
-/// center glass album-art screen with glow, bezel, and lagging excursion).
+/// Generates raw RGBA pixels (`dim x dim`) for v1.18's smooth matte-black 3D spherical dome dust cap
+/// (seamlessly seated in the cone center — ZERO floating center shadow, ZERO album-art screen!).
+pub fn generate_speaker_dome_cap_rgba(dim: usize) -> Vec<u8> {
+    let mut pixels = vec![0u8; dim * dim * 4];
+    let inv = 2.0 / (dim as f32);
+    let aa = 2.5 / (dim as f32);
+    for py in 0..dim {
+        let ny = (py as f32 + 0.5) * inv - 1.0;
+        for px in 0..dim {
+            let nx = (px as f32 + 0.5) * inv - 1.0;
+            let r = (nx * nx + ny * ny).sqrt();
+            if r > 1.0 {
+                continue;
+            }
+            let edge_aa = ((1.0 - r) / aa).clamp(0.0, 1.0);
+            let nz = (1.0 - (r * r).min(1.0)).sqrt();
+            let diff = (-nx * 0.36 - ny * 0.44 + nz * 0.82).clamp(0.0, 1.0);
+            let spec = diff.powf(10.0) * 0.085;
+            let rim_ao = smoothstep(0.84, 1.0, r) * 0.045;
+            let grain = (hash2(px as f32 * 0.7, py as f32 * 0.7) - 0.5) * 0.012;
+            let v = (0.042 + diff * 0.082 + spec - rim_ao + grain).clamp(0.018, 0.24);
+            let i = (py * dim + px) * 4;
+            pixels[i] = (v * 255.0) as u8;
+            pixels[i + 1] = ((v * 1.02) * 255.0) as u8;
+            pixels[i + 2] = ((v * 1.06) * 255.0) as u8;
+            pixels[i + 3] = (edge_aa * 255.0) as u8;
+        }
+    }
+    pixels
+}
+
+fn speaker_dome_cap_texture(ctx: &egui::Context, dim: usize) -> TextureHandle {
+    let key = egui::Id::new(("rechord-spk-dome-cap-v7", dim));
+    if let Some(tex) = ctx.data(|d| d.get_temp::<TextureHandle>(key)) {
+        return tex;
+    }
+    let pixels = generate_speaker_dome_cap_rgba(dim);
+    let ci = ColorImage::from_rgba_unmultiplied([dim, dim], &pixels);
+    let tex = ctx.load_texture(format!("rechord_spk_dome_v7_{dim}"), ci, TextureOptions::LINEAR);
+    ctx.data_mut(|d| d.insert_temp(key, tex.clone()));
+    tex
+}
+
+/// Paints a single v1.18 2.5D multi-layer Speaker Driver: stationary 8-screw cast-metal frame,
+/// single soft outer drop shadow, dynamic rubber surround, moving 14-ridge frustum cone,
+/// INSIDE-OUT acoustic ripples across the cone, and v1.18's smooth matte-black 3D dome dust cap!
 #[allow(clippy::too_many_arguments)]
 fn paint_25d_speaker_driver(
     ui: &mut Ui,
@@ -700,9 +754,6 @@ fn paint_25d_speaker_driver(
     push: f32,
     cap_push: f32,
     rings: &[(f32, f32); 3],
-    thumbs: Option<&[crate::model::Thumb]>,
-    px: u32,
-    salt: &str,
 ) {
     // 1. SINGLE soft radial drop shadow behind stationary frame (ZERO double shadow!)
     for step in (1..=4).rev() {
@@ -715,8 +766,7 @@ fn paint_25d_speaker_driver(
     let cone_r_rest = base_r * SPEAKER_CONE_FRACTION;
     let cone_r = cone_r_rest * (1.0 + CONE_TRAVEL * push);
     let surr_outer = base_r * SPEAKER_SURROUND_OUTER;
-    let cap_r = base_r * SPEAKER_CAP_FRACTION * (1.0 + (CONE_TRAVEL + SCREEN_TRAVEL) * cap_push);
-    let bezel_r = cap_r * SPEAKER_BEZEL_MULT;
+    let cap_r = base_r * 0.305 * (1.0 + (CONE_TRAVEL + SCREEN_TRAVEL * 0.5) * cap_push);
 
     if photo {
         // Photorealistic base PNG (stationary outer rim & surround, NO extra hard drop shadow!)
@@ -790,10 +840,10 @@ fn paint_25d_speaker_driver(
         );
     }
 
-    // 5. INSIDE-OUT acoustic ripples across the cone surface (`bezel_r -> cone_r`, NEVER outside!)
+    // 5. INSIDE-OUT acoustic ripples across the cone surface (`cap_r -> cone_r`, NEVER outside!)
     for &(prog, peak_a) in rings {
         if prog >= 0.0 {
-            let rr = bezel_r + (cone_r - bezel_r - 3.0).max(6.0) * prog;
+            let rr = cap_r + (cone_r - cap_r - 3.0).max(6.0) * prog;
             let fade = (1.0 - prog) * (1.0 - prog);
             let a = (fade * peak_a * 0.72).clamp(0.0, 0.75);
             let sw = (3.2 * (1.0 - prog * 0.55)).max(1.2);
@@ -802,44 +852,21 @@ fn paint_25d_speaker_driver(
         }
     }
 
-    // 6. Center Circular Glass Album-Art Screen (exact Android `SpeakerDriver.kt` `drawScreenBezel` + artwork + glass!)
-    //    a) Subtle accent glow thrown by the screen onto the cone around it
-    painter.circle_filled(center, bezel_r * 1.38, theme::with_alpha(accent, 0.14 + cap_push.max(0.0) * 0.08));
-    //    b) Push-reactive drop shadow under the center bezel (longer as screen pushes toward the light)
-    let lift = cap_r * (0.07 + 0.08 * cap_push.clamp(-0.5, 1.5));
-    painter.circle_filled(center + vec2(lift, lift * 1.2), bezel_r * 1.07, Color32::from_black_alpha(128));
-    //    c) Brushed metallic bezel body + rim bevel
-    painter.circle_filled(center, bezel_r, Color32::from_rgb(24, 26, 32));
-    painter.circle_stroke(center, bezel_r, Stroke::new((bezel_r * 0.035).max(1.4), Color32::from_white_alpha(78)));
-    painter.circle_stroke(center, cap_r * 1.01, Stroke::new(1.2, Color32::from_black_alpha(180)));
-
-    //    d) Upright circular album artwork (or dark gloss dome if no cover art loaded)
-    if let Some(th) = thumbs
-        && !th.is_empty()
-    {
-        widgets::paint_disc(
-            ui,
-            egui::Id::unique(("rechord-spk-cap-art", salt)),
-            center,
-            cap_r,
-            th,
-            0.0, // Upright! Never spins on speaker!
+    // 6. v1.18 Smooth Matte-Black 3D Dome Dust Cap (NO floating center shadow, NO center album screen!)
+    if !photo {
+        let cap_tex = speaker_dome_cap_texture(ui.ctx(), 256);
+        painter.image(
+            cap_tex.id(),
+            Rect::from_center_size(center, Vec2::splat(cap_r * 2.0)),
+            Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0)),
             Color32::WHITE,
-            px,
         );
-    } else {
-        painter.circle_filled(center, cap_r, Color32::from_rgb(18, 20, 26));
+        painter.circle_stroke(center, cap_r, Stroke::new(1.2, Color32::from_black_alpha(150)));
     }
-
-    //    e) Curved glass reflection + subtle top-left glint + rim light
-    let glint_c = center - vec2(cap_r * 0.28, cap_r * 0.30);
-    painter.circle_filled(glint_c, cap_r * 0.48, Color32::from_white_alpha(18));
-    painter.circle_filled(center - vec2(cap_r * 0.34, cap_r * 0.36), cap_r * 0.14, Color32::from_white_alpha(44));
-    painter.circle_stroke(center, cap_r, Stroke::new(1.1, Color32::from_white_alpha(64)));
 }
 
-/// Paints v1.18 / Android's recessed inner-bezel 280° progress arc (`130°..410°`, `r = SPEAKER_ARC_FRACTION`)
-/// with glowing white seek knob AND compact elapsed/total time readout in the bottom arc gap!
+/// Paints v1.18's recessed inner-bezel 280° progress arc (`130°..410°`, `r = SPEAKER_ARC_FRACTION`)
+/// with glowing white seek knob (NO bottom timer pill!). Returns `(dragging_frac, commit_frac)`.
 #[allow(clippy::too_many_arguments)]
 fn paint_speaker_inner_progress_arc(
     ui: &mut Ui,
@@ -847,12 +874,9 @@ fn paint_speaker_inner_progress_arc(
     center: Pos2,
     rim_radius: f32,
     progress_01: f32,
-    pos_secs: f32,
-    total_secs: f32,
     accent: Color32,
     id_salt: usize,
-    show_time_in_gap: bool,
-) -> Option<f32> {
+) -> (Option<f32>, Option<f32>) {
     let r_arc = rim_radius * SPEAKER_ARC_FRACTION;
     let (start_deg, sweep_deg) = (130.0_f32, 280.0_f32);
     let p = progress_01.clamp(0.0, 1.0);
@@ -892,22 +916,11 @@ fn paint_speaker_inner_progress_arc(
     painter.circle_filled(knob_c, kr + 2.6, theme::with_alpha(accent, 0.55));
     painter.circle_filled(knob_c, kr, Color32::WHITE);
 
-    // Compact elapsed / total readout tucked in the bottom gap of the 280° arc (Android `SpeakerDriver.kt:1557`)
-    if show_time_in_gap && total_secs > 0.0 {
-        let label = format!("{} / {}", super::fmt_time(pos_secs as u32), super::fmt_time(total_secs as u32));
-        let gap_pos = pos2(center.x, center.y + r_arc * 0.96);
-        let pill_r = Rect::from_center_size(gap_pos, vec2((rim_radius * 0.42).clamp(72.0, 112.0), 20.0));
-        painter.rect_filled(pill_r, CornerRadius::same(10), Color32::from_black_alpha(135));
-        painter.text(gap_pos, Align2::CENTER_CENTER, label, theme::semibold((rim_radius * 0.048).clamp(10.5, 13.0)), Color32::from_white_alpha(230));
-    }
-
     let hit_rect = Rect::from_center_size(center, Vec2::splat(rim_radius * 2.02));
     let resp = ui.interact(hit_rect, egui::Id::new(("spk-inner-seek", id_salt)), Sense::click_and_drag());
-    if (resp.clicked() || resp.dragged())
-        && let Some(ptr) = resp.interact_pointer_pos()
-    {
+    let ptr_to_frac = |ptr: Pos2| -> Option<f32> {
         let v = ptr - center;
-        if (v.length() - r_arc).abs() <= (rim_radius * 0.11).max(16.0) {
+        if (v.length() - r_arc).abs() <= (rim_radius * 0.16).max(24.0) {
             let mut deg = v.y.atan2(v.x).to_degrees();
             if deg < 0.0 {
                 deg += 360.0;
@@ -915,10 +928,21 @@ fn paint_speaker_inner_progress_arc(
             if deg < start_deg - 40.0 {
                 deg += 360.0;
             }
-            return Some(((deg - start_deg) / sweep_deg).clamp(0.0, 1.0));
+            Some(((deg - start_deg) / sweep_deg).clamp(0.0, 1.0))
+        } else {
+            None
+        }
+    };
+    if let Some(ptr) = resp.interact_pointer_pos() {
+        if resp.dragged() && let Some(f) = ptr_to_frac(ptr) {
+            return (Some(f), None);
+        } else if (resp.drag_stopped() || resp.clicked())
+            && let Some(f) = ptr_to_frac(ptr)
+        {
+            return (None, Some(f));
         }
     }
-    None
+    (None, None)
 }
 
 fn paint_rotated_quad(painter: &egui::Painter, tex_id: TextureId, center: Pos2, radius: f32, angle: f32, tint: Color32) {
@@ -1138,8 +1162,8 @@ fn paint_reel_flange(
     }
 }
 
-/// Paints the active custom Now Playing face (`Vinyl`, `TapeReel`, `Speaker`) strictly inside `stage`.
-/// Returns `(face_drawn, speaker_seek_frac)`.
+/// Paints the active custom Now Playing face (`Vinyl`, `TapeReel`, `Speaker`) strictly inside `stage`
+/// with full tactile drag-to-seek on Vinyl tonearm/grooves, Tape Reel spools, and Speaker seek arc!
 #[allow(clippy::too_many_arguments)]
 pub fn paint_now_playing_face(
     app: &mut App,
@@ -1148,55 +1172,106 @@ pub fn paint_now_playing_face(
     track: &Track,
     is_playing: bool,
     progress_01: f32,
-    pos_secs: f32,
-    total_secs: f32,
     px: u32,
-) -> (bool, Option<f32>) {
+) -> FaceSeekOutcome {
     let face = app.rechord.active_face;
     if face == PlaybackFace::Poster {
         app.rechord.speaker_listening = None;
-        return (false, None);
+        return FaceSeekOutcome::default();
     }
 
     let dt = ui.input(|i| i.stable_dt).clamp(0.0, 0.1);
     let reduce = app.reduce_motion;
-    if is_playing && !reduce {
+    let tape_dragging_id = egui::Id::new("rechord-tape-drag-state");
+    let vinyl_dragging_id = egui::Id::new("rechord-vinyl-drag-active");
+    let vinyl_is_dragged = ui.ctx().data(|d| d.get_temp::<bool>(vinyl_dragging_id)).unwrap_or(false);
+    let tape_is_dragged = ui.ctx().data(|d| d.get_temp::<Option<(f32, f32, f32)>>(tape_dragging_id)).flatten().is_some();
+
+    if is_playing && !reduce && !tape_is_dragged {
         app.rechord.reel_angle = (app.rechord.reel_angle + dt as f64 * (6.0 / 60.0) * std::f64::consts::TAU) % std::f64::consts::TAU;
         ui.ctx().request_repaint();
     }
 
-    let target_deg = if is_playing {
-        TONEARM_OUTER_DEG + (TONEARM_INNER_DEG - TONEARM_OUTER_DEG) * progress_01.clamp(0.0, 1.0)
-    } else {
-        TONEARM_PARK_DEG
-    };
-    let arm_rate = if reduce { 1.0 } else { (dt * 6.0).min(1.0) };
-    app.rechord.vinyl_tonearm_deg += (target_deg - app.rechord.vinyl_tonearm_deg) * arm_rate;
-    if (target_deg - app.rechord.vinyl_tonearm_deg).abs() > 0.05 {
-        ui.ctx().request_repaint();
+    if !vinyl_is_dragged {
+        let target_deg = if is_playing {
+            TONEARM_OUTER_DEG + (TONEARM_INNER_DEG - TONEARM_OUTER_DEG) * progress_01.clamp(0.0, 1.0)
+        } else {
+            TONEARM_PARK_DEG
+        };
+        let arm_rate = if reduce { 1.0 } else { (dt * 6.0).min(1.0) };
+        app.rechord.vinyl_tonearm_deg += (target_deg - app.rechord.vinyl_tonearm_deg) * arm_rate;
+        if (target_deg - app.rechord.vinyl_tonearm_deg).abs() > 0.05 {
+            ui.ctx().request_repaint();
+        }
     }
 
     let angle = app.rechord.reel_angle as f32;
     let photo = app.rechord.face_config.enabled;
     let accent = app.accent_color();
     let p = ui.painter().clone();
-    let mut speaker_seek: Option<f32> = None;
+    let mut outcome = FaceSeekOutcome { drawn: true, dragging_frac: None, commit_frac: None };
 
     match face {
-        PlaybackFace::Poster => return (false, None),
+        PlaybackFace::Poster => return FaceSeekOutcome::default(),
         PlaybackFace::Vinyl => {
             app.rechord.speaker_listening = None;
             let radius = (stage.width() * 0.41).min(stage.height() * 0.46).max(76.0);
             let center = pos2(stage.center().x - radius * 0.14, stage.center().y);
 
+            // Interactive Tonearm & Groove Drag-to-Seek!
+            let interact_rect = Rect::from_min_max(
+                pos2(center.x - radius * 1.05, center.y - radius * 1.08),
+                pos2(center.x + radius * 1.25, center.y + radius * 1.05),
+            );
+            let vresp = ui.interact(interact_rect, egui::Id::new("rechord-vinyl-seek"), Sense::click_and_drag());
+            let pivot = pos2(center.x + PIVOT_OFFSET_X * radius, center.y + PIVOT_OFFSET_Y * radius);
+            let ptr_to_vinyl_frac = |ptr: Pos2| -> Option<f32> {
+                let d_disc = (ptr - center).length();
+                let v_piv = ptr - pivot;
+                let deg = v_piv.y.atan2(v_piv.x).to_degrees();
+                let near_arm = v_piv.length() > radius * 0.25 && v_piv.length() < radius * 1.70 && (72.0..=132.0).contains(&deg);
+                if near_arm {
+                    Some(((deg - TONEARM_OUTER_DEG) / (TONEARM_INNER_DEG - TONEARM_OUTER_DEG)).clamp(0.0, 1.0))
+                } else if d_disc >= radius * 0.34 && d_disc <= radius * 1.02 {
+                    Some((1.0 - (d_disc - radius * 0.37) / (radius * 0.60)).clamp(0.0, 1.0))
+                } else {
+                    None
+                }
+            };
+            if vresp.hovered()
+                && let Some(hp) = ui.ctx().pointer_hover_pos()
+                && ptr_to_vinyl_frac(hp).is_some()
+            {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::Grab);
+            }
+            if vresp.dragged()
+                && let Some(ptr) = vresp.interact_pointer_pos()
+                && let Some(frac) = ptr_to_vinyl_frac(ptr)
+            {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+                ui.ctx().data_mut(|d| d.insert_temp(vinyl_dragging_id, true));
+                app.rechord.vinyl_tonearm_deg = TONEARM_OUTER_DEG + (TONEARM_INNER_DEG - TONEARM_OUTER_DEG) * frac;
+                outcome.dragging_frac = Some(frac);
+            } else if vresp.drag_stopped() || vresp.clicked() {
+                ui.ctx().data_mut(|d| d.insert_temp(vinyl_dragging_id, false));
+                if let Some(ptr) = vresp.interact_pointer_pos()
+                    && let Some(frac) = ptr_to_vinyl_frac(ptr)
+                {
+                    app.rechord.vinyl_tonearm_deg = TONEARM_OUTER_DEG + (TONEARM_INNER_DEG - TONEARM_OUTER_DEG) * frac;
+                    outcome.commit_frac = Some(frac);
+                }
+            } else if !vresp.is_pointer_button_down_on() {
+                ui.ctx().data_mut(|d| d.insert_temp(vinyl_dragging_id, false));
+            }
+
             p.circle_filled(center + vec2(4.0, 10.0), radius * 1.01, Color32::from_black_alpha(105));
             let base_rgb = resolve_vinyl_base_rgb(app.rechord.vinyl_color_mode, accent, app.rechord.vinyl_custom_rgb);
             let fin = app.rechord.face_config.vinyl_finish_index % 16;
-            // High-definition 512x512 vinyl disc (eliminates low-def jagged center circles!)
             let disc_tex = vinyl_finish_texture(ui.ctx(), fin, base_rgb, 512, false);
             paint_rotated_quad(&p, disc_tex.id(), center, radius, angle, Color32::WHITE);
 
-            let label_r = if fin == 12 { radius * 0.90 } else { radius * 0.365 };
+            // Picture Disc (#12) covers the WHOLE vinyl record (98.5% edge-to-edge)!
+            let label_r = if fin == 12 { radius * 0.985 } else { radius * 0.365 };
             // Crisp matte paper record-label backing (visible cleanly on DFF/no-cover tracks with ZERO cross-gloss!)
             if fin != 12 {
                 let lbl_fill = Color32::from_rgb(
@@ -1237,25 +1312,70 @@ pub fn paint_now_playing_face(
             let left_w = 1.0 - progress_01.clamp(0.0, 1.0);
             let right_w = progress_01.clamp(0.0, 1.0);
 
-            if photo {
+            let (spool_a, spool_b, hit_r, photo_rect) = if photo {
                 let aspect = CASSETTE_SRC_W / CASSETTE_SRC_H;
                 let w = stage.width().min(stage.height() * aspect);
                 let h = w / aspect;
                 let img_rect = Rect::from_center_size(stage.center(), vec2(w, h));
+                let src = w / CASSETTE_SRC_W;
+                let sr = 470.0 * src;
+                let lc = pos2(img_rect.left() + 745.0 / CASSETTE_SRC_W * w, img_rect.top() + 747.0 / CASSETTE_SRC_H * h);
+                let rc = pos2(img_rect.left() + 1934.0 / CASSETTE_SRC_W * w, img_rect.top() + 745.0 / CASSETTE_SRC_H * h);
+                (lc, rc, sr, Some(img_rect))
+            } else {
+                let rr = ((stage.height() - 16.0) / 3.58).min((stage.width() - 16.0) / 3.74).max(52.0);
+                let mid = stage.center();
+                (mid + vec2(-0.82 * rr, 0.72 * rr), mid + vec2(0.82 * rr, -0.72 * rr), rr, None)
+            };
+
+            // Interactive Spin-to-Seek on BOTH rotating tape reels!
+            for (sidx, sc) in [spool_a, spool_b].into_iter().enumerate() {
+                let sr = Rect::from_center_size(sc, Vec2::splat(hit_r * 2.04));
+                let resp = ui.interact(sr, egui::Id::new(("rechord-tape-spool-seek", sidx)), Sense::click_and_drag());
+                if resp.hovered() {
+                    ui.ctx().set_cursor_icon(egui::CursorIcon::Grab);
+                }
+                if resp.drag_started()
+                    && let Some(ptr) = resp.interact_pointer_pos()
+                {
+                    let a0 = (ptr.y - sc.y).atan2(ptr.x - sc.x);
+                    ui.ctx().data_mut(|d| d.insert_temp(tape_dragging_id, Some((a0, progress_01, 0.0f32))));
+                }
+                if resp.dragged()
+                    && let Some(ptr) = resp.interact_pointer_pos()
+                    && let Some((prev_a, start_p, mut accum)) = ui.ctx().data(|d| d.get_temp::<Option<(f32, f32, f32)>>(tape_dragging_id)).flatten()
+                {
+                    ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+                    let cur_a = (ptr.y - sc.y).atan2(ptr.x - sc.x);
+                    let mut da = cur_a - prev_a;
+                    if da > std::f32::consts::PI { da -= TAU; }
+                    if da < -std::f32::consts::PI { da += TAU; }
+                    accum += da;
+                    app.rechord.reel_angle = (app.rechord.reel_angle + da as f64 / 2.2).rem_euclid(std::f64::consts::TAU);
+                    let next_frac = (start_p + (accum / TAU) * 0.22).clamp(0.0, 1.0);
+                    ui.ctx().data_mut(|d| d.insert_temp(tape_dragging_id, Some((cur_a, start_p, accum))));
+                    outcome.dragging_frac = Some(next_frac);
+                } else if resp.drag_stopped() {
+                    if let Some((_, start_p, accum)) = ui.ctx().data(|d| d.get_temp::<Option<(f32, f32, f32)>>(tape_dragging_id)).flatten() {
+                        let final_frac = (start_p + (accum / TAU) * 0.22).clamp(0.0, 1.0);
+                        outcome.commit_frac = Some(final_frac);
+                    }
+                    ui.ctx().data_mut(|d| d.insert_temp::<Option<(f32, f32, f32)>>(tape_dragging_id, None));
+                }
+            }
+            let reel_spin = app.rechord.reel_angle as f32 * 2.2;
+
+            if let Some(img_rect) = photo_rect {
                 if let Some(tex) = rechord_ui::embedded_tex(ui.ctx(), "flanges_mechanism", FLANGES_PNG) {
                     p.image(tex.id(), img_rect, Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0)), Color32::WHITE);
                 }
-                let src = w / CASSETTE_SRC_W;
-                let spool_r = 470.0 * src;
-                let left_c = pos2(img_rect.left() + 745.0 / CASSETTE_SRC_W * w, img_rect.top() + 747.0 / CASSETTE_SRC_H * h);
-                let right_c = pos2(img_rect.left() + 1934.0 / CASSETTE_SRC_W * w, img_rect.top() + 745.0 / CASSETTE_SRC_H * h);
-                paint_reel_flange(ui, &p, left_c, spool_r, reel_spin, fin, base_rgb, full_art, brown, left_w, Some(&track.thumbs), px, "L");
-                paint_reel_flange(ui, &p, right_c, spool_r, reel_spin, fin, base_rgb, full_art, brown, right_w, Some(&track.thumbs), px, "R");
+                paint_reel_flange(ui, &p, spool_a, hit_r, reel_spin, fin, base_rgb, full_art, brown, left_w, Some(&track.thumbs), px, "L");
+                paint_reel_flange(ui, &p, spool_b, hit_r, reel_spin, fin, base_rgb, full_art, brown, right_w, Some(&track.thumbs), px, "R");
             } else {
-                let reel_r = ((stage.height() - 16.0) / 3.58).min((stage.width() - 16.0) / 3.74).max(52.0);
+                let reel_r = hit_r;
                 let mid = stage.center();
-                let supply_c = mid + vec2(-0.82 * reel_r, 0.72 * reel_r);
-                let takeup_c = mid + vec2(0.82 * reel_r, -0.72 * reel_r);
+                let supply_c = spool_a;
+                let takeup_c = spool_b;
                 let r1 = mid + vec2(-1.56 * reel_r, -0.26 * reel_r);
                 let r2 = mid + vec2(-0.86 * reel_r, -0.54 * reel_r);
                 let r3 = mid + vec2(-0.44 * reel_r, -1.48 * reel_r);
@@ -1396,29 +1516,27 @@ pub fn paint_now_playing_face(
                     push,
                     cap_push,
                     &rings,
-                    Some(&track.thumbs),
-                    px,
-                    if i == 0 { "L" } else { "R" },
                 );
 
-                if let Some(f) = paint_speaker_inner_progress_arc(
+                let (drag_f, commit_f) = paint_speaker_inner_progress_arc(
                     ui,
                     &p,
                     center,
                     base_r,
                     progress_01,
-                    pos_secs,
-                    total_secs,
                     accent,
                     i,
-                    i == 0,
-                ) {
-                    speaker_seek = Some(f);
+                );
+                if drag_f.is_some() {
+                    outcome.dragging_frac = drag_f;
+                }
+                if commit_f.is_some() {
+                    outcome.commit_frac = commit_f;
                 }
             }
         }
     }
-    (true, speaker_seek)
+    outcome
 }
 
 /// Renders v1.18's exact 8-button vertical circular glass side rail with pixel-centered geometric
@@ -1804,8 +1922,6 @@ fn show_tape_appearance_body(app: &mut App, ui: &mut Ui, accent: Color32, _photo
 fn show_speaker_appearance_body(app: &mut App, ui: &mut Ui, accent: Color32, photo: bool) {
     let base_rgb = resolve_speaker_base_rgb(app.rechord.speaker_color_mode, accent, app.rechord.speaker_custom_rgb);
     let fin = app.rechord.face_config.speaker_cone_finish_index % 3;
-    let cur_thumbs = app.current().map(|t| t.thumbs.clone());
-
     // Wrap entire speaker appearance body in a ScrollArea so bottom toggles NEVER clip!
     egui::ScrollArea::vertical().id_salt("speaker-appearance-scroll").auto_shrink([false, false]).show(ui, |ui| {
         let (prev_r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 176.0), Sense::hover());
@@ -1826,9 +1942,6 @@ fn show_speaker_appearance_body(app: &mut App, ui: &mut Ui, accent: Color32, pho
             0.0,
             0.0,
             &[(-1.0, 0.0); 3],
-            cur_thumbs.as_deref(),
-            128,
-            "spk-prev",
         );
         let color_lbl = match app.rechord.speaker_color_mode {
             0 => "Graphite",
@@ -1875,9 +1988,6 @@ fn show_speaker_appearance_body(app: &mut App, ui: &mut Ui, accent: Color32, pho
                     0.0,
                     0.0,
                     &[(-1.0, 0.0); 3],
-                    None,
-                    64,
-                    "spk-sw",
                 );
                 ui.painter().text(pos2(rect.center().x, rect.bottom() - 14.0), Align2::CENTER_CENTER, *lbl, theme::regular(12.0), Color32::WHITE);
                 if resp.clicked() {

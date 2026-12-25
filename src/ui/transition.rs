@@ -277,7 +277,7 @@ fn manual_length(app: &mut App, ui: &mut Ui) {
 /// ahead" and "Layered effect" do.
 fn crossmix_controls(app: &mut App, ui: &mut Ui) {
     ui.add_space(16.0);
-    control_heading(ui, "Transition", "Let BitChord pick the one that fits each pair, or hear the same one every time. Saved with your settings; CrossMix still picks the blend that fits each pair.");
+    control_heading(ui, "Transition", "Let ReChord pick the one that fits each pair, or hear the same one every time. Saved with your settings; CrossMix still picks the blend that fits each pair.");
     ui.add_space(10.0);
     style_select(app, ui);
 
@@ -322,7 +322,7 @@ fn control_heading(ui: &mut Ui, title: &str, detail: &str) {
 
 /// The crossmix style: the planner's own pick, or one of the 27 pinned.
 fn style_select(app: &mut App, ui: &mut Ui) {
-    let value = app.transition.style.map_or("Let BitChord choose", |s| s.label());
+    let value = app.transition.style.map_or("Let ReChord choose", |s| s.label());
     let btn = dropdown_button(ui, value, 230.0, "Crossmix style");
     let mut pick = None;
     egui::Popup::menu(&btn).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
@@ -331,7 +331,7 @@ fn style_select(app: &mut App, ui: &mut Ui) {
         let max_height = (ui.ctx().content_rect().height() * 0.6).min(360.0);
         egui::ScrollArea::vertical().max_height(max_height).show(ui, |ui| {
             ui.add_space(4.0);
-            if option_row(ui, "Let BitChord choose", app.transition.style.is_none()).clicked() {
+            if option_row(ui, "Let ReChord choose", app.transition.style.is_none()).clicked() {
                 pick = Some(None);
             }
             for style in crate::transition::Style::PINNABLE {

@@ -116,7 +116,7 @@ fn sections() -> [(&'static str, SettingsTab); 45] {
         ("How songs play", Sources),
         ("Source priority", Sources),
         ("Add a custom provider", Sources),
-        ("Bitchord addons", Sources),
+        ("ReChord addons", Sources),
         ("Lyrics", Lyrics),
         (tr!("settings-appearance"), Appearance),
         ("Player Faces", Appearance),

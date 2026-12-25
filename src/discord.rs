@@ -41,13 +41,13 @@ pub fn app_id() -> String {
 }
 
 /// That application's name, unless the listener gives another.
-pub const APP_NAME: &str = "BitChord PC";
+pub const APP_NAME: &str = "ReChord PC";
 pub const STATUS_QUALITY: &str = "{status} · {quality}";
 
 /// The fork's own page, for the card's project button and Settings' example song.
 pub const PROJECT_URL: &str = "https://github.com/LoserDenji/Bitchord-Desktop-Revived";
 /// What the project button says; Discord caps button labels at 32 characters.
-pub const PROJECT_BUTTON: &str = "Get BitChord PC";
+pub const PROJECT_BUTTON: &str = "Get ReChord PC";
 
 /// The project's Discord server: the Join server button in Settings and the update
 /// catalogue both open this.
@@ -1080,7 +1080,7 @@ mod tests {
         let p = Presence { title: "{artist} is a song title".into(), album: None, quality: None, paused: true, ..song() };
         assert_eq!(
             p.render(" {song} \n {album} {unrecognized} {quality} {duration} {status} {app} ", 128).as_deref(),
-            Some("{artist} is a song title 3:19 Paused BitChord PC")
+            Some("{artist} is a song title 3:19 Paused ReChord PC")
         );
         assert_eq!(p.render("{album} {nope}", 128), None);
         assert_eq!(p.render("{name}", 128), p.render("{song}", 128));
@@ -1132,7 +1132,7 @@ mod tests {
         let c = Card::new(&song(), &p, pictures);
         let json = serde_json::to_value(activity(&c, false)).unwrap();
         assert_eq!(json["type"], 0);
-        assert_eq!(json["name"], "Imagine Dragons on BitChord PC");
+        assert_eq!(json["name"], "Imagine Dragons on ReChord PC");
         assert_eq!(json["details"], "Believer • 3:19");
         assert_eq!(json["state"], "Playing");
         assert_eq!(json["assets"]["large_text"], "Evolve");

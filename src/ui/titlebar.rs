@@ -61,7 +61,7 @@ impl Choice {
     pub fn label(self) -> &'static str {
         match self {
             Self::Auto => tr!("ui-automatic"),
-            Self::Own => "Bitchord's",
+            Self::Own => "ReChord's",
             Self::System => tr!("window-system-titlebar"),
         }
     }

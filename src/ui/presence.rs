@@ -110,7 +110,7 @@ fn rest(app: &App, ui: &mut Ui, prefs: &mut Prefs) {
             segmented(ui, &mut prefs.kind, &[Kind::Listening, Kind::Playing], |k| k.label().to_owned());
         });
         divider(ui);
-        setting_row(ui, tr!("discord-app-name"), Some("Leave blank for BitChord PC. Supports the same variables as the activity text."), |ui| {
+        setting_row(ui, tr!("discord-app-name"), Some("Leave blank for ReChord PC. Supports the same variables as the activity text."), |ui| {
             text_field(ui, "Discord app name", &mut prefs.app_name, discord::APP_NAME, 256);
         });
         ui.add_enabled_ui(on, |ui| {
@@ -263,7 +263,7 @@ fn image_mode(app: &App, ui: &mut Ui, image: &mut discord_artwork::ImagePrefs, a
             setting_row(ui, "Canvas size", Some("A GIF over Discord's budget loses frames, not size. When a clip is unavailable, the cover stays still."), |ui| {
                 step_slider(ui, &mut artwork.canvas_size, discord_artwork::CANVAS_SIZE, |s| format!("{s} px"));
             });
-            note(ui, "Discord can't play video, so BitChord makes a looping GIF of it and puts it on a file host. Higher frame rates and bigger pictures take longer, and the still artwork stands in meanwhile. If the song ends before it's done, the GIF keeps going in the background so it's ready next time.");
+            note(ui, "Discord can't play video, so ReChord makes a looping GIF of it and puts it on a file host. Higher frame rates and bigger pictures take longer, and the still artwork stands in meanwhile. If the song ends before it's done, the GIF keeps going in the background so it's ready next time.");
             canvas_progress(ui);
         }
         if image.mode.is_rotating() {

@@ -2621,7 +2621,7 @@ pub fn phone_settings(app: &mut App, ui: &mut Ui) {
         phone_setting_row(
             ui,
             "Find Phones on This Network",
-            "Play on BitChord for Android over the same Wi-Fi or Ethernet, the phone's hotspot, or USB tethering. Only phones you pair can be controlled.",
+            "Play on ReChord for Android over the same Wi-Fi or Ethernet, the phone's hotspot, or USB tethering. Only phones you pair can be controlled.",
             theme::text_dim(),
             56.0,
             Some(|ui: &mut Ui, c: Pos2| draw_wifi_icon(ui.painter(), c, theme::text_dim())),
@@ -2668,7 +2668,7 @@ pub fn phone_settings(app: &mut App, ui: &mut Ui) {
                                 app.connect.device_name_owed = false;
                             } else {
                                 app.connect.device_name_owed = true;
-                                app.toast("Saved for BitChord Connect; Mochy Link will retry on next save.");
+                                app.toast("Saved for ReChord Connect; Mochy Link will retry on next save.");
                             }
                         }
                         Err(err) => {
@@ -2736,7 +2736,7 @@ pub fn phone_settings(app: &mut App, ui: &mut Ui) {
             phone_setting_row(
                 ui,
                 "No phones paired yet",
-                "Open BitChord on your phone on this network, then pair it below.",
+                "Open ReChord on your phone on this network, then pair it below.",
                 theme::text_dim(),
                 0.0,
                 Some(|ui: &mut Ui, c: Pos2| link_icon(ui, c, "phone", 18.0, theme::text_dim())),
@@ -2937,7 +2937,7 @@ pub fn phone_settings(app: &mut App, ui: &mut Ui) {
                         "Connecting…".to_owned()
                     }
                 } else {
-                    "BitChord for Android".to_owned()
+                    "ReChord for Android".to_owned()
                 };
                 let sub_color = if this_pairing.and_then(|p| p.code.as_ref()).is_some() {
                     theme::text()

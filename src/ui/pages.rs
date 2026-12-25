@@ -2931,8 +2931,8 @@ fn settings_account(app: &mut App, ui: &mut Ui) {
         }
         divider(ui);
         let phone_desc = match app.connect.active_remote_name() {
-            Some(phone) => format!("Connected to {phone} · play on BitChord for Android over Wi-Fi, hotspot, or USB tethering."),
-            None => "Play on BitChord for Android over the same Wi-Fi, hotspot, or USB tethering.".to_owned(),
+            Some(phone) => format!("Connected to {phone} · play on ReChord for Android over Wi-Fi, hotspot, or USB tethering."),
+            None => "Play on ReChord for Android over the same Wi-Fi, hotspot, or USB tethering.".to_owned(),
         };
         if open_row(ui, "Connect to Phone", &phone_desc) {
             settings_open(app, SettingsTab::PhoneConnect);
@@ -3417,7 +3417,7 @@ fn settings_equalizer(app: &mut App, ui: &mut Ui) {
     let bp = app.bit_perfect_active();
     settings_section(ui, tr!("settings-equalizer"), None, bp.then_some(BIT_PERFECT_BYPASS), |ui| {
         ui.add_enabled_ui(!bp, |ui| {
-            setting_row(ui, tr!("settings-equalizer"), Some("Shape the sound from deep bass to treble, on everything BitChord plays. Only what you hear changes: not downloads, or what others in a jam hear."), |ui| {
+            setting_row(ui, tr!("settings-equalizer"), Some("Shape the sound from deep bass to treble, on everything ReChord plays. Only what you hear changes: not downloads, or what others in a jam hear."), |ui| {
                 if toggle(ui, &mut app.eq_on, tr!("settings-equalizer")).changed() {
                     app.set_eq();
                 }
@@ -3822,7 +3822,7 @@ fn settings_sources(app: &mut App, ui: &mut Ui) {
 /// One source's row: what it is and what turning it off means.
 fn source_blurb(kind: crate::backend::MusicSource) -> &'static str {
     match kind {
-        crate::backend::MusicSource::Addons => "The Bitchord addon servers below: links that serve hi-res copies of songs, the same ones the BitChord Android app takes.",
+        crate::backend::MusicSource::Addons => "The ReChord addon servers below: links that serve hi-res copies of songs, the same ones the ReChord Android app takes.",
         crate::backend::MusicSource::JioSaavn => "JioSaavn's catalog in AAC up to 320 kbps, no account needed. Strongest on Indian music; it misses many big international labels.",
         crate::backend::MusicSource::Youtube => "YouTube Music itself, where every song ends up when the sources above it have no copy. Switching it off leaves only the sources above.",
     }
@@ -3834,7 +3834,7 @@ fn source_blurb(kind: crate::backend::MusicSource) -> &'static str {
 /// priority list's say.
 fn settings_provider_add(app: &mut App, ui: &mut Ui) {
     settings_section(ui, "Add a custom provider", None, None, |ui| {
-        let desc = "Paste an addon server's link and BitChord tries it as a Bitchord addon, adding it when it answers. The verdict tells you whether search really works there.";
+        let desc = "Paste an addon server's link and ReChord tries it as a ReChord addon, adding it when it answers. The verdict tells you whether search really works there.";
         let adding_text = format!("Addon links {desc}");
         setting_row(ui, "Addon links", Some(desc), |ui| {
             if !app.provider_adding && pill(ui, "+  Add a custom provider", None, false).clicked() {
@@ -3894,7 +3894,7 @@ fn settings_provider_add(app: &mut App, ui: &mut Ui) {
         {
             ui.add_space(6.0);
             if let Some((good, msg)) = &v.bitchord {
-                ui.label(RichText::new(verdict_line("Bitchord addon", *good, msg)).font(theme::regular(12.5)).color(if *good { theme::GREEN } else { theme::RED }));
+                ui.label(RichText::new(verdict_line("ReChord addon", *good, msg)).font(theme::regular(12.5)).color(if *good { theme::GREEN } else { theme::RED }));
             }
         }
     });
@@ -3931,14 +3931,14 @@ fn provider_verdicts(app: &mut App, ui: &mut Ui, typed: &str, state: &Option<Opt
     app.provider_adding = false;
     app.provider_draft.clear();
     if let Some((good, msg)) = &v.bitchord {
-        ui.label(RichText::new(verdict_line("Bitchord addon", *good, msg)).font(theme::regular(12.5)).color(if *good { theme::GREEN } else { theme::RED }));
+        ui.label(RichText::new(verdict_line("ReChord addon", *good, msg)).font(theme::regular(12.5)).color(if *good { theme::GREEN } else { theme::RED }));
     }
 }
 
 /// The providers already added: the Bitchord addons, each row with its Test and its
 /// switch; removing is the ×. New ones come from the one button above.
 fn settings_sources_lists(app: &mut App, ui: &mut Ui) {
-    settings_section(ui, "Bitchord addons", None, Some("Addon servers that serve hi-res copies of songs. A switched-off addon keeps its place in the list, but no song is looked up on it."), |ui| {
+    settings_section(ui, "ReChord addons", None, Some("Addon servers that serve hi-res copies of songs. A switched-off addon keeps its place in the list, but no song is looked up on it."), |ui| {
         bitchord_addons_editor(app, ui);
     });
 }
@@ -4011,11 +4011,11 @@ fn settings_updates(app: &mut App, ui: &mut Ui) {
 /// engine, the UI, the jam sync, the installers — is ytm-rs's code, and the credit
 /// for that belongs with ytm-rs. The README's Acknowledgements has the whole list.
 fn settings_about(ui: &mut Ui) {
-    settings_section(ui, tr!("settings-about"), Some("v1.19.0 · Wave 6"), None, |ui| {
+    settings_section(ui, tr!("settings-about"), Some("v1.19.0 · Wave 7"), None, |ui| {
         setting_row(
             ui,
             "ReChord Desktop Build",
-            Some("v1.19.0 (Wave 6 Verified) · 2.5D Speaker, Karaoke Stage, WASAPI Idle Shared, Jellyfin/Plex, Drag-and-Drop Play & Downloads Sync"),
+            Some("v1.19.0 (Wave 7 Verified) · Interactive Tonearm/Reel Seek, v1.18 Speaker, 0.985 Picture Disc, A–Z Scrubber, Right-Click Tags/Properties, Full ReChord Branding & Lyrics Launch Fix"),
             |_| {},
         );
         divider(ui);
@@ -4025,7 +4025,7 @@ fn settings_about(ui: &mut Ui) {
         divider(ui);
         about_row(ui, "Credits", "Changes and additions by LoserDenji and nxfu, with lyrics providers following ForkChord and ideas from Sonora and Mochy-Music. The full list is in the README's Acknowledgements.", "github.com/LoserDenji/Bitchord-Desktop-Revived", "https://github.com/LoserDenji/Bitchord-Desktop-Revived");
         divider(ui);
-        about_row(ui, "License", "BitChord Desktop Revived is free software under the GPL-3.0 license.", "gnu.org/licenses/gpl-3.0", "https://www.gnu.org/licenses/gpl-3.0");
+        about_row(ui, "License", "ReChord Desktop is free software under the GPL-3.0 license.", "gnu.org/licenses/gpl-3.0", "https://www.gnu.org/licenses/gpl-3.0");
         if filter_show(ui, "Noto Sans Devanagari font license") {
             divider(ui);
             egui::CollapsingHeader::new("Noto Sans Devanagari font license").show(ui, |ui| {
@@ -4443,7 +4443,7 @@ fn settings_appearance(app: &mut App, ui: &mut Ui) {
             });
         }
         divider(ui);
-        setting_row(ui, "Lyrics renderer", Some("How the synced lyrics are drawn. The looks — ytm-rs's own (the default), the app's BitChord one, and the themes' — change only the lyrics, nothing else about the app. Light, ported from Sonora, draws whole words with a plain clipped sweep and one eased scroll — much the same look for a fraction of the work each frame. It gives up the letter waves, the words' sideways pop and the line's swell; Barebones uses it."), |ui| {
+        setting_row(ui, "Lyrics renderer", Some("How the synced lyrics are drawn. The looks — ytm-rs's own (the default), the app's ReChord one, and the themes' — change only the lyrics, nothing else about the app. Light, ported from Sonora, draws whole words with a plain clipped sweep and one eased scroll — much the same look for a fraction of the work each frame. It gives up the letter waves, the words' sideways pop and the line's swell; Barebones uses it."), |ui| {
             let mut pick: Option<Option<&'static str>> = None;
             let btn = dropdown_button(ui, if app.lyric_light { "Light" } else { crate::preset::lyric_look_label(&app.lyric_look) }, 200.0, "Lyrics renderer");
             let just_opened = btn.clicked();
@@ -4687,7 +4687,7 @@ fn settings_window(app: &mut App, ui: &mut Ui) {
             });
         }
         divider(ui);
-        setting_row(ui, "Launch at login", Some("Start BitChord when the computer does. The OS keeps this: the Run key on Windows, an autostart entry on Linux, a launch agent on macOS — and the tray menu's own Launch at login item flips the same switch."), |ui| {
+        setting_row(ui, "Launch at login", Some("Start ReChord when the computer does. The OS keeps this: the Run key on Windows, an autostart entry on Linux, a launch agent on macOS — and the tray menu's own Launch at login item flips the same switch."), |ui| {
             if toggle(ui, &mut app.launch_at_login, "Launch at login").changed() {
                 crate::autostart::set(app.launch_at_login);
             }
@@ -4706,7 +4706,7 @@ fn settings_advanced(app: &mut App, ui: &mut Ui) {
             use super::titlebar::Choice;
             let dir = app.backend.data_dir().to_owned();
             let saved = Choice::load(&dir);
-            setting_row(ui, tr!("settings-title-bar"), Some("Who draws the window's title bar and buttons. Automatic uses Bitchord's where the desktop draws none (GNOME on Wayland)."), |ui| {
+            setting_row(ui, tr!("settings-title-bar"), Some("Who draws the window's title bar and buttons. Automatic uses ReChord's where the desktop draws none (GNOME on Wayland)."), |ui| {
                 let btn = dropdown_button(ui, saved.label(), 120.0, tr!("settings-title-bar"));
                 glass::popup(egui::Popup::menu(&btn), |ui| {
                     ui.set_width(120.0);
@@ -4748,7 +4748,7 @@ fn settings_connections(app: &mut App, ui: &mut Ui) {
         let busy = app.lastfm_busy.load(Ordering::Relaxed);
         let desc = match &app.lastfm_user {
             Some(name) => format!("Scrobbling what you play to {name}'s profile."),
-            None if busy => "Allow BitChord on the Last.fm page that opened in your browser.".to_owned(),
+            None if busy => "Allow ReChord on the Last.fm page that opened in your browser.".to_owned(),
             None => tr!("settings-lastfm-desc").to_owned(),
         };
         let (mut lf_connect, mut lf_disconnect) = (false, false);
@@ -4868,7 +4868,7 @@ fn network(app: &mut App, ui: &mut Ui) {
     divider(ui);
     let same = |a: &Setting, b: &Setting| std::mem::discriminant(a) == std::mem::discriminant(b);
     let mut pick = None;
-    setting_row(ui, tr!("settings-proxy"), Some("Send everything BitChord fetches through a proxy: songs, lyrics, sign-in and Listen together."), |ui| {
+    setting_row(ui, tr!("settings-proxy"), Some("Send everything ReChord fetches through a proxy: songs, lyrics, sign-in and Listen together."), |ui| {
         let btn = dropdown_button(ui, app.proxy_mode.label(), 220.0, tr!("settings-proxy"));
         glass::popup(egui::Popup::menu(&btn), |ui| {
             ui.set_width(220.0);
@@ -4903,13 +4903,13 @@ fn network(app: &mut App, ui: &mut Ui) {
                     setting_row(ui, tr!("settings-system-proxy"), Some(&format!("Windows is set to use {}.", proxy::redact(&p))), |_| {});
                 }
                 (None, true) => {
-                    setting_row(ui, tr!("settings-system-proxy"), Some("Windows isn't set to use a proxy, so BitChord connects directly."), |_| {});
+                    setting_row(ui, tr!("settings-system-proxy"), Some("Windows isn't set to use a proxy, so ReChord connects directly."), |_| {});
                 }
                 (Some(p), false) => {
                     setting_row(ui, tr!("settings-system-proxy"), Some(&format!("The environment sets {}.", proxy::redact(&p))), |_| {});
                 }
                 (None, false) => {
-                    setting_row(ui, tr!("settings-system-proxy"), Some("No HTTPS_PROXY or ALL_PROXY is set, so BitChord connects directly."), |_| {});
+                    setting_row(ui, tr!("settings-system-proxy"), Some("No HTTPS_PROXY or ALL_PROXY is set, so ReChord connects directly."), |_| {});
                 }
             }
         }
@@ -5828,7 +5828,7 @@ mod album_artist_tests {
 }
 
 fn settings_player_faces(app: &mut App, ui: &mut Ui) {
-    settings_section(ui, "Player Faces", Some(app.rechord.active_face.label()), Some("Switch between BitChord's native Poster view, Vinyl (16 finishes), Tape Reel, and Speaker faces — with optional Photorealistic rendering."), |ui| {
+    settings_section(ui, "Player Faces", Some(app.rechord.active_face.label()), Some("Switch between ReChord's Poster view, Vinyl (16 finishes), Tape Reel, and Speaker faces — with optional Photorealistic rendering."), |ui| {
             if filter_show(ui, "Default player face Poster Vinyl Tape Reel Speaker layout") {
                 ui.add_space(10.0);
                 ui.label(RichText::new("Default player face").font(theme::semibold(14.5)).color(theme::text()));
@@ -5878,7 +5878,7 @@ fn settings_player_faces(app: &mut App, ui: &mut Ui) {
 }
 
 fn settings_dsd_playback(app: &mut App, ui: &mut Ui) {
-    settings_section(ui, "DSD Playback", None, Some("Native DSD64–DSD1024 (.dsf / .dff) playback through BitChord's Shared, WASAPI Exclusive, and ASIO Bit-Perfect pipeline."), |ui| {
+    settings_section(ui, "DSD Playback", None, Some("Native DSD64–DSD1024 (.dsf / .dff) playback through ReChord's Shared, WASAPI Exclusive, and ASIO Bit-Perfect pipeline."), |ui| {
             setting_row_wide(ui, "DSD mode", Some("Native DoP v1.1 on bit-perfect Exclusive/ASIO USB DACs or high-precision FIR DSD→PCM decimation."), 280.0, |ui| {
                 if pill(ui, "Native DoP", None, app.rechord.dsd_mode == crate::rechord_phase3::DsdPlaybackMode::NativeDoP).clicked() {
                     app.rechord.dsd_mode = crate::rechord_phase3::DsdPlaybackMode::NativeDoP;

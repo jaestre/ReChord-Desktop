@@ -18,7 +18,8 @@ use image::{Rgba, RgbaImage};
 use crate::rechord_phase1::PlaybackFace;
 use crate::rechord_phase2::format_streaming_flac_stem;
 use crate::ui::rechord_faces::{
-    generate_speaker_cone_rgba, generate_speaker_frame_rgba, generate_vinyl_finish_rgba,
+    generate_speaker_cone_rgba, generate_speaker_dome_cap_rgba, generate_speaker_frame_rgba,
+    generate_vinyl_finish_rgba,
 };
 
 pub const STORY_W: u32 = 1080;
@@ -329,6 +330,12 @@ pub fn export_story_snippet_mp4(spec: &StoryClipSpec, ffmpeg_bin: &Path) -> Resu
     } else {
         None
     };
+    let spk_cap_img: Option<RgbaImage> = if spec.face == PlaybackFace::Speaker && !spec.photorealistic {
+        let dim = 260usize;
+        RgbaImage::from_raw(dim as u32, dim as u32, generate_speaker_dome_cap_rgba(dim))
+    } else {
+        None
+    };
     let spk_photo_img: Option<RgbaImage> = if spec.face == PlaybackFace::Speaker && spec.photorealistic {
         let bytes = match spec.speaker_finish % 3 {
             1 => SPEAKER_WOVEN_PNG,
@@ -428,7 +435,7 @@ pub fn export_story_snippet_mp4(spec: &StoryClipSpec, ffmpeg_bin: &Path) -> Resu
                 if let Some(vd) = &vinyl_disc_img {
                     blit_circle_rotated(&mut frame, vd, disc_cx, cy, r, spin);
                 }
-                let lbl_r = if spec.vinyl_finish == 12 { (r as f32 * 0.88) as i32 } else { (r as f32 * 0.365) as i32 };
+                let lbl_r = if spec.vinyl_finish == 12 { (r as f32 * 0.985) as i32 } else { (r as f32 * 0.365) as i32 };
                 if let Some(lbl) = &label_square {
                     blit_circle_rotated(&mut frame, lbl, disc_cx, cy, lbl_r, spin);
                 } else {
@@ -469,15 +476,26 @@ pub fn export_story_snippet_mp4(spec: &StoryClipSpec, ffmpeg_bin: &Path) -> Resu
                     draw_thick_line(&mut frame, r1.0, r1.1 - 22, r2.0, r2.1 + 22, 7, tape_c);
                     draw_thick_line(&mut frame, r2.0 + 18, r2.1 - 10, r3.0 - 18, r3.1 + 10, 7, tape_c);
                     draw_thick_line(&mut frame, r3.0, r3.1 - 22, tak_x - 52, tak_y - (reel_r as f32 * 0.84) as i32, 7, tape_c);
-                    // Metallic head block + green LED
+                    // Exact v1.18 tilted 2-screw silver/brass playback head + dual green/red LED block
                     let hx = (r2.0 + r3.0) / 2;
                     let hy = (r2.1 + r3.1) / 2;
-                    fill_rounded_rect(&mut frame, hx - 34, hy - 22, 68, 44, 6, Rgba([138, 146, 158, 255]));
-                    fill_rounded_rect(&mut frame, hx + 4, hy - 14, 24, 28, 4, Rgba([220, 186, 128, 255]));
-                    fill_circle(&mut frame, hx - 12, hy - 44, 9, Rgba([46, 232, 118, 255]));
+                    fill_rounded_rect(&mut frame, hx - 42, hy - 26, 44, 52, 5, Rgba([132, 138, 150, 255]));
+                    fill_circle(&mut frame, hx - 26, hy - 12, 4, Rgba([28, 32, 38, 255]));
+                    fill_circle(&mut frame, hx - 26, hy + 12, 4, Rgba([28, 32, 38, 255]));
+                    fill_rounded_rect(&mut frame, hx + 2, hy - 24, 30, 48, 4, Rgba([24, 26, 32, 255]));
+                    fill_rounded_rect(&mut frame, hx + 4, hy - 17, 19, 34, 3, Rgba([220, 186, 128, 255]));
+                    fill_rounded_rect(&mut frame, hx - 18, hy - 68, 44, 24, 4, Rgba([22, 24, 30, 255]));
+                    fill_circle(&mut frame, hx - 6, hy - 56, 7, Rgba([46, 232, 118, 255]));
+                    fill_circle(&mut frame, hx + 12, hy - 56, 6, Rgba([132, 38, 42, 255]));
                     for (rx, ry) in [r1, r2, r3] {
-                        fill_circle(&mut frame, rx, ry, 25, Rgba([206, 212, 224, 255]));
+                        fill_circle(&mut frame, rx, ry, 26, Rgba([206, 212, 224, 255]));
                         fill_circle(&mut frame, rx, ry, 8, Rgba([24, 26, 32, 255]));
+                        for pk in 0..3 {
+                            let pa = spin * 1.4 + pk as f32 * (std::f32::consts::TAU / 3.0);
+                            let px = rx + (pa.cos() * 15.0) as i32;
+                            let py = ry + (pa.sin() * 15.0) as i32;
+                            fill_circle(&mut frame, px, py, 4, Rgba([36, 40, 48, 255]));
+                        }
                     }
                     fill_circle(&mut frame, sup_x + 6, sup_y + 12, reel_r + 6, Rgba([0, 0, 0, 100]));
                     fill_circle(&mut frame, tak_x + 6, tak_y + 12, reel_r + 6, Rgba([0, 0, 0, 100]));
@@ -486,20 +504,17 @@ pub fn export_story_snippet_mp4(spec: &StoryClipSpec, ffmpeg_bin: &Path) -> Resu
                 }
             }
             PlaybackFace::Speaker => {
-                // Exact 2.5D Android-matched Speaker (stationary frame, moving cone, inside-out ripples, center glass cover screen!)
+                // Exact v1.18 2.5D Speaker (stationary 8-screw frame, moving cone, inside-out ripples, matte-black 3D dome cap — NO cover screen!)
                 let base_r = 380i32;
                 let beat = ((t * 4.2).sin().abs().powf(3.0) * 0.85 + (t * 8.4).sin().abs().powf(4.0) * 0.25).clamp(0.0, 1.0);
                 let cone_r = ((base_r as f32 * 0.72) * (1.0 + 0.068 * beat)) as i32;
-                let cap_r = ((base_r as f32 * 0.33) * (1.0 + 0.105 * beat)) as i32;
-                let bezel_r = (cap_r as f32 * 1.08) as i32;
+                let cap_r = ((base_r as f32 * 0.305) * (1.0 + 0.085 * beat)) as i32;
 
-                // Single soft shadow behind stationary frame
                 fill_circle(&mut frame, cx + 8, cy + 20, base_r + 16, Rgba([0, 0, 0, 75]));
 
                 if let Some(sp) = &spk_photo_img {
                     blit_over(&mut frame, sp, cx - base_r, cy - base_r);
                 } else {
-                    // Stationary surround backing + moving 2.5D cone + stationary 8-screw frame
                     fill_circle(&mut frame, cx, cy, (base_r as f32 * 0.86) as i32, Rgba([22, 24, 30, 255]));
                     if let Some(cone) = &spk_cone_img {
                         let d = (cone_r * 2).max(120) as u32;
@@ -511,22 +526,16 @@ pub fn export_story_snippet_mp4(spec: &StoryClipSpec, ffmpeg_bin: &Path) -> Resu
                     }
                 }
 
-                // Inside-out acoustic ripple across the cone surface (`bezel_r -> cone_r`)!
                 let rip_age = (t * 1.75).fract();
-                let rip_r = bezel_r + ((cone_r - bezel_r - 8).max(12) as f32 * rip_age) as i32;
+                let rip_r = cap_r + ((cone_r - cap_r - 8).max(12) as f32 * rip_age) as i32;
                 let rip_a = (((1.0 - rip_age).powi(2)) * 165.0) as u8;
                 draw_ring(&mut frame, cx, cy, rip_r, 4, Rgba([255, 255, 255, rip_a]));
 
-                // Center circular glass cover art screen + bezel + accent glow
-                fill_circle(&mut frame, cx, cy, (bezel_r as f32 * 1.25) as i32, Rgba([spec.accent_rgb[0], spec.accent_rgb[1], spec.accent_rgb[2], 36]));
-                fill_circle(&mut frame, cx + 10, cy + 12, bezel_r + 6, Rgba([0, 0, 0, 120]));
-                fill_circle(&mut frame, cx, cy, bezel_r, Rgba([24, 26, 32, 255]));
-                if let Some(lbl) = &label_square {
-                    blit_circle_rotated(&mut frame, lbl, cx, cy, cap_r, 0.0);
-                } else {
-                    fill_circle(&mut frame, cx, cy, cap_r, Rgba([18, 20, 26, 255]));
+                if let Some(cap) = &spk_cap_img {
+                    let cd = (cap_r * 2).max(80) as u32;
+                    let scaled_cap = image::imageops::resize(cap, cd, cd, image::imageops::FilterType::Triangle);
+                    blit_over(&mut frame, &scaled_cap, cx - cap_r, cy - cap_r);
                 }
-                fill_circle(&mut frame, cx - cap_r / 3, cy - cap_r / 3, cap_r / 3, Rgba([255, 255, 255, 24]));
 
                 // Recessed inner-bezel 280° progress arc with glowing white knob!
                 let arc_r = (base_r as f32 * 0.902) as i32;
@@ -647,20 +656,56 @@ fn draw_stylized_tonearm(dst: &mut RgbaImage, disc_cx: f32, disc_cy: f32, r: f32
     let (sin_t, cos_t) = angle_deg.to_radians().sin_cos();
     let to_w = |u: f32, v: f32| ((pivot_x + u * cos_t - v * sin_t) as i32, (pivot_y + u * sin_t + v * cos_t) as i32);
 
-    fill_circle(dst, pivot_x as i32, pivot_y as i32, (0.15 * r) as i32, Rgba([218, 222, 228, 255]));
-    fill_circle(dst, pivot_x as i32, pivot_y as i32, (0.05 * r) as i32, Rgba([44, 48, 56, 255]));
+    draw_thick_line(
+        dst,
+        (pivot_x - 0.02 * r) as i32,
+        (pivot_y - 0.04 * r) as i32,
+        (pivot_x - 0.08 * r) as i32,
+        (pivot_y + 0.16 * r) as i32,
+        (0.22 * r) as i32,
+        Rgba([28, 29, 34, 255]),
+    );
+    fill_circle(dst, pivot_x as i32, pivot_y as i32, (0.150 * r) as i32, Rgba([130, 134, 142, 255]));
+    fill_circle(dst, pivot_x as i32, pivot_y as i32, (0.145 * r) as i32, Rgba([218, 222, 228, 255]));
+    fill_circle(dst, pivot_x as i32, pivot_y as i32, (0.045 * r) as i32, Rgba([44, 48, 56, 255]));
+
     let cw0 = to_w(-0.05 * r, 0.0);
     let cw1 = to_w(-0.19 * r, 0.0);
-    draw_thick_line(dst, cw0.0, cw0.1, cw1.0, cw1.1, (0.085 * r) as i32, Rgba([192, 198, 208, 255]));
+    let cw2 = to_w(-0.15 * r, 0.0);
+    draw_thick_line(dst, cw0.0, cw0.1, cw1.0, cw1.1, (0.085 * r) as i32, Rgba([188, 192, 200, 255]));
+    draw_thick_line(dst, cw2.0, cw2.1, cw1.0, cw1.1, (0.095 * r) as i32, Rgba([235, 238, 242, 255]));
 
     let elb = to_w(1.06 * r, 0.0);
     let col = to_w(1.22 * r, 0.075 * r);
     let tip = to_w(1.38 * r, 0.140 * r);
     let tw = (0.036 * r) as i32;
     draw_thick_line(dst, pivot_x as i32 + 5, pivot_y as i32 + 8, elb.0 + 5, elb.1 + 8, tw, Rgba([0, 0, 0, 95]));
-    draw_thick_line(dst, pivot_x as i32, pivot_y as i32, elb.0, elb.1, tw, Rgba([216, 220, 228, 255]));
-    draw_thick_line(dst, elb.0, elb.1, col.0, col.1, tw, Rgba([216, 220, 228, 255]));
-    draw_thick_line(dst, col.0, col.1, tip.0, tip.1, (0.075 * r) as i32, Rgba([24, 26, 32, 255]));
+    draw_thick_line(dst, elb.0 + 5, elb.1 + 8, col.0 + 5, col.1 + 8, tw, Rgba([0, 0, 0, 95]));
+    draw_thick_line(dst, pivot_x as i32, pivot_y as i32, elb.0, elb.1, tw, Rgba([214, 218, 225, 255]));
+    draw_thick_line(dst, elb.0, elb.1, col.0, col.1, tw, Rgba([214, 218, 225, 255]));
+    let hl0 = to_w(0.08 * r, -0.008 * r);
+    let hl1 = to_w(1.04 * r, -0.008 * r);
+    draw_thick_line(dst, hl0.0, hl0.1, hl1.0, hl1.1, (tw / 3).max(2), Rgba([248, 250, 255, 255]));
+
+    draw_thick_line(dst, col.0, col.1, tip.0, tip.1, (0.105 * r) as i32, Rgba([24, 25, 29, 255]));
+    let dx = (tip.0 - col.0) as f32;
+    let dy = (tip.1 - col.1) as f32;
+    let len = (dx * dx + dy * dy).sqrt().max(1.0);
+    let ux = dx / len;
+    let uy = dy / len;
+    let px = -uy;
+    let py = ux;
+    let la_x = (col.0 as f32 + ux * (0.05 * r) - px * (0.048 * r)) as i32;
+    let la_y = (col.1 as f32 + uy * (0.05 * r) - py * (0.048 * r)) as i32;
+    let lb_x = (la_x as f32 - px * (0.065 * r) + ux * (0.04 * r)) as i32;
+    let lb_y = (la_y as f32 - py * (0.065 * r) + uy * (0.04 * r)) as i32;
+    draw_thick_line(dst, la_x, la_y, lb_x, lb_y, 4, Rgba([210, 214, 220, 255]));
+    let sm_x = col.0 as f32 + dx * 0.45;
+    let sm_y = col.1 as f32 + dy * 0.45;
+    for sign in [-1.0_f32, 1.0] {
+        fill_circle(dst, (sm_x + px * (0.022 * r) * sign) as i32, (sm_y + py * (0.022 * r) * sign) as i32, (0.013 * r).max(3.0) as i32, Rgba([225, 228, 236, 255]));
+    }
+    fill_circle(dst, (tip.0 as f32 + ux * (0.032 * r)) as i32, (tip.1 as f32 + uy * (0.032 * r)) as i32, (0.017 * r).max(4.0) as i32, Rgba([238, 240, 246, 255]));
 }
 
 fn draw_ring(img: &mut RgbaImage, cx: i32, cy: i32, r: i32, thick: i32, col: Rgba<u8>) {

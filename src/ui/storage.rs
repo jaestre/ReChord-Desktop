@@ -79,10 +79,10 @@ pub(super) fn settings_section(app: &mut App, ui: &mut Ui) {
     let headline = match usage.as_ref() {
         Some(u) if u.drives.len() == 1 => {
             let percent = percent_of(u.total(), u.drives[0].total);
-            format!("BitChord uses {} of your storage ({percent}), which is split into", cache::format_size(u.total()))
+            format!("ReChord uses {} of your storage ({percent}), which is split into", cache::format_size(u.total()))
         }
-        Some(u) => format!("BitChord uses {} across {} disks, which is split into", cache::format_size(u.total()), u.drives.len()),
-        None => "Working out how much room BitChord takes…".to_owned(),
+        Some(u) => format!("ReChord uses {} across {} disks, which is split into", cache::format_size(u.total()), u.drives.len()),
+        None => "Working out how much room ReChord takes…".to_owned(),
     };
     section_text(ui, &headline);
     ui.add_space(14.0);
@@ -143,7 +143,7 @@ fn overall_card(ui: &mut Ui, id: egui::Id, title: &str, drive: Option<&Drive>) {
         };
         let mut x = rect.left();
         swatch(p, x, GREEN);
-        let g = p.layout_no_wrap("BitChord".to_owned(), theme::semibold(16.0), theme::text());
+        let g = p.layout_no_wrap("ReChord".to_owned(), theme::semibold(16.0), theme::text());
         p.galley(pos2(x + 28.0, rect.center().y - g.size().y / 2.0), g.clone(), theme::text());
         x += 28.0 + g.size().x + 16.0;
         swatch(p, x, OTHERS);
@@ -165,7 +165,7 @@ fn breakdown_card(ui: &mut Ui, id: egui::Id, usage: Option<&Usage>) {
         None => (0, 0, 0),
     };
     storage_card(ui, |ui| {
-        ui.label(egui::RichText::new("BitChord app data usage").font(theme::bold(17.0)).color(theme::text()));
+        ui.label(egui::RichText::new("ReChord app data usage").font(theme::bold(17.0)).color(theme::text()));
         ui.add_space(14.0);
         usage_bar(ui, id.with("bar"), &[(ORANGE, cache), (GREEN, songs), (BLUE, data)], cache + songs + data);
         ui.add_space(16.0);

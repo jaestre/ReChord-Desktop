@@ -4884,7 +4884,7 @@ impl MusicSource {
     /// The row's name, as Settings shows it.
     pub fn label(self) -> &'static str {
         match self {
-            Self::Addons => "Bitchord addons",
+            Self::Addons => "ReChord addons",
             Self::JioSaavn => "JioSaavn",
             Self::Youtube => "YouTube Music",
         }
