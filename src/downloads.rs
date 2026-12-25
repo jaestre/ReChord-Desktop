@@ -270,7 +270,112 @@ pub fn all_listed(tracks: &[Track]) -> bool {
 
 /// The downloaded songs still on disk, newest first: the Downloads page. A song
 /// version is listed as the song (its file plays for the music video too).
+/// Registers an externally written download (e.g. from Qobuz/TIDAL/Deezer add-on FLAC download)
+/// into `downloads.json` so it immediately appears on the Downloads page.
+pub fn register_external(track: Track, path: PathBuf, duration_ms: u64) {
+    let id = track.id.clone();
+    {
+        let mut st = STATE.write().unwrap();
+        st.gone.remove(&id);
+        st.index.insert(
+            id.clone(),
+            Entry {
+                path,
+                duration_ms,
+                loudness_db: None,
+                stands_for: None,
+                videos: Vec::new(),
+                song: Some(track),
+            },
+        );
+        st.saved.push(id);
+        st.relink();
+    }
+    write_index();
+}
+
+/// Scans the Downloads folder for any unindexed audio files on disk (e.g. add-on downloads or
+/// pre-existing files in Music\BitChord) and registers them so Downloads never shows 0 when files exist!
+fn scan_unindexed_in_folder() {
+    let (dir, known_paths): (PathBuf, HashSet<PathBuf>) = {
+        let st = STATE.read().unwrap();
+        let set = st
+            .index
+            .values()
+            .map(|e| std::fs::canonicalize(&e.path).unwrap_or_else(|_| e.path.clone()))
+            .collect();
+        (st.folder.clone(), set)
+    };
+    let Ok(rd) = std::fs::read_dir(&dir) else { return };
+    let mut discovered = Vec::new();
+    for ent in rd.flatten() {
+        let p = ent.path();
+        if !p.is_file() {
+            continue;
+        }
+        let fname = p.file_name().and_then(|s| s.to_str()).unwrap_or("");
+        if fname.starts_with('.') {
+            continue;
+        }
+        let ext = p.extension().and_then(|s| s.to_str()).map(str::to_ascii_lowercase).unwrap_or_default();
+        if !matches!(ext.as_str(), "flac" | "m4a" | "mp3" | "wav" | "ogg" | "opus" | "webm" | "alac" | "aiff" | "aif" | "dsf" | "dff") {
+            continue;
+        }
+        let canon = std::fs::canonicalize(&p).unwrap_or_else(|_| p.clone());
+        if known_paths.contains(&canon) {
+            continue;
+        }
+        let stem = p.file_stem().and_then(|s| s.to_str()).unwrap_or("Downloaded Track").trim();
+        let (artist, title) = match stem.split_once(" - ") {
+            Some((a, t)) if !a.trim().is_empty() && !t.trim().is_empty() => (a.trim().to_owned(), t.trim().to_owned()),
+            _ => ("Downloaded".to_owned(), stem.to_owned()),
+        };
+        let id = format!("dl:{:x}", sha1_hex_path(&canon));
+        let song = Track {
+            id: id.clone(),
+            title,
+            artists: vec![crate::model::Link { id: None, name: artist }],
+            ..Default::default()
+        };
+        discovered.push((id, p, song));
+    }
+    if discovered.is_empty() {
+        return;
+    }
+    {
+        let mut st = STATE.write().unwrap();
+        for (id, path, song) in discovered {
+            if st.index.contains_key(&id) {
+                continue;
+            }
+            st.gone.remove(&id);
+            st.index.insert(
+                id.clone(),
+                Entry {
+                    path,
+                    duration_ms: 0,
+                    loudness_db: None,
+                    stands_for: None,
+                    videos: Vec::new(),
+                    song: Some(song),
+                },
+            );
+            st.saved.push(id);
+        }
+        st.relink();
+    }
+    write_index();
+}
+
+fn sha1_hex_path(p: &Path) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    p.to_string_lossy().to_ascii_lowercase().hash(&mut h);
+    h.finish()
+}
+
 pub fn list() -> Vec<Track> {
+    scan_unindexed_in_folder();
     let (entries, since) = {
         let st = STATE.read().unwrap();
         (st.index.iter().map(|(id, e)| (id.clone(), e.clone())).collect::<Vec<_>>(), st.saved.len())
@@ -433,11 +538,24 @@ fn add_video(first: &mut Option<String>, videos: &mut Vec<String>, video_id: &st
     true
 }
 
-/// A downloaded song's audio, as a complete stream buffer for playback.
+/// A downloaded song's audio, as a complete stream buffer for playback (supports FLAC, M4A, MP3, WAV, OGG, Opus).
 pub fn open(video_id: &str) -> Option<Arc<Shared>> {
     let entry = STATE.read().unwrap().index.get(video_id).cloned()?;
     let data = std::fs::read(&entry.path).ok()?;
-    log::info!("{video_id}: playing the downloaded file");
+    let ext = entry.path.extension().and_then(|s| s.to_str()).map(str::to_ascii_lowercase).unwrap_or_default();
+    log::info!("{video_id}: playing the downloaded file ({})", entry.path.display());
+    if data.starts_with(b"fLaC") || ext == "flac" {
+        return Some(Shared::from_bytes_with_format(data, entry.duration_ms, entry.loudness_db, crate::stream::Format::File { hint: "flac", mime: None }, None));
+    }
+    if ext == "mp3" {
+        return Some(Shared::from_bytes_with_format(data, entry.duration_ms, entry.loudness_db, crate::stream::Format::File { hint: "mp3", mime: None }, None));
+    }
+    if ext == "wav" {
+        return Some(Shared::from_bytes_with_format(data, entry.duration_ms, entry.loudness_db, crate::stream::Format::File { hint: "wav", mime: None }, None));
+    }
+    if matches!(ext.as_str(), "ogg" | "opus") {
+        return Some(Shared::from_bytes_with_format(data, entry.duration_ms, entry.loudness_db, crate::stream::Format::File { hint: "ogg", mime: None }, None));
+    }
     Some(Shared::from_bytes(data, entry.duration_ms, entry.loudness_db))
 }
 

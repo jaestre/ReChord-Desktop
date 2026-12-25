@@ -3266,11 +3266,12 @@ fn settings_audio_output(app: &mut App, ui: &mut Ui) {
                 "Switch to WASAPI Shared when idle",
                 Some("Immediately release WASAPI Exclusive and switch to WASAPI Shared when no song is playing or playback is paused, then restore Exclusive automatically on Play."),
                 |ui| {
-                    if toggle(ui, &mut app.rechord.wasapi_auto_shared_idle, "Switch to WASAPI Shared when idle").changed() {
-                        if !app.rechord.wasapi_auto_shared_idle && app.rechord.wasapi_idle_released {
-                            app.rechord.wasapi_idle_released = false;
-                            app.apply_output_mode();
-                        }
+                    if toggle(ui, &mut app.rechord.wasapi_auto_shared_idle, "Switch to WASAPI Shared when idle").changed()
+                        && !app.rechord.wasapi_auto_shared_idle
+                        && app.rechord.wasapi_idle_released
+                    {
+                        app.rechord.wasapi_idle_released = false;
+                        app.apply_output_mode();
                     }
                 },
             );
@@ -4010,7 +4011,14 @@ fn settings_updates(app: &mut App, ui: &mut Ui) {
 /// engine, the UI, the jam sync, the installers — is ytm-rs's code, and the credit
 /// for that belongs with ytm-rs. The README's Acknowledgements has the whole list.
 fn settings_about(ui: &mut Ui) {
-    settings_section(ui, tr!("settings-about"), None, None, |ui| {
+    settings_section(ui, tr!("settings-about"), Some("v1.19.0 · Wave 6"), None, |ui| {
+        setting_row(
+            ui,
+            "ReChord Desktop Build",
+            Some("v1.19.0 (Wave 6 Verified) · 2.5D Speaker, Karaoke Stage, WASAPI Idle Shared, Jellyfin/Plex, Drag-and-Drop Play & Downloads Sync"),
+            |_| {},
+        );
+        divider(ui);
         about_row(ui, "A fork of ytm-rs", "By grapedjuice — most of the code this app runs, from playback to the installers, comes from ytm-rs.", "github.com/grapedjuice/ytm-rs", "https://github.com/grapedjuice/ytm-rs");
         divider(ui);
         about_row(ui, "It continues BitChord-PC-Continued", "By jackychan4891 — in the style of the BitChord Android app by kushagrasinghx, which made the icon and hosts the Listen Together relay.", "github.com/jackychan4891/BitChord-PC-Continued", "https://github.com/jackychan4891/BitChord-PC-Continued");

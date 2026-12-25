@@ -707,6 +707,8 @@ pub struct App {
     local_seen: u64,
     /// How many songs the last local add brought in, for a toast (set on the picker's thread).
     local_added: Arc<std::sync::Mutex<Option<usize>>>,
+    /// Tracks resolved from drag-and-drop onto the window, played immediately on arrival.
+    dropped_play: Arc<std::sync::Mutex<Option<Vec<Track>>>>,
     /// The Downloads page, read from the download index when the page opens.
     downloads: Option<Vec<Track>>,
     /// How many of this session's saves `downloads` has (`downloads::saved_since`).
@@ -1501,6 +1503,7 @@ impl App {
             local: crate::local::tracks(),
             local_seen: crate::local::revision(),
             local_added: Default::default(),
+            dropped_play: Default::default(),
             downloads: None,
             downloads_seen: 0,
             download_runs: Vec::new(),
@@ -2727,7 +2730,15 @@ impl eframe::App for App {
             self.upload_files(picked);
         }
         if !dropped.is_empty() {
-            self.add_local(ctx, dropped);
+            self.play_dropped_local(ctx, dropped);
+        }
+        if let Some(tracks) = self.dropped_play.lock().unwrap().take() {
+            self.read_local();
+            if tracks.is_empty() {
+                self.toast("No playable audio files found".to_owned());
+            } else {
+                self.actions.push(Action::Play(tracks, 0));
+            }
         }
         // Local music: files added or removed since the page last looked, and the last
         // add's count for its toast.

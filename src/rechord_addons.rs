@@ -1214,6 +1214,7 @@ pub async fn download_addon_to_flac(
         if ok && part.is_file() {
             let _ = std::fs::remove_file(&final_path);
             std::fs::rename(&part, &final_path)?;
+            crate::downloads::register_external(item.to_track(), final_path.clone(), item.duration_secs as u64 * 1000);
             crate::local::add(vec![final_path.clone()]);
             return Ok(final_path);
         }
@@ -1222,6 +1223,7 @@ pub async fn download_addon_to_flac(
 
     let fallback_path = dest_dir.join(format!("{stem}.{raw_ext}"));
     std::fs::write(&fallback_path, &bytes)?;
+    crate::downloads::register_external(item.to_track(), fallback_path.clone(), item.duration_secs as u64 * 1000);
     crate::local::add(vec![fallback_path.clone()]);
     Ok(fallback_path)
 }

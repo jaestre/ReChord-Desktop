@@ -102,6 +102,16 @@ impl App {
         });
     }
 
+    /// Plays files/folders dropped directly onto the window (importing any new ones first).
+    pub(super) fn play_dropped_local(&self, ctx: &egui::Context, files: Vec<std::path::PathBuf>) {
+        let (ctx, slot) = (ctx.clone(), self.dropped_play.clone());
+        std::thread::spawn(move || {
+            let tracks = crate::local::resolve_or_add_for_play(files, Some(ctx.clone()));
+            *slot.lock().unwrap() = Some(tracks);
+            ctx.request_repaint();
+        });
+    }
+
     /// The local-add toast, set by whichever thread finished reading files in.
     pub(super) fn take_local_added(&self) -> Option<usize> {
         self.local_added.lock().unwrap().take()

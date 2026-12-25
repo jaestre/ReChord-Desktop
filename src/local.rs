@@ -550,6 +550,37 @@ pub fn add(paths: Vec<PathBuf>) -> usize {
     add_with_progress("Importing local music…", paths, None)
 }
 
+/// Resolves dropped files/folders into playable `Track`s: imports any new audio files AND
+/// returns existing `Track`s for files already in the library so drag-and-drop ALWAYS plays!
+pub fn resolve_or_add_for_play(paths: Vec<PathBuf>, ctx: Option<egui::Context>) -> Vec<Track> {
+    let mut audio_files = Vec::new();
+    for p in paths {
+        if p.is_dir() {
+            audio_files.extend(collect_audio_files_recursive(&p));
+        } else if p.is_file() {
+            let ext = p.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase).unwrap_or_default();
+            if EXTS.contains(&ext.as_str()) {
+                audio_files.push(p);
+            }
+        }
+    }
+    if audio_files.is_empty() {
+        return Vec::new();
+    }
+    let _ = add_with_progress("Loading dropped music…", audio_files.clone(), ctx);
+    let st = STATE.read().unwrap();
+    let mut out = Vec::with_capacity(audio_files.len());
+    for p in audio_files {
+        let canon = std::fs::canonicalize(&p).unwrap_or_else(|_| p.clone());
+        if let Some(entry) = st.index.iter().find(|e| {
+            e.path == p || std::fs::canonicalize(&e.path).map(|c| c == canon).unwrap_or(false)
+        }) {
+            out.push(entry.track.clone());
+        }
+    }
+    out
+}
+
 pub fn add_with_progress(label: &str, paths: Vec<PathBuf>, ctx: Option<egui::Context>) -> usize {
     let (mut existing, covers) = {
         let st = STATE.read().unwrap();

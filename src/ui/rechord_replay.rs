@@ -647,6 +647,7 @@ pub fn search_extra_body(app: &mut App, ui: &mut Ui, q: &str) {
         app.rechord.addon_dl_busy = None;
         match res {
             Ok(p) => {
+                app.read_downloads();
                 app.toast(format!("Downloaded FLAC: {}", p.file_name().and_then(|s| s.to_str()).unwrap_or("track.flac")));
             }
             Err(e) => app.toast(format!("Add-on FLAC download failed: {e}")),

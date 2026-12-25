@@ -1673,13 +1673,12 @@ fn paint_karaoke_stage(app: &mut App, ui: &mut Ui, rect: Rect, id: &str, lyrics:
             }
         }
     };
-    let offset = app.lyric_prefs.global_offset + if lyrics.sync == Sync::Word { app.lyric_prefs.word_trim } else { app.lyric_prefs.line_trim };
-    let t = (pos + offset).max(0.0);
+    let t = (pos - app.lyric_prefs.offset(id, lyrics.provider, lyrics.sync == Sync::Word)).max(0.0);
     if playing {
         ui.ctx().request_repaint_after(std::time::Duration::from_millis(16));
     }
 
-    let (roman, trans) = decorations(app.show_roman, app.show_trans, &app.lyric_prefs.target, app.lyric_extras.as_ref(), id, lyrics);
+    let (roman, trans) = decorations(app.show_roman, app.show_trans, &app.lyric_prefs.target, app.lyrics_extras.as_deref(), id, lyrics);
     let accent = app.accent_color();
     let max_w = (rect.width() - 40.0).max(200.0);
     let scale = app.lyric_prefs.text_scale.clamp(0.75, 1.8);
@@ -1773,7 +1772,7 @@ fn paint_karaoke_stage(app: &mut App, ui: &mut Ui, rect: Rect, id: &str, lyrics:
             let g = widgets::galley(ui, tr_txt, theme::regular(sub_sz * 0.85), Color32::from_white_alpha(185), max_w);
             p.galley(pos2(cx - g.size().x * 0.5, bg_y), g.clone(), Color32::from_white_alpha(185));
             bg_y += g.size().y + 4.0;
-        } else if let Some(karaoke::Roman::Text(r_txt) | karaoke::Roman::Timed(_, r_txt)) = roman.get(ai).and_then(|x| *x) {
+        } else if let Some(Some(karaoke::Roman::Text(r_txt) | karaoke::Roman::Timed(_, r_txt))) = roman.get(ai) {
             let g = widgets::galley(ui, r_txt, theme::regular(sub_sz * 0.82), Color32::from_white_alpha(165), max_w);
             p.galley(pos2(cx - g.size().x * 0.5, bg_y), g.clone(), Color32::from_white_alpha(165));
             bg_y += g.size().y + 4.0;
