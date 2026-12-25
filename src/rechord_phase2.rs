@@ -188,18 +188,39 @@ pub const WEBVIEW_HOOK_SCRIPT: &str = r#"(function(){
             var qApp = h['X-App-Id'] || h['x-app-id'] || (h.get && h.get('X-App-Id'));
             if (qApp) window.__rcQApp = String(qApp);
             if (qTok) emitQobuz(qTok, qApp);
+            var reqUrl = String((typeof input === 'string' ? input : (input && input.url)) || '');
             var auth = h['Authorization'] || h['authorization'] || (h.get && h.get('Authorization'));
-            if (auth && String(auth).toLowerCase().indexOf('bearer ') === 0 && window.ipc) {
-              window.ipc.postMessage(JSON.stringify({ kind: 'tidal_bearer', token: String(auth).slice(7) }));
+            if (auth && String(auth).toLowerCase().indexOf('bearer ') === 0) {
+              var bTok = String(auth).slice(7).trim();
+              if (bTok.length >= 40) window.__rcTidalLastBearer = bTok;
+              // Never emit guest bearers! Only emit a bearer seen on a real signed-in user endpoint
+              if (reqUrl.indexOf('/v1/users/') !== -1 && bTok.length >= 40 && window.ipc && !window.__rcTidalSent) {
+                window.__rcTidalSent = true;
+                window.ipc.postMessage(JSON.stringify({ kind: 'tidal_bearer', token: bTok }));
+              }
             }
+          }
+        } catch (_) {}
+        var reqBodyStr = '';
+        try {
+          if (init && init.body) {
+            reqBodyStr = typeof init.body === 'string' ? init.body : (init.body.toString ? init.body.toString() : '');
           }
         } catch (_) {}
         return origFetch.apply(this, arguments).then(function(res) {
           try {
             var url = String((typeof input === 'string' ? input : (input && input.url)) || '');
             if (url.indexOf('auth.tidal.com/v1/oauth2/token') !== -1 && res.ok) {
+              var cid = '';
+              try {
+                var m = reqBodyStr.match(/client_id=([^&]+)/);
+                if (m && m[1]) cid = decodeURIComponent(m[1]);
+              } catch (_) {}
               res.clone().text().then(function(txt) {
-                if (window.ipc) window.ipc.postMessage(JSON.stringify({ kind: 'tidal_token_json', body: txt }));
+                if (txt && txt.indexOf('access_token') !== -1 && window.ipc) {
+                  window.__rcTidalSent = true;
+                  window.ipc.postMessage(JSON.stringify({ kind: 'tidal_oauth', client_id: cid, body: txt }));
+                }
               }).catch(function(){});
             }
             if (url.indexOf('/api.json/0.2/user/login') !== -1 && res.ok) {

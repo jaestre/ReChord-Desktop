@@ -282,6 +282,32 @@ pub fn format_sticker(id: &str) -> Option<crate::rechord_phase1::AudioFormatStic
     st.stickers.get(id).copied()
 }
 
+/// Returns the cached `LocalMeta` for a single local track ID (for Now Playing specs & stickers).
+pub fn meta_for(id: &str) -> Option<LocalMeta> {
+    if !is_local(id) {
+        return None;
+    }
+    let st = STATE.read().unwrap();
+    let e = st.index.iter().find(|e| e.track.id == id)?;
+    Some(LocalMeta {
+        path: e.path.clone(),
+        track: e.track.clone(),
+        album_artist: if e.album_artist.is_empty() { e.track.artist_line() } else { e.album_artist.clone() },
+        genre: if e.genre.is_empty() { "Unknown Genre".into() } else { e.genre.clone() },
+        year: e.year.clone(),
+        format_ext: if e.format_ext.is_empty() {
+            e.path.extension().and_then(|s| s.to_str()).unwrap_or("").to_ascii_uppercase()
+        } else {
+            e.format_ext.clone()
+        },
+        sample_rate: e.sample_rate,
+        bit_depth: e.bit_depth,
+        added_epoch: e.added_epoch,
+        play_count: e.play_count,
+        last_played_epoch: e.last_played_epoch,
+    })
+}
+
 /// Records a local track play for Recently Played / Most Played / Recap stats.
 pub fn record_play(id: &str) {
     if !is_local(id) {
@@ -331,43 +357,97 @@ pub fn init(data_dir: &Path) {
     st.file = file;
     st.folders_file = folders_file;
     st.covers = data_dir.join("local-covers");
-    // Songs added before the app read covers (an older version) get theirs now: one
-    // header read each, off the UI thread, the page picking them up as they land.
-    if st.index.iter().any(|e| e.track.thumbs.is_empty() && !e.no_cover) {
-        std::thread::Builder::new().name("local-covers".into()).spawn(backfill).ok();
+    // Backfill covers AND missing audio format metadata (`sample_rate`, `bit_depth`, `format_ext`)
+    // for songs imported by older builds so Hi-Res / Lossless / DSD stickers appear immediately!
+    if st.index.iter().any(|e| (e.track.thumbs.is_empty() && !e.no_cover) || e.sample_rate == 0 || e.format_ext.is_empty()) {
+        std::thread::Builder::new().name("local-backfill".into()).spawn(backfill).ok();
     }
 }
 
-/// The covers for songs already in the index whose look hadn't happened or found
-/// nothing yet. One entry at a time, so a big add isn't kept waiting on the lock.
+/// Backfills missing covers and audio header specs (`sample_rate`, `bit_depth`, `format_ext`,
+/// and O(1) sticker map) off the UI thread without holding the write lock during disk I/O.
 fn backfill() {
-    let todo: Vec<(String, PathBuf)> = {
+    let todo: Vec<(String, PathBuf, bool, bool)> = {
         let st = STATE.read().unwrap();
-        st.index.iter().filter(|e| e.track.thumbs.is_empty() && !e.no_cover).map(|e| (e.track.id.clone(), e.path.clone())).collect()
+        st.index
+            .iter()
+            .filter(|e| (e.track.thumbs.is_empty() && !e.no_cover) || e.sample_rate == 0 || e.format_ext.is_empty())
+            .map(|e| {
+                (
+                    e.track.id.clone(),
+                    e.path.clone(),
+                    e.track.thumbs.is_empty() && !e.no_cover,
+                    e.sample_rate == 0 || e.format_ext.is_empty(),
+                )
+            })
+            .collect()
     };
-    let mut found = false;
-    for (id, path) in todo {
+    let mut changed = false;
+    let mut batch_updates = 0usize;
+    for (id, path, need_cover, need_specs) in todo {
+        if !path.is_file() {
+            continue;
+        }
         let ext = path.extension().and_then(|e| e.to_str()).map(|e| e.to_ascii_lowercase()).unwrap_or_default();
-        let cover = read_tags(&path, &ext).2.and_then(|p| {
-            let covers = STATE.read().unwrap().covers.clone();
-            save_cover(&covers, &p.bytes).map(|name| Thumb { url: format!("{COVER}{name}"), width: p.width, height: p.height })
-        });
+        let (_track, _dur, raw_cover, extra) = read_tags(&path, &ext);
+        let cover_thumb = if need_cover {
+            raw_cover.and_then(|p| {
+                let covers = STATE.read().unwrap().covers.clone();
+                save_cover(&covers, &p.bytes).map(|name| Thumb { url: format!("{COVER}{name}"), width: p.width, height: p.height })
+            })
+        } else {
+            None
+        };
         let mut st = STATE.write().unwrap();
-        // Added again while this one was being read: its own cover stands.
-        if let Some(e) = st.index.iter_mut().find(|e| e.track.id == id && e.track.thumbs.is_empty()) {
-            match cover {
-                Some(thumb) => {
-                    e.track.thumbs.push(thumb);
-                    found = true;
+        let mut updated_sticker = None;
+        if let Some(e) = st.index.iter_mut().find(|e| e.track.id == id) {
+            if need_cover && e.track.thumbs.is_empty() {
+                match cover_thumb {
+                    Some(thumb) => {
+                        e.track.thumbs.push(thumb);
+                        changed = true;
+                    }
+                    None => e.no_cover = true,
                 }
-                None => e.no_cover = true,
+            }
+            if need_specs {
+                if e.format_ext.is_empty() && !ext.is_empty() {
+                    e.format_ext = ext.to_ascii_uppercase();
+                    changed = true;
+                }
+                if e.sample_rate == 0 && extra.sample_rate > 0 {
+                    e.sample_rate = extra.sample_rate;
+                    changed = true;
+                }
+                if e.bit_depth.is_none() && extra.bit_depth.is_some() {
+                    e.bit_depth = extra.bit_depth;
+                    changed = true;
+                }
+                if e.album_artist.is_empty() && !extra.album_artist.is_empty() {
+                    e.album_artist = extra.album_artist;
+                }
+                if e.genre.is_empty() && !extra.genre.is_empty() {
+                    e.genre = extra.genre;
+                }
+                if e.year.is_empty() && !extra.year.is_empty() {
+                    e.year = extra.year;
+                }
+                updated_sticker = Some(entry_sticker(e));
             }
         }
+        if let Some(stkr) = updated_sticker {
+            st.stickers.insert(id, stkr);
+        }
+        drop(st);
+        batch_updates += 1;
+        if changed && batch_updates.is_multiple_of(64) {
+            REVISED.fetch_add(1, Ordering::Relaxed);
+        }
     }
-    if found {
+    if changed {
         REVISED.fetch_add(1, Ordering::Relaxed);
+        write_index();
     }
-    write_index();
 }
 
 /// Save the index whole or not at all: a crash mid-write doesn't lose it. Called after
@@ -658,7 +738,7 @@ fn read_tags(path: &Path, ext: &str) -> (Track, Option<u32>, Option<Picture>, Ex
                         let params = probed.format.tracks().iter().find(|t| t.codec_params.sample_rate.is_some()).map(|t| t.codec_params.clone());
                         if let Some(p) = params {
                             extra.sample_rate = p.sample_rate.unwrap_or(0);
-                            extra.bit_depth = p.bits_per_sample.map(|b| b as u8);
+                            extra.bit_depth = p.bits_per_sample.or(p.bits_per_coded_sample).map(|b| b as u8);
                             if let (Some(frames), Some(base)) = (p.n_frames, p.time_base) {
                                 let t = base.calc_time(frames);
                                 duration = Some(t.seconds.min(u32::MAX as u64) as u32);

@@ -400,7 +400,11 @@ fn run(site: Site, profile_dir: PathBuf) -> anyhow::Result<Outcome> {
         crate::proxy::webview(builder, matches!(site, Site::Google))
             .with_url(site.start())
             .with_on_page_load_handler(move |ev, url| {
-                if matches!(ev, PageLoadEvent::Finished) && url.starts_with(site.home()) {
+                // For Deezer, `start` (`https://www.deezer.com/login`) already starts with `home`
+                // (`https://www.deezer.com/`): wait until the flow actually leaves `/login` so a
+                // stale `arl` cookie in the WebView profile is never captured prematurely!
+                let on_login_gate = matches!(site, Site::Deezer) && url.contains("/login");
+                if matches!(ev, PageLoadEvent::Finished) && url.starts_with(site.home()) && !on_login_gate {
                     let _ = proxy.send_event(());
                 }
             }),

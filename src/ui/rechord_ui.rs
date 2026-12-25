@@ -134,7 +134,8 @@ pub struct ReChordState {
     pub addon_search_busy: bool,
     pub addon_search_last_q: String,
     pub addon_search_results: Vec<crate::rechord_addons::AddonSearchTrack>,
-    pub addon_search_rx: Arc<Mutex<Option<(String, Vec<crate::rechord_addons::AddonSearchTrack>)>>>,
+    pub addon_search_notices: Vec<String>,
+    pub addon_search_rx: Arc<Mutex<Option<(String, crate::rechord_addons::AddonSearchReport)>>>,
     pub addon_dl_busy: Option<String>,
     pub addon_dl_rx: Arc<Mutex<Option<Result<PathBuf, String>>>>,
 }
@@ -196,6 +197,7 @@ impl Default for ReChordState {
             addon_search_busy: false,
             addon_search_last_q: String::new(),
             addon_search_results: Vec::new(),
+            addon_search_notices: Vec::new(),
             addon_search_rx: Arc::new(Mutex::new(None)),
             addon_dl_busy: None,
             addon_dl_rx: Arc::new(Mutex::new(None)),
@@ -264,9 +266,15 @@ impl ReChordState {
         if let Some(v) = get("rechord_peq_mode") {
             s.peq_mode = v == "1";
         }
-        s.qobuz_enabled = crate::vault::get("rechord_qobuz", data_dir).is_some();
-        s.tidal_enabled = crate::vault::get("rechord_tidal", data_dir).is_some();
-        s.deezer_enabled = crate::vault::get("rechord_deezer", data_dir).is_some();
+        let q_signed = crate::vault::get("rechord_qobuz", data_dir).is_some();
+        let t_signed = crate::vault::get("rechord_tidal", data_dir).is_some();
+        let d_signed = crate::vault::get("rechord_deezer", data_dir).is_some();
+        s.qobuz_enabled = q_signed && get("rechord_qobuz_enabled").is_none_or(|v| v == "1");
+        s.tidal_enabled = t_signed && get("rechord_tidal_enabled").is_none_or(|v| v == "1");
+        s.deezer_enabled = d_signed && get("rechord_deezer_enabled").is_none_or(|v| v == "1");
+        crate::rechord_addons::set_provider_enabled(crate::rechord_addons::AddonProvider::Qobuz, s.qobuz_enabled);
+        crate::rechord_addons::set_provider_enabled(crate::rechord_addons::AddonProvider::Tidal, s.tidal_enabled);
+        crate::rechord_addons::set_provider_enabled(crate::rechord_addons::AddonProvider::Deezer, s.deezer_enabled);
         s
     }
 
@@ -299,6 +307,9 @@ impl ReChordState {
         storage.set_string("rechord_queue_autofill", af.to_owned());
         storage.set_string("rechord_strict_lossless", b(self.strict_lossless));
         storage.set_string("rechord_peq_mode", b(self.peq_mode));
+        storage.set_string("rechord_qobuz_enabled", b(self.qobuz_enabled));
+        storage.set_string("rechord_tidal_enabled", b(self.tidal_enabled));
+        storage.set_string("rechord_deezer_enabled", b(self.deezer_enabled));
     }
 }
 
@@ -615,7 +626,7 @@ pub fn local_music_body(app: &mut App, ui: &mut Ui) {
     // Action row
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing.x = 8.0;
-        if widgets::pill(ui, "Add folder (recursive)", Some(theme::icon::FOLDER_OPEN), true).clicked() {
+        if widgets::pill(ui, "Add folder", Some(theme::icon::FOLDER_OPEN), true).clicked() {
             app.pick_local_folder(ui.ctx());
         }
         if widgets::pill(ui, "Add files", Some(theme::icon::MUSIC), false).clicked() {
@@ -666,7 +677,7 @@ pub fn local_music_body(app: &mut App, ui: &mut Ui) {
 
     ui.add_space(12.0);
     if entries.is_empty() {
-        ui.label(RichText::new("No local music imported yet. Click \"Add folder (recursive)\" to import an entire music folder and all of its subfolders.").color(theme::text_dim()));
+        ui.label(RichText::new("No local music imported yet. Click \"Add folder\" to import an entire music folder and all of its subfolders.").color(theme::text_dim()));
         return;
     }
 
@@ -1067,10 +1078,20 @@ pub fn modals(app: &mut App, ctx: &egui::Context) {
                 let key = format!("rechord_{}", prov.id());
                 let _ = crate::vault::set(&key, app.backend.data_dir(), val.as_bytes());
                 match prov {
-                    StreamingAddonProvider::Qobuz => app.rechord.qobuz_enabled = true,
-                    StreamingAddonProvider::Tidal => app.rechord.tidal_enabled = true,
-                    StreamingAddonProvider::Deezer => app.rechord.deezer_enabled = true,
+                    StreamingAddonProvider::Qobuz => {
+                        app.rechord.qobuz_enabled = true;
+                        crate::rechord_addons::set_provider_enabled(crate::rechord_addons::AddonProvider::Qobuz, true);
+                    }
+                    StreamingAddonProvider::Tidal => {
+                        app.rechord.tidal_enabled = true;
+                        crate::rechord_addons::set_provider_enabled(crate::rechord_addons::AddonProvider::Tidal, true);
+                    }
+                    StreamingAddonProvider::Deezer => {
+                        app.rechord.deezer_enabled = true;
+                        crate::rechord_addons::set_provider_enabled(crate::rechord_addons::AddonProvider::Deezer, true);
+                    }
                 }
+                app.rechord.addon_search_last_q.clear();
                 let msg = format!("{} add-on signed in & enabled (FLAC streaming + downloads unlocked).", prov.label());
                 app.rechord.addon_notice = msg.clone();
                 app.toast(msg);
@@ -1227,11 +1248,21 @@ pub fn native_addons_settings(app: &mut App, ui: &mut Ui) {
                             StreamingAddonProvider::Tidal => &mut app.rechord.tidal_enabled,
                             StreamingAddonProvider::Deezer => &mut app.rechord.deezer_enabled,
                         };
-                        pages::toggle(ui, on_ref, prov.label());
+                        let ap = match prov {
+                            StreamingAddonProvider::Qobuz => crate::rechord_addons::AddonProvider::Qobuz,
+                            StreamingAddonProvider::Tidal => crate::rechord_addons::AddonProvider::Tidal,
+                            StreamingAddonProvider::Deezer => crate::rechord_addons::AddonProvider::Deezer,
+                        };
+                        if pages::toggle(ui, on_ref, prov.label()).changed() {
+                            crate::rechord_addons::set_provider_enabled(ap, *on_ref);
+                            app.rechord.addon_search_last_q.clear();
+                        }
                         ui.add_space(6.0);
                         if widgets::pill(ui, "Sign out", None, false).clicked() {
                             crate::vault::delete(&key, app.backend.data_dir());
                             *on_ref = false;
+                            crate::rechord_addons::set_provider_enabled(ap, false);
+                            app.rechord.addon_search_last_q.clear();
                             app.rechord.addon_notice = format!("{} signed out.", prov.label());
                         }
                     } else if busy {

@@ -365,40 +365,40 @@ pub fn show_replay_story_modal(app: &mut App, ctx: &egui::Context) {
     let yr = data.year;
     let yr_short = yr % 100;
 
-    egui::Area::new(egui::Id::new("rechord_replay_story_modal"))
+    let story_id = egui::Id::new("rechord_replay_story_modal");
+    ctx.move_to_top(egui::LayerId::new(egui::Order::Foreground, story_id));
+    egui::Area::new(story_id)
         .order(egui::Order::Foreground)
         .fixed_pos(Pos2::ZERO)
+        .constrain(false)
         .show(ctx, |ui| {
             let screen = ctx.viewport_rect();
             ui.allocate_rect(screen, Sense::hover());
-            ui.painter().rect_filled(screen, 0.0, Color32::from_black_alpha(205));
+            ui.painter().rect_filled(screen, 0.0, Color32::from_black_alpha(210));
 
-            // 9:16 Story Stage centered in viewport
-            let stage_h = (screen.height() - 48.0).clamp(480.0, 820.0);
-            let stage_w = (stage_h * (9.0 / 16.0)).min(screen.width() - 32.0);
+            // Generously scaled 9:16 Story Stage (up to 88% viewport height, clamped cleanly) (W4-8)
+            let stage_h = (screen.height() * 0.88).clamp(540.0, 1040.0).min(screen.height() - 28.0);
+            let stage_w = (stage_h * (9.0 / 16.0)).clamp(340.0, 585.0).min(screen.width() - 32.0);
             let stage = Rect::from_center_size(screen.center(), vec2(stage_w, stage_h));
 
-            // Animated slide gradient background + floating bokeh particles
+            // Clipped stage painter so NO text or particle can ever paint past the card border!
+            let sp = ui.painter_at(stage);
             let hue_shift = (slide as f32 * 0.14).sin() * 28.0;
             let top_col = Color32::from_rgb(
-                ((accent.r() as f32 * 0.45 + 24.0 + hue_shift).clamp(16.0, 210.0)) as u8,
-                ((accent.g() as f32 * 0.42 + 20.0).clamp(16.0, 200.0)) as u8,
-                ((accent.b() as f32 * 0.55 + 36.0 - hue_shift).clamp(24.0, 230.0)) as u8,
+                ((accent.r() as f32 * 0.48 + 26.0 + hue_shift).clamp(18.0, 215.0)) as u8,
+                ((accent.g() as f32 * 0.42 + 20.0).clamp(18.0, 200.0)) as u8,
+                ((accent.b() as f32 * 0.56 + 38.0 - hue_shift).clamp(26.0, 230.0)) as u8,
             );
-            ui.painter().rect_filled(stage, CornerRadius::same(22), Color32::from_rgb(14, 17, 25));
-            ui.painter().rect_filled(
-                Rect::from_min_size(stage.min, vec2(stage.width(), stage.height() * 0.58)),
-                CornerRadius::same(22),
-                theme::with_alpha(top_col, 0.52),
-            );
-            // Floating bokeh orbs
+            let bot_col = Color32::from_rgb(13, 16, 24);
+            sp.rect_filled(stage, CornerRadius::same(22), bot_col);
+            super::shell::vgradient(&sp, stage.shrink(1.0), theme::with_alpha(top_col, 0.58), theme::with_alpha(bot_col, 0.96));
             for k in 0..8 {
                 let phase = now as f32 * 0.35 + k as f32 * 1.1;
                 let px = stage.left() + stage.width() * (0.12 + 0.76 * ((phase * 0.6 + k as f32).sin() * 0.5 + 0.5));
                 let py = stage.top() + stage.height() * (0.14 + 0.72 * ((phase * 0.4 + k as f32 * 1.7).cos() * 0.5 + 0.5));
-                ui.painter().circle_filled(pos2(px, py), 18.0 + (k % 3) as f32 * 10.0, theme::with_alpha(accent, 0.12));
+                sp.circle_filled(pos2(px, py), 18.0 + (k % 3) as f32 * 10.0, theme::with_alpha(accent, 0.12));
             }
-            ui.painter().rect_stroke(stage, CornerRadius::same(22), Stroke::new(1.2, Color32::from_white_alpha(55)), StrokeKind::Inside);
+            sp.rect_stroke(stage, CornerRadius::same(22), Stroke::new(1.2, Color32::from_white_alpha(58)), StrokeKind::Inside);
 
             // 11 segmented progress bars at top
             let pad = 16.0;
@@ -429,17 +429,17 @@ pub fn show_replay_story_modal(app: &mut App, ctx: &egui::Context) {
             );
             let close_r = Rect::from_center_size(pos2(stage.right() - 28.0, stage.top() + 42.0), Vec2::splat(30.0));
             let close_resp = ui.interact(close_r, egui::Id::new("rp_close_btn"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
-            ui.painter().circle_filled(close_r.center(), 15.0, Color32::from_white_alpha(if close_resp.hovered() { 58 } else { 30 }));
-            ui.painter().text(close_r.center(), Align2::CENTER_CENTER, icon::X.to_string(), theme::icon_font(13.0), Color32::WHITE);
+            sp.circle_filled(close_r.center(), 15.0, Color32::from_white_alpha(if close_resp.hovered() { 58 } else { 30 }));
+            super::rechord_faces::draw_vec_icon(&sp, super::rechord_faces::VecIcon::CloseX, close_r.center(), 8.5, Color32::WHITE);
 
             let pause_r = Rect::from_center_size(pos2(stage.right() - 66.0, stage.top() + 42.0), Vec2::splat(30.0));
             let pause_resp = ui.interact(pause_r, egui::Id::new("rp_pause_btn"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
-            ui.painter().circle_filled(pause_r.center(), 15.0, Color32::from_white_alpha(if pause_resp.hovered() { 58 } else { 30 }));
-            ui.painter().text(
+            sp.circle_filled(pause_r.center(), 15.0, Color32::from_white_alpha(if pause_resp.hovered() { 58 } else { 30 }));
+            super::rechord_faces::draw_vec_icon(
+                &sp,
+                if app.rechord.replay_paused { super::rechord_faces::VecIcon::Play } else { super::rechord_faces::VecIcon::Pause },
                 pause_r.center(),
-                Align2::CENTER_CENTER,
-                if app.rechord.replay_paused { icon::PLAY } else { icon::PAUSE }.to_string(),
-                theme::icon_font(12.5),
+                8.5,
                 Color32::WHITE,
             );
 
@@ -451,84 +451,97 @@ pub fn show_replay_story_modal(app: &mut App, ctx: &egui::Context) {
             let top_artist = data.top_artists.first().map(|(a, _)| a.as_str()).unwrap_or(top_song_art);
             let top_artist_plays = data.top_artists.first().map(|(_, p)| *p).unwrap_or(top_song_plays);
 
-            let p = ui.painter();
+            let p = &sp;
             let cx = body.center().x;
             let cy = body.center().y;
+            let max_w = (body.width() - 16.0).max(160.0);
+            let paint_centered = |y: f32, txt: &str, font: egui::FontId, col: Color32| {
+                let g = widgets::galley(ui, txt, font, col, max_w);
+                p.galley(pos2(cx - g.size().x * 0.5, y - g.size().y * 0.5), g, col);
+            };
+            let paint_left = |x: f32, y: f32, w: f32, txt: &str, font: egui::FontId, col: Color32| {
+                let g = widgets::galley(ui, txt, font, col, w.max(60.0));
+                p.galley(pos2(x, y), g, col);
+            };
             match slide {
                 0 => {
-                    p.text(pos2(cx, cy - 80.0), Align2::CENTER_CENTER, format!("REPLAY '{yr_short:02}"), theme::bold(16.0), accent);
-                    p.text(pos2(cx, cy - 30.0), Align2::CENTER_CENTER, format!("Your {yr}"), theme::bold(40.0), Color32::WHITE);
-                    p.text(pos2(cx, cy + 20.0), Align2::CENTER_CENTER, "in ReChord", theme::bold(36.0), Color32::WHITE);
-                    p.text(pos2(cx, cy + 80.0), Align2::CENTER_CENTER, "Tap right to explore your soundtrack", theme::regular(13.5), Color32::from_white_alpha(190));
+                    paint_centered(cy - 86.0, &format!("REPLAY '{yr_short:02}"), theme::bold(17.0), accent);
+                    paint_centered(cy - 30.0, &format!("Your {yr}"), theme::bold(42.0), Color32::WHITE);
+                    paint_centered(cy + 24.0, "in ReChord", theme::bold(38.0), Color32::WHITE);
+                    paint_centered(cy + 88.0, "Tap right to explore your soundtrack", theme::regular(14.0), Color32::from_white_alpha(195));
                 }
                 1 => {
-                    p.text(pos2(cx, cy - 90.0), Align2::CENTER_CENTER, "TIME IN THE MUSIC", theme::bold(13.0), accent);
-                    p.text(pos2(cx, cy - 26.0), Align2::CENTER_CENTER, format!("{} min", data.total_minutes), theme::bold(46.0), Color32::WHITE);
-                    p.text(pos2(cx, cy + 38.0), Align2::CENTER_CENTER, format!("{} total plays across {} artists", data.total_plays, data.unique_artists), theme::regular(14.0), Color32::from_white_alpha(210));
+                    paint_centered(cy - 92.0, "TIME IN THE MUSIC", theme::bold(13.5), accent);
+                    paint_centered(cy - 26.0, &format!("{} min", data.total_minutes), theme::bold(48.0), Color32::WHITE);
+                    paint_centered(cy + 42.0, &format!("{} total plays across {} artists", data.total_plays, data.unique_artists), theme::regular(14.5), Color32::from_white_alpha(210));
                 }
                 2 => {
-                    p.text(pos2(cx, cy - 105.0), Align2::CENTER_CENTER, "YOUR #1 SONG", theme::bold(13.0), accent);
-                    p.text(pos2(cx, cy - 42.0), Align2::CENTER_CENTER, top_song, theme::bold(26.0), Color32::WHITE);
-                    p.text(pos2(cx, cy + 4.0), Align2::CENTER_CENTER, top_song_art, theme::regular(16.0), Color32::from_white_alpha(210));
-                    p.text(pos2(cx, cy + 56.0), Align2::CENTER_CENTER, format!("Played {top_song_plays} times"), theme::semibold(15.0), accent);
+                    paint_centered(cy - 105.0, "YOUR #1 SONG", theme::bold(13.5), accent);
+                    paint_centered(cy - 40.0, top_song, theme::bold(26.0), Color32::WHITE);
+                    paint_centered(cy + 8.0, top_song_art, theme::regular(16.0), Color32::from_white_alpha(210));
+                    paint_centered(cy + 60.0, &format!("Played {top_song_plays} times"), theme::semibold(15.5), accent);
                 }
                 3 => {
-                    p.text(pos2(cx, body.top() + 20.0), Align2::CENTER_CENTER, "TOP 5 SONGS", theme::bold(16.0), accent);
+                    paint_centered(body.top() + 24.0, "TOP 5 SONGS", theme::bold(17.0), accent);
+                    let row_w = (body.width() - 48.0).max(120.0);
+                    let row_step = ((body.height() - 88.0) / 5.0).clamp(58.0, 92.0);
                     for (i, (_, t, a, c)) in data.top_tracks.iter().take(5).enumerate() {
-                        let y = body.top() + 72.0 + i as f32 * 70.0;
+                        let y = body.top() + 70.0 + i as f32 * row_step;
                         p.text(pos2(body.left(), y), Align2::LEFT_TOP, format!("#{}", i + 1), theme::bold(20.0), accent);
-                        p.text(pos2(body.left() + 42.0, y), Align2::LEFT_TOP, t, theme::semibold(15.0), Color32::WHITE);
-                        p.text(pos2(body.left() + 42.0, y + 22.0), Align2::LEFT_TOP, format!("{a} · {c} plays"), theme::regular(12.0), Color32::from_white_alpha(190));
+                        paint_left(body.left() + 42.0, y, row_w, t, theme::semibold(15.0), Color32::WHITE);
+                        paint_left(body.left() + 42.0, y + 23.0, row_w, &format!("{a} · {c} plays"), theme::regular(12.5), Color32::from_white_alpha(190));
                     }
                 }
                 4 => {
-                    p.text(pos2(cx, cy - 95.0), Align2::CENTER_CENTER, "YOUR #1 ARTIST", theme::bold(13.0), accent);
-                    p.text(pos2(cx, cy - 30.0), Align2::CENTER_CENTER, top_artist, theme::bold(30.0), Color32::WHITE);
-                    p.text(pos2(cx, cy + 28.0), Align2::CENTER_CENTER, format!("{top_artist_plays} plays this year"), theme::semibold(15.0), Color32::from_white_alpha(210));
+                    paint_centered(cy - 95.0, "YOUR #1 ARTIST", theme::bold(13.5), accent);
+                    paint_centered(cy - 28.0, top_artist, theme::bold(30.0), Color32::WHITE);
+                    paint_centered(cy + 30.0, &format!("{top_artist_plays} plays this year"), theme::semibold(15.5), Color32::from_white_alpha(210));
                 }
                 5 => {
-                    p.text(pos2(cx, body.top() + 20.0), Align2::CENTER_CENTER, "TOP 5 ARTISTS", theme::bold(16.0), accent);
+                    paint_centered(body.top() + 24.0, "TOP 5 ARTISTS", theme::bold(17.0), accent);
+                    let row_w = (body.width() - 120.0).max(110.0);
+                    let row_step = ((body.height() - 92.0) / 5.0).clamp(54.0, 86.0);
                     for (i, (a, c)) in data.top_artists.iter().take(5).enumerate() {
-                        let y = body.top() + 76.0 + i as f32 * 64.0;
+                        let y = body.top() + 74.0 + i as f32 * row_step;
                         p.text(pos2(body.left(), y), Align2::LEFT_TOP, format!("#{}", i + 1), theme::bold(19.0), accent);
-                        p.text(pos2(body.left() + 42.0, y), Align2::LEFT_TOP, a, theme::semibold(16.0), Color32::WHITE);
-                        p.text(pos2(body.right(), y + 4.0), Align2::RIGHT_TOP, format!("{c} plays"), theme::regular(13.0), Color32::from_white_alpha(190));
+                        paint_left(body.left() + 42.0, y, row_w, a, theme::semibold(16.0), Color32::WHITE);
+                        p.text(pos2(body.right(), y + 3.0), Align2::RIGHT_TOP, format!("{c} plays"), theme::regular(13.0), Color32::from_white_alpha(190));
                     }
                 }
                 6 => {
-                    p.text(pos2(cx, cy - 115.0), Align2::CENTER_CENTER, "AUDIOPHILE QUALITY DNA", theme::bold(13.5), accent);
-                    p.text(pos2(cx, cy - 50.0), Align2::CENTER_CENTER, format!("{} Hi-Res · {} DSD", data.hires_count, data.dsd_count), theme::bold(26.0), Color32::WHITE);
-                    p.text(pos2(cx, cy + 4.0), Align2::CENTER_CENTER, format!("{} Lossless FLAC/ALAC/WAV tracks", data.lossless_count), theme::regular(14.5), Color32::from_white_alpha(215));
-                    p.text(pos2(cx, cy + 52.0), Align2::CENTER_CENTER, format!("{} total tracks in your local crate", data.local_count), theme::regular(13.5), Color32::from_white_alpha(180));
+                    paint_centered(cy - 115.0, "AUDIOPHILE QUALITY DNA", theme::bold(14.0), accent);
+                    paint_centered(cy - 48.0, &format!("{} Hi-Res · {} DSD", data.hires_count, data.dsd_count), theme::bold(27.0), Color32::WHITE);
+                    paint_centered(cy + 8.0, &format!("{} Lossless FLAC/ALAC/WAV tracks", data.lossless_count), theme::regular(15.0), Color32::from_white_alpha(215));
+                    paint_centered(cy + 56.0, &format!("{} total tracks in your local crate", data.local_count), theme::regular(14.0), Color32::from_white_alpha(180));
                 }
                 7 => {
-                    p.text(pos2(cx, cy - 90.0), Align2::CENTER_CENTER, "FAVORITE ALBUM", theme::bold(13.5), accent);
-                    p.text(pos2(cx, cy - 26.0), Align2::CENTER_CENTER, &data.top_album, theme::bold(25.0), Color32::WHITE);
-                    p.text(pos2(cx, cy + 32.0), Align2::CENTER_CENTER, "The record you kept spinning back to", theme::regular(13.5), Color32::from_white_alpha(195));
+                    paint_centered(cy - 90.0, "FAVORITE ALBUM", theme::bold(14.0), accent);
+                    paint_centered(cy - 24.0, &data.top_album, theme::bold(25.0), Color32::WHITE);
+                    paint_centered(cy + 34.0, "The record you kept spinning back to", theme::regular(14.0), Color32::from_white_alpha(195));
                 }
                 8 => {
-                    p.text(pos2(cx, cy - 90.0), Align2::CENTER_CENTER, "LISTENING RHYTHM", theme::bold(13.5), accent);
+                    paint_centered(cy - 90.0, "LISTENING RHYTHM", theme::bold(14.0), accent);
                     let avg = if data.total_plays > 0 { (data.total_minutes * 60) / data.total_plays } else { 0 };
-                    p.text(pos2(cx, cy - 26.0), Align2::CENTER_CENTER, format!("{}:{:02} avg", avg / 60, avg % 60), theme::bold(36.0), Color32::WHITE);
-                    p.text(pos2(cx, cy + 34.0), Align2::CENTER_CENTER, "Average uninterrupted listen per track", theme::regular(13.5), Color32::from_white_alpha(195));
+                    paint_centered(cy - 24.0, &format!("{}:{:02} avg", avg / 60, avg % 60), theme::bold(38.0), Color32::WHITE);
+                    paint_centered(cy + 36.0, "Average uninterrupted listen per track", theme::regular(14.0), Color32::from_white_alpha(195));
                 }
                 9 => {
-                    p.text(pos2(cx, cy - 90.0), Align2::CENTER_CENTER, "YOUR MUSIC AURA", theme::bold(13.5), accent);
-                    p.circle_filled(pos2(cx, cy), 68.0, theme::with_alpha(accent, 0.35));
-                    p.circle_stroke(pos2(cx, cy), 68.0, Stroke::new(2.0, accent));
-                    p.text(pos2(cx, cy), Align2::CENTER_CENTER, data.aura_label, theme::bold(20.0), Color32::WHITE);
+                    paint_centered(cy - 102.0, "YOUR MUSIC AURA", theme::bold(14.0), accent);
+                    p.circle_filled(pos2(cx, cy), 76.0, theme::with_alpha(accent, 0.35));
+                    p.circle_stroke(pos2(cx, cy), 76.0, Stroke::new(2.0, accent));
+                    paint_centered(cy, data.aura_label, theme::bold(20.0), Color32::WHITE);
                 }
                 _ => {
-                    // Slide 11: Full Summary Card
-                    p.text(pos2(cx, body.top() + 14.0), Align2::CENTER_CENTER, format!("YOUR {yr} SUMMARY"), theme::bold(16.0), accent);
-                    p.text(pos2(cx, body.top() + 54.0), Align2::CENTER_CENTER, format!("{} Plays · {} Min", data.total_plays, data.total_minutes), theme::bold(22.0), Color32::WHITE);
-                    p.text(pos2(cx, body.top() + 90.0), Align2::CENTER_CENTER, format!("#1 Song: {top_song}"), theme::semibold(14.0), Color32::from_white_alpha(230));
-                    p.text(pos2(cx, body.top() + 114.0), Align2::CENTER_CENTER, format!("#1 Artist: {top_artist}"), theme::regular(13.5), Color32::from_white_alpha(200));
-                    p.text(pos2(cx, body.top() + 146.0), Align2::CENTER_CENTER, format!("Aura: {}", data.aura_label), theme::semibold(13.5), accent);
+                    paint_centered(body.top() + 18.0, &format!("YOUR {yr} SUMMARY"), theme::bold(17.0), accent);
+                    paint_centered(body.top() + 58.0, &format!("{} Plays · {} Min", data.total_plays, data.total_minutes), theme::bold(23.0), Color32::WHITE);
+                    paint_centered(body.top() + 96.0, &format!("#1 Song: {top_song}"), theme::semibold(14.5), Color32::from_white_alpha(230));
+                    paint_centered(body.top() + 122.0, &format!("#1 Artist: {top_artist}"), theme::regular(14.0), Color32::from_white_alpha(200));
+                    paint_centered(body.top() + 154.0, &format!("Aura: {}", data.aura_label), theme::semibold(14.0), accent);
+                    let row_w = (body.width() - 62.0).max(120.0);
                     for (i, (_, t, _, c)) in data.top_tracks.iter().take(5).enumerate() {
-                        let y = body.top() + 190.0 + i as f32 * 38.0;
-                        p.text(pos2(body.left(), y), Align2::LEFT_TOP, format!("#{}  {t}", i + 1), theme::regular(13.5), Color32::WHITE);
-                        p.text(pos2(body.right(), y), Align2::RIGHT_TOP, format!("{c}"), theme::semibold(13.0), accent);
+                        let y = body.top() + 196.0 + i as f32 * 40.0;
+                        paint_left(body.left(), y, row_w, &format!("#{}  {t}", i + 1), theme::regular(14.0), Color32::WHITE);
+                        p.text(pos2(body.right(), y), Align2::RIGHT_TOP, format!("{c}"), theme::semibold(13.5), accent);
                     }
                 }
             }
@@ -544,9 +557,9 @@ pub fn show_replay_story_modal(app: &mut App, ctx: &egui::Context) {
                 .interact(share_r, egui::Id::new("rp_share_png_btn"), Sense::click())
                 .on_hover_text("Save 1080×1920 Replay Story PNG to Downloads\\Music\\Snippets")
                 .on_hover_cursor(egui::CursorIcon::PointingHand);
-            ui.painter().circle_filled(share_r.center(), 20.0, Color32::from_white_alpha(if share_resp.hovered() { 64 } else { 34 }));
-            ui.painter().circle_stroke(share_r.center(), 20.0, Stroke::new(1.0, Color32::from_white_alpha(60)));
-            ui.painter().text(share_r.center(), Align2::CENTER_CENTER, icon::UPLOAD.to_string(), theme::icon_font(15.0), Color32::WHITE);
+            sp.circle_filled(share_r.center(), 20.0, Color32::from_white_alpha(if share_resp.hovered() { 64 } else { 34 }));
+            sp.circle_stroke(share_r.center(), 20.0, Stroke::new(1.0, Color32::from_white_alpha(60)));
+            super::rechord_faces::draw_vec_icon(&sp, super::rechord_faces::VecIcon::ShareArrow, share_r.center(), 10.5, Color32::WHITE);
 
             if !app.rechord.replay_share_msg.is_empty() {
                 ui.painter().text(
@@ -627,10 +640,11 @@ pub fn show_replay_story_modal(app: &mut App, ctx: &egui::Context) {
 /// Renders Search in **Local Music** or **Add-ons (Qobuz · TIDAL · Deezer)** inside `pages::search()` (#20).
 pub fn search_extra_body(app: &mut App, ui: &mut Ui, q: &str) {
     // Poll completed async add-on search & download results
-    if let Some((sq, items)) = app.rechord.addon_search_rx.lock().unwrap().take() {
+    if let Some((sq, report)) = app.rechord.addon_search_rx.lock().unwrap().take() {
         app.rechord.addon_search_busy = false;
         app.rechord.addon_search_last_q = sq;
-        app.rechord.addon_search_results = items;
+        app.rechord.addon_search_results = report.tracks;
+        app.rechord.addon_search_notices = report.notices;
     }
     let addon_dl_res = app.rechord.addon_dl_rx.lock().unwrap().take();
     if let Some(res) = addon_dl_res {
@@ -733,6 +747,8 @@ pub fn search_extra_body(app: &mut App, ui: &mut Ui, q: &str) {
                 if app.rechord.addon_search_busy {
                     ui.add_space(8.0);
                     ui.spinner();
+                } else if any_signed && widgets::pill(ui, "Refresh", None, false).clicked() {
+                    app.rechord.addon_search_last_q.clear();
                 }
                 if !any_signed {
                     ui.add_space(10.0);
@@ -747,6 +763,12 @@ pub fn search_extra_body(app: &mut App, ui: &mut Ui, q: &str) {
             if !any_signed {
                 ui.label(RichText::new("Sign in to Qobuz, TIDAL (PKCE), or Deezer under Settings › Music sources to search, stream Hi-Res/FLAC, and download standardized FLAC files.").color(theme::text_dim()));
                 return;
+            }
+            for note in &app.rechord.addon_search_notices {
+                ui.label(RichText::new(format!("⚠ {note}")).size(12.5).color(Color32::from_rgb(245, 195, 78)));
+            }
+            if !app.rechord.addon_search_notices.is_empty() {
+                ui.add_space(6.0);
             }
             if app.rechord.addon_search_results.is_empty() && !app.rechord.addon_search_busy {
                 ui.label(RichText::new("No add-on tracks returned for this query.").color(theme::text_dim()));

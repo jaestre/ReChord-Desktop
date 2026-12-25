@@ -1,10 +1,11 @@
-//! Native Hi-Res Add-ons backend (Qobuz, TIDAL PKCE, Deezer `BF_CBC_STRIPE`).
+//! Native Hi-Res Add-ons backend (Qobuz, TIDAL PKCE + auto-refresh, Deezer `BF_CBC_STRIPE`).
 //!
 //! Uses only crates already locked in BitChord 4.0.0 (`reqwest`, `md-5`, `base64`, `serde_json`),
 //! keeping `Cargo.lock` and `--locked` builds completely intact.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock, Mutex};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -21,8 +22,15 @@ pub const ADDON_PREFIX: &str = "addon:";
 const BROWSER_UA: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
 const QOBUZ_API_BASE: &str = "https://www.qobuz.com/api.json/0.2";
 const DEEZER_GW_URL: &str = "https://www.deezer.com/ajax/gw-light.php?method=deezer.getUserData&input=3&api_version=1.0&api_token=";
+const TIDAL_TOKEN_URL: &str = "https://auth.tidal.com/v1/oauth2/token";
 
 static STRICT_LOSSLESS: AtomicBool = AtomicBool::new(false);
+static QOBUZ_ON: AtomicBool = AtomicBool::new(true);
+static TIDAL_ON: AtomicBool = AtomicBool::new(true);
+static DEEZER_ON: AtomicBool = AtomicBool::new(true);
+
+static QOBUZ_BUNDLE_CACHE: LazyLock<Mutex<Option<(String, Vec<String>)>>> =
+    LazyLock::new(|| Mutex::new(None));
 
 pub fn set_strict_lossless(on: bool) {
     STRICT_LOSSLESS.store(on, Ordering::Relaxed);
@@ -30,6 +38,22 @@ pub fn set_strict_lossless(on: bool) {
 
 pub fn is_strict_lossless() -> bool {
     STRICT_LOSSLESS.load(Ordering::Relaxed)
+}
+
+pub fn set_provider_enabled(prov: AddonProvider, on: bool) {
+    match prov {
+        AddonProvider::Qobuz => QOBUZ_ON.store(on, Ordering::Relaxed),
+        AddonProvider::Tidal => TIDAL_ON.store(on, Ordering::Relaxed),
+        AddonProvider::Deezer => DEEZER_ON.store(on, Ordering::Relaxed),
+    }
+}
+
+pub fn is_provider_enabled(prov: AddonProvider) -> bool {
+    match prov {
+        AddonProvider::Qobuz => QOBUZ_ON.load(Ordering::Relaxed),
+        AddonProvider::Tidal => TIDAL_ON.load(Ordering::Relaxed),
+        AddonProvider::Deezer => DEEZER_ON.load(Ordering::Relaxed),
+    }
 }
 
 pub fn is_addon_id(id: &str) -> bool {
@@ -76,6 +100,12 @@ pub struct AddonSearchTrack {
     pub artwork_url: Option<String>,
 }
 
+#[derive(Debug, Clone, Default)]
+pub struct AddonSearchReport {
+    pub tracks: Vec<AddonSearchTrack>,
+    pub notices: Vec<String>,
+}
+
 impl AddonSearchTrack {
     pub fn to_track(&self) -> Track {
         Track {
@@ -105,7 +135,13 @@ pub fn md5_hex(input: &[u8]) -> String {
     out
 }
 
-/// Parses a stored vault credential for Qobuz (`{ kind, token, app_id }` JSON or raw token).
+fn now_epoch_secs() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
 fn parse_qobuz_vault(raw: &str) -> (String, String) {
     let trimmed = raw.trim();
     if let Ok(v) = serde_json::from_str::<Value>(trimmed) {
@@ -124,18 +160,51 @@ fn parse_qobuz_vault(raw: &str) -> (String, String) {
     (trimmed.trim_matches('"').to_owned(), String::new())
 }
 
-/// Parses a stored vault credential for TIDAL (token JSON, `{ kind: "tidal_token_json", body }`,
-/// `{ kind: "tidal_bearer", token }`, or raw bearer JWT).
-fn parse_tidal_vault(raw: &str) -> (String, String) {
+#[derive(Debug, Clone, Default)]
+struct TidalCreds {
+    access_token: String,
+    refresh_token: String,
+    client_id: String,
+    country_code: String,
+    expires_at: u64,
+}
+
+fn parse_tidal_vault(raw: &str) -> TidalCreds {
     let trimmed = raw.trim();
+    let mut c = TidalCreds::default();
     if let Ok(v) = serde_json::from_str::<Value>(trimmed) {
+        c.client_id = v.get("client_id").and_then(|x| x.as_str()).unwrap_or("").trim().to_owned();
+        c.expires_at = v.get("expires_at").and_then(|x| x.as_u64()).unwrap_or(0);
+        c.country_code = v
+            .get("country_code")
+            .or_else(|| v.pointer("/user/countryCode"))
+            .and_then(|x| x.as_str())
+            .unwrap_or("")
+            .trim()
+            .to_owned();
         if let Some(body) = v.get("body").and_then(|x| x.as_str())
             && let Ok(inner) = serde_json::from_str::<Value>(body)
         {
-            let at = inner.get("access_token").and_then(|x| x.as_str()).unwrap_or("").trim().to_owned();
-            let cc = inner.pointer("/user/countryCode").and_then(|x| x.as_str()).unwrap_or("US").to_owned();
-            if !at.is_empty() {
-                return (at, cc);
+            if let Some(at) = inner.get("access_token").and_then(|x| x.as_str()) {
+                c.access_token = at.trim().to_owned();
+            }
+            if let Some(rt) = inner.get("refresh_token").and_then(|x| x.as_str()) {
+                c.refresh_token = rt.trim().to_owned();
+            }
+            if let Some(cc) = inner.pointer("/user/countryCode").and_then(|x| x.as_str())
+                && !cc.trim().is_empty()
+            {
+                c.country_code = cc.trim().to_owned();
+            }
+            if c.expires_at == 0
+                && let Some(ei) = inner.get("expires_in").and_then(|x| x.as_u64())
+                && ei > 60
+            {
+                // If stored without absolute expires_at, let first 401 trigger refresh cleanly
+                let _ = ei;
+            }
+            if !c.access_token.is_empty() {
+                return c;
             }
         }
         if let Some(at) = v
@@ -144,11 +213,29 @@ fn parse_tidal_vault(raw: &str) -> (String, String) {
             .and_then(|x| x.as_str())
             .filter(|s| !s.trim().is_empty())
         {
-            let cc = v.pointer("/user/countryCode").and_then(|x| x.as_str()).unwrap_or("US").to_owned();
-            return (at.trim().to_owned(), cc);
+            c.access_token = at.trim().to_owned();
         }
+        if let Some(rt) = v.get("refresh_token").and_then(|x| x.as_str()) {
+            c.refresh_token = rt.trim().to_owned();
+        }
+        return c;
     }
-    (trimmed.trim_matches('"').to_owned(), "US".to_owned())
+    c.access_token = trimmed.trim_matches('"').to_owned();
+    c
+}
+
+fn save_tidal_vault(data_dir: &Path, c: &TidalCreds) {
+    let payload = serde_json::json!({
+        "kind": "tidal_oauth",
+        "access_token": c.access_token,
+        "refresh_token": c.refresh_token,
+        "client_id": c.client_id,
+        "country_code": c.country_code,
+        "expires_at": c.expires_at,
+    });
+    if let Ok(bytes) = serde_json::to_vec(&payload) {
+        let _ = crate::vault::set("rechord_tidal", data_dir, &bytes);
+    }
 }
 
 fn parse_deezer_vault(raw: &str) -> Option<String> {
@@ -171,10 +258,35 @@ fn url_encode_query(q: &str) -> String {
     out
 }
 
-fn parse_qobuz_bundle_app_id(bundle_js: &str) -> Option<(String, Vec<String>)> {
-    // Extract app_id from `production:{api:{appId:"..."`
+/// Finds the actual `<script src="/resources/...bundle...js">` path on `play.qobuz.com/login`
+/// (ignoring stylesheets, favicons, and other `/resources/` assets).
+pub fn extract_qobuz_bundle_path(login_html: &str) -> Option<String> {
+    let mut scan = login_html;
+    let mut fallback: Option<String> = None;
+    while let Some(pos) = scan.find("/resources/") {
+        let rest = &scan[pos..];
+        let end = rest.find(['"', '\'', ' ', '>']).unwrap_or(rest.len());
+        let candidate = &rest[..end];
+        if candidate.ends_with(".js") {
+            if candidate.contains("bundle") {
+                return Some(candidate.to_owned());
+            }
+            if fallback.is_none() {
+                fallback = Some(candidate.to_owned());
+            }
+        }
+        scan = &scan[pos + 11..];
+    }
+    fallback
+}
+
+/// Exact Qobuz web-bundle extractor matching v1.18 `src/integrations/qobuz.rs::parse_qobuz_bundle`:
+/// matches `initialSeed("<seed>", window.utimezone.<tz>)` with `{name:".../<Tz>",info:"...",extras:"..."}`
+/// across the full 3 MB bundle (where seeds and timezone tables sit hundreds of KB apart!).
+pub fn parse_qobuz_bundle(bundle_js: &str) -> Option<(String, Vec<String>)> {
     let app_id = bundle_js
-        .find("appId:\"")
+        .find("production:{api:{appId:\"")
+        .or_else(|| bundle_js.find("appId:\""))
         .or_else(|| bundle_js.find("app_id:\""))
         .and_then(|i| {
             let rest = &bundle_js[i..];
@@ -184,93 +296,228 @@ fn parse_qobuz_bundle_app_id(bundle_js: &str) -> Option<(String, Vec<String>)> {
             (!id.is_empty() && id.chars().all(|c| c.is_ascii_digit())).then(|| id.to_owned())
         })?;
 
-    // Extract candidate info/extras pairs used by Qobuz's web bundle to build app_secret
-    let mut secrets = Vec::new();
+    // 1. Collect all `initialSeed("<seed>", window.utimezone.<tz>)` entries anywhere in the bundle.
+    let mut seeds_by_tz: HashMap<String, String> = HashMap::new();
     let mut scan = bundle_js;
-    while let Some(pos) = scan.find("info:\"") {
-        let rest = &scan[pos + 6..];
-        let Some(end_info) = rest.find('"') else { break };
-        let info_str = &rest[..end_info];
-        let after = &rest[end_info..rest.len().min(end_info + 160)];
-        if let Some(ep) = after.find("extras:\"") {
-            let erest = &after[ep + 8..];
-            if let Some(end_ex) = erest.find('"') {
-                let extras_str = &erest[..end_ex];
-                // Find seed right before this block in the preceding 240 bytes
-                let back_start = pos.saturating_sub(240);
-                let back = &scan[back_start..pos];
-                if let Some(sp) = back.rfind("seed:\"") {
-                    let srest = &back[sp + 6..];
-                    if let Some(end_s) = srest.find('"') {
-                        let seed = &srest[..end_s];
-                        let combined = format!("{seed}{info_str}{extras_str}");
-                        if combined.len() > 44 {
-                            let trimmed = &combined[..combined.len() - 44];
-                            if let Ok(decoded) = base64::engine::general_purpose::STANDARD.decode(trimmed)
-                                && let Ok(s) = String::from_utf8(decoded)
-                                && s.len() == 32
-                                && s.bytes().all(|b| b.is_ascii_hexdigit())
-                                && !secrets.contains(&s)
-                            {
-                                secrets.push(s);
-                            }
-                        }
+    while let Some(pos) = scan.find("initialSeed(") {
+        let rest = &scan[pos + 12..];
+        let window = &rest[..rest.len().min(200)];
+        if let Some(q_char) = window.chars().next().filter(|&c| c == '"' || c == '\'') {
+            let after_q = &window[1..];
+            if let Some(end_seed) = after_q.find(q_char) {
+                let seed = &after_q[..end_seed];
+                let after_seed = &after_q[end_seed + 1..];
+                if let Some(tz_pos) = after_seed.find("utimezone.") {
+                    let tz_rest = &after_seed[tz_pos + 10..];
+                    let tz_end = tz_rest
+                        .find(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+                        .unwrap_or(tz_rest.len());
+                    let tz = tz_rest[..tz_end].to_ascii_lowercase();
+                    if !tz.is_empty() && !seed.is_empty() {
+                        seeds_by_tz.insert(tz, seed.to_owned());
                     }
                 }
             }
         }
-        scan = &scan[pos + 6..];
+        scan = &scan[pos + 12..];
     }
+
+    // 2. Collect all `{name:".../<tz>",info:"...",extras:"..."}` entries and pair by timezone key.
+    let mut secrets: Vec<String> = Vec::new();
+    let mut scan2 = bundle_js;
+    while let Some(pos) = scan2.find("info:\"") {
+        let rest = &scan2[pos + 6..];
+        let Some(end_info) = rest.find('"') else { break };
+        let info_str = &rest[..end_info];
+        let after = &rest[end_info..rest.len().min(end_info + 220)];
+        if let Some(ep) = after.find("extras:\"") {
+            let erest = &after[ep + 8..];
+            if let Some(end_ex) = erest.find('"') {
+                let extras_str = &erest[..end_ex];
+                let back_start = pos.saturating_sub(140);
+                let back = &scan2[back_start..pos];
+                let tz_name = back.rfind("name:\"").and_then(|np| {
+                    let nr = &back[np + 6..];
+                    let ne = nr.find('"')?;
+                    let full = &nr[..ne];
+                    let tail = full.rsplit('/').next().unwrap_or(full);
+                    Some(tail.to_ascii_lowercase())
+                });
+                let mut try_seed = |seed: &str| {
+                    let combined = format!("{seed}{info_str}{extras_str}");
+                    if combined.len() > 44 {
+                        let trimmed = &combined[..combined.len() - 44];
+                        if let Ok(decoded) = base64::engine::general_purpose::STANDARD.decode(trimmed)
+                            && let Ok(s) = String::from_utf8(decoded)
+                            && s.len() == 32
+                            && s.bytes().all(|b| b.is_ascii_hexdigit())
+                            && !secrets.contains(&s)
+                        {
+                            secrets.push(s);
+                        }
+                    }
+                };
+                if let Some(tz) = tz_name
+                    && let Some(seed) = seeds_by_tz.get(&tz)
+                {
+                    try_seed(seed);
+                } else {
+                    for seed in seeds_by_tz.values() {
+                        try_seed(seed);
+                    }
+                }
+            }
+        }
+        scan2 = &scan2[pos + 6..];
+    }
+
     Some((app_id, secrets))
 }
 
-async fn fetch_qobuz_bundle_creds(http: &reqwest::Client) -> Option<(String, Vec<String>)> {
+async fn fetch_qobuz_bundle_creds(http: &reqwest::Client, force_refresh: bool) -> Result<(String, Vec<String>), String> {
+    if !force_refresh
+        && let Some(cached) = QOBUZ_BUNDLE_CACHE.lock().unwrap_or_else(|e| e.into_inner()).clone()
+        && !cached.1.is_empty()
+    {
+        return Ok(cached);
+    }
     let html = http
         .get("https://play.qobuz.com/login")
         .header("User-Agent", BROWSER_UA)
         .timeout(Duration::from_secs(12))
         .send()
         .await
-        .ok()?
+        .map_err(|e| format!("Failed fetching play.qobuz.com/login: {e}"))?
         .text()
         .await
-        .ok()?;
-    let bpos = html.find("/resources/")?;
-    let rest = &html[bpos..];
-    let bend = rest.find('"').or_else(|| rest.find('\''))?;
-    let bpath = &rest[..bend];
-    let bundle_url = format!("https://play.qobuz.com{bpath}");
+        .map_err(|e| format!("Failed reading play.qobuz.com/login body: {e}"))?;
+    let bpath = extract_qobuz_bundle_path(&html)
+        .ok_or_else(|| "Could not find Qobuz bundle.js script on play.qobuz.com/login.".to_owned())?;
+    let bundle_url = if bpath.starts_with("http") {
+        bpath
+    } else {
+        format!("https://play.qobuz.com{bpath}")
+    };
     let js = http
         .get(&bundle_url)
         .header("User-Agent", BROWSER_UA)
-        .timeout(Duration::from_secs(20))
+        .timeout(Duration::from_secs(25))
         .send()
         .await
-        .ok()?
+        .map_err(|e| format!("Failed downloading Qobuz bundle.js: {e}"))?
         .text()
         .await
-        .ok()?;
-    parse_qobuz_bundle_app_id(&js)
+        .map_err(|e| format!("Failed reading Qobuz bundle.js: {e}"))?;
+    let (app_id, secrets) = parse_qobuz_bundle(&js)
+        .ok_or_else(|| "Could not parse Qobuz app_id from bundle.js.".to_owned())?;
+    if secrets.is_empty() {
+        return Err("Qobuz bundle.js parsed, but 0 signing secrets were extracted.".to_owned());
+    }
+    *QOBUZ_BUNDLE_CACHE.lock().unwrap_or_else(|e| e.into_inner()) = Some((app_id.clone(), secrets.clone()));
+    Ok((app_id, secrets))
 }
 
-pub async fn qobuz_search(http: &reqwest::Client, data_dir: &Path, query: &str) -> Vec<AddonSearchTrack> {
+/// Refreshes a TIDAL OAuth2 token when `refresh_token` is available, and resolves real `countryCode`
+/// via `GET https://api.tidal.com/v1/sessions` (rejecting guest/anonymous tokens with `userId == 0`).
+async fn ensure_valid_tidal_session(
+    http: &reqwest::Client,
+    data_dir: &Path,
+    force_refresh: bool,
+) -> Result<TidalCreds, String> {
+    let raw = crate::vault::get("rechord_tidal", data_dir)
+        .and_then(|b| String::from_utf8(b).ok())
+        .ok_or_else(|| "TIDAL add-on is not signed in.".to_owned())?;
+    let mut creds = parse_tidal_vault(&raw);
+    if creds.access_token.is_empty() {
+        return Err("TIDAL token is empty — Sign out and Sign in again.".to_owned());
+    }
+
+    let now = now_epoch_secs();
+    let expired = creds.expires_at > 0 && now + 90 >= creds.expires_at;
+    if (force_refresh || expired) && !creds.refresh_token.is_empty() {
+        let mut form = vec![
+            ("grant_type", "refresh_token".to_owned()),
+            ("refresh_token", creds.refresh_token.clone()),
+        ];
+        if !creds.client_id.is_empty() {
+            form.push(("client_id", creds.client_id.clone()));
+        }
+        if let Ok(resp) = http
+            .post(TIDAL_TOKEN_URL)
+            .timeout(Duration::from_secs(12))
+            .header("User-Agent", BROWSER_UA)
+            .form(&form)
+            .send()
+            .await
+            && resp.status().is_success()
+            && let Ok(val) = resp.json::<Value>().await
+            && let Some(new_at) = val.get("access_token").and_then(|x| x.as_str()).filter(|s| !s.is_empty())
+        {
+            creds.access_token = new_at.to_owned();
+            if let Some(new_rt) = val.get("refresh_token").and_then(|x| x.as_str()).filter(|s| !s.is_empty()) {
+                creds.refresh_token = new_rt.to_owned();
+            }
+            if let Some(ei) = val.get("expires_in").and_then(|x| x.as_u64()) {
+                creds.expires_at = now.saturating_add(ei);
+            }
+            if let Some(cc) = val.pointer("/user/countryCode").and_then(|x| x.as_str()).filter(|s| !s.is_empty()) {
+                creds.country_code = cc.to_owned();
+            }
+            save_tidal_vault(data_dir, &creds);
+        }
+    }
+
+    // Verify session + resolve actual account countryCode (e.g. PH, US, GB) instead of hardcoding US
+    if creds.country_code.is_empty() || force_refresh {
+        let sresp = http
+            .get("https://api.tidal.com/v1/sessions")
+            .timeout(Duration::from_secs(10))
+            .header("Authorization", format!("Bearer {}", creds.access_token))
+            .header("User-Agent", BROWSER_UA)
+            .send()
+            .await
+            .map_err(|e| format!("TIDAL session check failed: {e}"))?;
+        if sresp.status().as_u16() == 401 {
+            if !force_refresh && !creds.refresh_token.is_empty() {
+                return Box::pin(ensure_valid_tidal_session(http, data_dir, true)).await;
+            }
+            return Err("TIDAL token expired (HTTP 401) — click Sign out & Sign in again in Settings.".to_owned());
+        }
+        if sresp.status().is_success()
+            && let Ok(sv) = sresp.json::<Value>().await
+        {
+            let uid = sv.get("userId").and_then(|v| v.as_u64()).unwrap_or(0);
+            if uid == 0 {
+                return Err("TIDAL captured a guest token (userId=0) — click Sign out & Sign in again in Settings.".to_owned());
+            }
+            if let Some(cc) = sv.get("countryCode").and_then(|v| v.as_str()).filter(|s| !s.is_empty()) {
+                creds.country_code = cc.to_owned();
+                save_tidal_vault(data_dir, &creds);
+            }
+        }
+    }
+    if creds.country_code.is_empty() {
+        creds.country_code = "US".to_owned();
+    }
+    Ok(creds)
+}
+
+pub async fn qobuz_search(http: &reqwest::Client, data_dir: &Path, query: &str) -> Result<Vec<AddonSearchTrack>, String> {
+    if !is_provider_enabled(AddonProvider::Qobuz) {
+        return Ok(Vec::new());
+    }
     let Some(raw) = crate::vault::get("rechord_qobuz", data_dir).and_then(|b| String::from_utf8(b).ok()) else {
-        return Vec::new();
+        return Ok(Vec::new());
     };
     let (tok, mut app_id) = parse_qobuz_vault(&raw);
     if tok.is_empty() {
-        return Vec::new();
-    }
-    if app_id.is_empty()
-        && let Some((id, _)) = fetch_qobuz_bundle_creds(http).await
-    {
-        app_id = id;
+        return Err("Qobuz token missing — sign in again.".to_owned());
     }
     if app_id.is_empty() {
-        return Vec::new();
+        app_id = fetch_qobuz_bundle_creds(http, false).await?.0;
     }
     let url = format!("{QOBUZ_API_BASE}/track/search?query={}&limit=16", url_encode_query(query));
-    let Ok(resp) = http
+    let resp = http
         .get(&url)
         .timeout(Duration::from_secs(10))
         .header("X-App-Id", &app_id)
@@ -278,10 +525,11 @@ pub async fn qobuz_search(http: &reqwest::Client, data_dir: &Path, query: &str) 
         .header("User-Agent", BROWSER_UA)
         .send()
         .await
-    else {
-        return Vec::new();
-    };
-    let Ok(val) = resp.json::<Value>().await else { return Vec::new() };
+        .map_err(|e| format!("Qobuz search error: {e}"))?;
+    if !resp.status().is_success() {
+        return Err(format!("Qobuz search returned HTTP {} — token may have expired.", resp.status().as_u16()));
+    }
+    let val: Value = resp.json().await.map_err(|e| format!("Qobuz JSON error: {e}"))?;
     let mut out = Vec::new();
     for item in val.pointer("/tracks/items").and_then(|v| v.as_array()).into_iter().flatten() {
         let Some(id_num) = item.get("id").and_then(|v| v.as_i64().map(|n| n.to_string()).or_else(|| v.as_str().map(str::to_owned))) else {
@@ -323,33 +571,44 @@ pub async fn qobuz_search(http: &reqwest::Client, data_dir: &Path, query: &str) 
             artwork_url,
         });
     }
-    out
+    Ok(out)
 }
 
-pub async fn tidal_search(http: &reqwest::Client, data_dir: &Path, query: &str) -> Vec<AddonSearchTrack> {
-    let Some(raw) = crate::vault::get("rechord_tidal", data_dir).and_then(|b| String::from_utf8(b).ok()) else {
-        return Vec::new();
-    };
-    let (tok, cc) = parse_tidal_vault(&raw);
-    if tok.is_empty() {
-        return Vec::new();
+pub async fn tidal_search(http: &reqwest::Client, data_dir: &Path, query: &str) -> Result<Vec<AddonSearchTrack>, String> {
+    if !is_provider_enabled(AddonProvider::Tidal) || crate::vault::get("rechord_tidal", data_dir).is_none() {
+        return Ok(Vec::new());
     }
-    let url = format!(
-        "https://api.tidal.com/v1/search/tracks?query={}&limit=16&countryCode={}",
-        url_encode_query(query),
-        url_encode_query(&cc)
-    );
-    let Ok(resp) = http
-        .get(&url)
-        .timeout(Duration::from_secs(10))
-        .header("Authorization", format!("Bearer {tok}"))
-        .header("User-Agent", BROWSER_UA)
-        .send()
-        .await
-    else {
-        return Vec::new();
+    let mut creds = ensure_valid_tidal_session(http, data_dir, false).await?;
+    let mut attempt = 0;
+    let val: Value = loop {
+        let url = format!(
+            "https://api.tidal.com/v1/search/tracks?query={}&limit=16&countryCode={}",
+            url_encode_query(query),
+            url_encode_query(&creds.country_code)
+        );
+        let resp = http
+            .get(&url)
+            .timeout(Duration::from_secs(10))
+            .header("Authorization", format!("Bearer {}", creds.access_token))
+            .header("User-Agent", BROWSER_UA)
+            .send()
+            .await
+            .map_err(|e| format!("TIDAL search error: {e}"))?;
+        if resp.status().as_u16() == 401 && attempt == 0 && !creds.refresh_token.is_empty() {
+            attempt += 1;
+            creds = ensure_valid_tidal_session(http, data_dir, true).await?;
+            continue;
+        }
+        if !resp.status().is_success() {
+            return Err(format!(
+                "TIDAL search returned HTTP {} (region {}) — Sign out & Sign in again in Settings.",
+                resp.status().as_u16(),
+                creds.country_code
+            ));
+        }
+        break resp.json::<Value>().await.map_err(|e| format!("TIDAL JSON error: {e}"))?;
     };
-    let Ok(val) = resp.json::<Value>().await else { return Vec::new() };
+
     let mut out = Vec::new();
     for item in val.get("items").and_then(|v| v.as_array()).into_iter().flatten() {
         let Some(id_num) = item.get("id").and_then(|v| v.as_i64().map(|n| n.to_string()).or_else(|| v.as_str().map(str::to_owned))) else {
@@ -393,24 +652,22 @@ pub async fn tidal_search(http: &reqwest::Client, data_dir: &Path, query: &str) 
             artwork_url,
         });
     }
-    out
+    Ok(out)
 }
 
-pub async fn deezer_search(http: &reqwest::Client, data_dir: &Path, query: &str) -> Vec<AddonSearchTrack> {
-    if crate::vault::get("rechord_deezer", data_dir).is_none() {
-        return Vec::new();
+pub async fn deezer_search(http: &reqwest::Client, data_dir: &Path, query: &str) -> Result<Vec<AddonSearchTrack>, String> {
+    if !is_provider_enabled(AddonProvider::Deezer) || crate::vault::get("rechord_deezer", data_dir).is_none() {
+        return Ok(Vec::new());
     }
     let url = format!("https://api.deezer.com/search/track?q={}&limit=16", url_encode_query(query));
-    let Ok(resp) = http
+    let resp = http
         .get(&url)
         .timeout(Duration::from_secs(10))
         .header("User-Agent", BROWSER_UA)
         .send()
         .await
-    else {
-        return Vec::new();
-    };
-    let Ok(val) = resp.json::<Value>().await else { return Vec::new() };
+        .map_err(|e| format!("Deezer search error: {e}"))?;
+    let val: Value = resp.json().await.map_err(|e| format!("Deezer JSON error: {e}"))?;
     let mut out = Vec::new();
     for item in val.get("data").and_then(|v| v.as_array()).into_iter().flatten() {
         let Some(id_num) = item.get("id").and_then(|v| v.as_i64().map(|n| n.to_string()).or_else(|| v.as_str().map(str::to_owned))) else {
@@ -443,25 +700,28 @@ pub async fn deezer_search(http: &reqwest::Client, data_dir: &Path, query: &str)
             artwork_url,
         });
     }
-    out
+    Ok(out)
 }
 
-/// Searches all signed-in native Hi-Res add-ons (Qobuz, TIDAL, Deezer) concurrently.
-pub async fn search_all_signed_in(http: &reqwest::Client, data_dir: &Path, query: &str) -> Vec<AddonSearchTrack> {
+/// Searches all signed-in & enabled native Hi-Res add-ons concurrently, returning both results and diagnostics.
+pub async fn search_all_signed_in(http: &reqwest::Client, data_dir: &Path, query: &str) -> AddonSearchReport {
     let q = query.trim();
     if q.is_empty() {
-        return Vec::new();
+        return AddonSearchReport::default();
     }
     let (qobuz, tidal, deezer) = tokio::join!(
         qobuz_search(http, data_dir, q),
         tidal_search(http, data_dir, q),
         deezer_search(http, data_dir, q),
     );
-    let mut all = Vec::with_capacity(qobuz.len() + tidal.len() + deezer.len());
-    all.extend(qobuz);
-    all.extend(tidal);
-    all.extend(deezer);
-    all
+    let mut report = AddonSearchReport::default();
+    for res in [qobuz, tidal, deezer] {
+        match res {
+            Ok(v) => report.tracks.extend(v),
+            Err(msg) => report.notices.push(msg),
+        }
+    }
+    report
 }
 
 pub fn cached_addon_path(data_dir: &Path, video_id: &str) -> Option<PathBuf> {
@@ -483,24 +743,29 @@ async fn fetch_qobuz_audio_bytes(
     track_id: &str,
     strict_lossless: bool,
 ) -> anyhow::Result<(Vec<u8>, &'static str)> {
+    if !is_provider_enabled(AddonProvider::Qobuz) {
+        anyhow::bail!("Qobuz add-on is toggled OFF in Settings › Music sources.");
+    }
     let raw = crate::vault::get("rechord_qobuz", data_dir)
         .and_then(|b| String::from_utf8(b).ok())
         .ok_or_else(|| anyhow::anyhow!("Qobuz add-on is not signed in."))?;
     let (tok, stored_app_id) = parse_qobuz_vault(&raw);
-    let (bundle_id, secrets) = fetch_qobuz_bundle_creds(http)
+    let (bundle_id, secrets) = fetch_qobuz_bundle_creds(http, false)
         .await
-        .ok_or_else(|| anyhow::anyhow!("Could not load Qobuz web bundle credentials."))?;
+        .map_err(|e| anyhow::anyhow!(e))?;
     let app_id = if stored_app_id.is_empty() { bundle_id } else { stored_app_id };
-    let now_ts = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+    let now_ts = now_epoch_secs();
     let formats: &[u8] = if strict_lossless { &[27, 7, 6] } else { &[27, 7, 6, 5] };
 
+    let mut saw_sample_only = false;
+    let mut last_err = String::new();
     for secret in &secrets {
         for &fmt in formats {
             let sig = md5_hex(format!("trackgetFileUrlformat_id{fmt}intentstreamtrack_id{track_id}{now_ts}{secret}").as_bytes());
             let url = format!(
                 "{QOBUZ_API_BASE}/track/getFileUrl?track_id={track_id}&format_id={fmt}&intent=stream&request_ts={now_ts}&request_sig={sig}"
             );
-            let Ok(resp) = http
+            let resp = match http
                 .get(&url)
                 .timeout(Duration::from_secs(10))
                 .header("X-App-Id", &app_id)
@@ -508,14 +773,32 @@ async fn fetch_qobuz_audio_bytes(
                 .header("User-Agent", BROWSER_UA)
                 .send()
                 .await
-            else {
+            {
+                Ok(r) => r,
+                Err(e) => {
+                    last_err = e.to_string();
+                    continue;
+                }
+            };
+            let status = resp.status().as_u16();
+            let Ok(val) = resp.json::<Value>().await else {
+                last_err = format!("HTTP {status}");
                 continue;
             };
-            let Ok(val) = resp.json::<Value>().await else { continue };
+            if status == 401 {
+                anyhow::bail!("Qobuz token expired (HTTP 401) — click Sign out & Sign in again in Settings.");
+            }
+            if status >= 400 {
+                let msg = val.get("message").and_then(|v| v.as_str()).unwrap_or("request rejected");
+                last_err = format!("HTTP {status}: {msg}");
+                continue;
+            }
             let is_sample = val.get("sample").and_then(|v| v.as_bool()).unwrap_or(false);
-            if !is_sample
-                && let Some(stream_u) = val.get("url").and_then(|v| v.as_str()).filter(|s| s.starts_with("http"))
-            {
+            if is_sample {
+                saw_sample_only = true;
+                continue;
+            }
+            if let Some(stream_u) = val.get("url").and_then(|v| v.as_str()).filter(|s| s.starts_with("http")) {
                 let bytes = http
                     .get(stream_u)
                     .timeout(Duration::from_secs(60))
@@ -531,7 +814,10 @@ async fn fetch_qobuz_audio_bytes(
             }
         }
     }
-    anyhow::bail!("No full-length Qobuz stream available for track {track_id}.")
+    if saw_sample_only {
+        anyhow::bail!("Qobuz returned only 30s samples for track {track_id} — verify an active Qobuz Studio/Sublime subscription.");
+    }
+    anyhow::bail!("Qobuz could not resolve track {track_id} ({last_err}).")
 }
 
 async fn fetch_tidal_audio_bytes(
@@ -540,31 +826,43 @@ async fn fetch_tidal_audio_bytes(
     track_id: &str,
     strict_lossless: bool,
 ) -> anyhow::Result<(Vec<u8>, &'static str)> {
-    let raw = crate::vault::get("rechord_tidal", data_dir)
-        .and_then(|b| String::from_utf8(b).ok())
-        .ok_or_else(|| anyhow::anyhow!("TIDAL add-on is not signed in."))?;
-    let (tok, cc) = parse_tidal_vault(&raw);
+    if !is_provider_enabled(AddonProvider::Tidal) {
+        anyhow::bail!("TIDAL add-on is toggled OFF in Settings › Music sources.");
+    }
+    let mut creds = ensure_valid_tidal_session(http, data_dir, false)
+        .await
+        .map_err(|e| anyhow::anyhow!(e))?;
     let qualities: &[&str] = if strict_lossless {
         &["HI_RES_LOSSLESS", "LOSSLESS"]
     } else {
         &["HI_RES_LOSSLESS", "LOSSLESS", "HIGH", "LOW"]
     };
 
+    let mut last_status = 0u16;
     for &q in qualities {
-        let url = format!(
-            "https://api.tidal.com/v1/tracks/{track_id}/playbackinfopostpaywall?audioquality={q}&playbackmode=STREAM&assetpresentation=FULL&countryCode={}",
-            url_encode_query(&cc)
-        );
-        let Ok(resp) = http
-            .get(&url)
-            .timeout(Duration::from_secs(12))
-            .header("Authorization", format!("Bearer {tok}"))
-            .header("User-Agent", BROWSER_UA)
-            .send()
-            .await
-        else {
-            continue;
+        let mut attempt = 0;
+        let resp = loop {
+            let url = format!(
+                "https://api.tidal.com/v1/tracks/{track_id}/playbackinfopostpaywall?audioquality={q}&playbackmode=STREAM&assetpresentation=FULL&countryCode={}",
+                url_encode_query(&creds.country_code)
+            );
+            let r = http
+                .get(&url)
+                .timeout(Duration::from_secs(12))
+                .header("Authorization", format!("Bearer {}", creds.access_token))
+                .header("User-Agent", BROWSER_UA)
+                .send()
+                .await?;
+            if r.status().as_u16() == 401 && attempt == 0 && !creds.refresh_token.is_empty() {
+                attempt += 1;
+                creds = ensure_valid_tidal_session(http, data_dir, true)
+                    .await
+                    .map_err(|e| anyhow::anyhow!(e))?;
+                continue;
+            }
+            break r;
         };
+        last_status = resp.status().as_u16();
         if !resp.status().is_success() {
             continue;
         }
@@ -592,7 +890,6 @@ async fn fetch_tidal_audio_bytes(
             return Ok((bytes, ext));
         }
 
-        // DASH XML manifest (24-bit HI_RES_LOSSLESS fMP4 FLAC): unwrap with bundled FFmpeg `-c:a copy`
         if mime.contains("dash")
             && let Some(ffmpeg) = resolve_bundled_tool("ffmpeg", data_dir)
         {
@@ -635,7 +932,10 @@ async fn fetch_tidal_audio_bytes(
             }
         }
     }
-    anyhow::bail!("No playable TIDAL stream resolved for track {track_id}.")
+    anyhow::bail!(
+        "No playable TIDAL stream resolved for track {track_id} (last HTTP {last_status}, region {}).",
+        creds.country_code
+    )
 }
 
 async fn fetch_deezer_audio_bytes(
@@ -644,12 +944,14 @@ async fn fetch_deezer_audio_bytes(
     track_id: &str,
     strict_lossless: bool,
 ) -> anyhow::Result<(Vec<u8>, &'static str)> {
+    if !is_provider_enabled(AddonProvider::Deezer) {
+        anyhow::bail!("Deezer add-on is toggled OFF in Settings › Music sources.");
+    }
     let raw = crate::vault::get("rechord_deezer", data_dir)
         .and_then(|b| String::from_utf8(b).ok())
         .ok_or_else(|| anyhow::anyhow!("Deezer add-on is not signed in."))?;
     let arl = parse_deezer_vault(&raw).ok_or_else(|| anyhow::anyhow!("Deezer ARL token invalid."))?;
 
-    // 1. Fetch session checkForm + license_token + sid Set-Cookie
     let ud_resp = http
         .post(DEEZER_GW_URL)
         .timeout(Duration::from_secs(10))
@@ -668,23 +970,33 @@ async fn fetch_deezer_audio_bytes(
         }
     }
     let ud_val: Value = ud_resp.json().await?;
+    let user_id = ud_val
+        .pointer("/results/USER/USER_ID")
+        .and_then(|v| v.as_u64().or_else(|| v.as_str().and_then(|s| s.parse().ok())))
+        .unwrap_or(0);
+    if user_id == 0 {
+        anyhow::bail!("Deezer ARL cookie expired or logged out (USER_ID=0) — Sign out & Sign in again in Settings.");
+    }
     let api_token = ud_val
         .pointer("/results/checkForm")
         .and_then(|v| v.as_str())
         .filter(|s| !s.is_empty())
-        .ok_or_else(|| anyhow::anyhow!("Deezer session expired — sign in again."))?;
+        .ok_or_else(|| anyhow::anyhow!("Deezer session checkForm missing — sign in again."))?;
     let license_token = ud_val
         .pointer("/results/USER/OPTIONS/license_token")
         .and_then(|v| v.as_str())
         .filter(|s| !s.is_empty())
-        .ok_or_else(|| anyhow::anyhow!("Deezer license token missing."))?;
+        .ok_or_else(|| anyhow::anyhow!("Deezer license token missing (check active subscription)."))?;
+    let web_lossless = ud_val
+        .pointer("/results/USER/OPTIONS/web_lossless")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
     let cookie_hdr = if sid_cookie.is_empty() {
         format!("arl={arl}")
     } else {
         format!("arl={arl}; {sid_cookie}")
     };
 
-    // 2. Fetch TRACK_TOKEN + FALLBACK edition via song.getListData
     let song_url = format!(
         "https://www.deezer.com/ajax/gw-light.php?method=song.getListData&input=3&api_version=1.0&api_token={api_token}"
     );
@@ -729,6 +1041,7 @@ async fn fetch_deezer_audio_bytes(
         ])
     };
 
+    let mut dz_err = String::new();
     for (tt, eff_id) in candidates {
         let mval: Value = http
             .post("https://media.deezer.com/v1/get_url")
@@ -743,6 +1056,9 @@ async fn fetch_deezer_audio_bytes(
             .await?
             .json()
             .await?;
+        if let Some(err_msg) = mval.pointer("/data/0/errors/0/message").and_then(|v| v.as_str()) {
+            dz_err = err_msg.to_owned();
+        }
         for m in mval.pointer("/data/0/media").and_then(|v| v.as_array()).into_iter().flatten() {
             let fmt = m.get("format").and_then(|v| v.as_str()).unwrap_or("");
             let cipher = m.pointer("/cipher/type").and_then(|v| v.as_str()).unwrap_or("BF_CBC_STRIPE");
@@ -769,6 +1085,12 @@ async fn fetch_deezer_audio_bytes(
             }
         }
     }
+    if strict_lossless && !web_lossless {
+        anyhow::bail!("Deezer account is not HiFi-enabled while Strict Lossless is ON (disable Strict Lossless or use a HiFi account).");
+    }
+    if !dz_err.is_empty() {
+        anyhow::bail!("Deezer rejected track {track_id}: {dz_err}");
+    }
     anyhow::bail!("No playable Deezer stream resolved for track {track_id}.")
 }
 
@@ -777,11 +1099,13 @@ pub async fn open_addon_stream(
     http: &reqwest::Client,
     data_dir: &Path,
     video_id: &str,
+    track: Option<&Track>,
     strict_lossless: bool,
 ) -> anyhow::Result<Option<Arc<Shared>>> {
     let Some(rest) = video_id.strip_prefix(ADDON_PREFIX) else {
         return Ok(None);
     };
+    let dur_ms = track.and_then(|t| t.duration).map(|s| s as u64 * 1000).unwrap_or(0);
     if let Some(cached) = cached_addon_path(data_dir, video_id)
         && let Ok(bytes) = std::fs::read(&cached)
     {
@@ -793,7 +1117,7 @@ pub async fn open_addon_stream(
         };
         return Ok(Some(Shared::from_bytes_with_format(
             bytes,
-            0,
+            dur_ms,
             None,
             Format::File { hint, mime: None },
             None,
@@ -817,7 +1141,7 @@ pub async fn open_addon_stream(
 
     Ok(Some(Shared::from_bytes_with_format(
         bytes,
-        0,
+        dur_ms,
         None,
         Format::File { hint: ext, mime: None },
         None,
@@ -842,21 +1166,19 @@ pub async fn download_addon_to_flac(
     std::fs::create_dir_all(dest_dir)?;
     let stem = format_streaming_flac_stem(&item.artist, &item.title, item.explicit);
     let final_path = dest_dir.join(format!("{stem}.flac"));
-    let cover_bytes = if let Some(u) = &item.artwork_url {
-        http.get(u)
+    let cover = if let Some(u) = &item.artwork_url {
+        match http
+            .get(u)
             .timeout(Duration::from_secs(12))
             .header("User-Agent", BROWSER_UA)
             .send()
             .await
-            .ok()
-            .and_then(|r| r.error_for_status().ok())
-            .map(|r| async move { r.bytes().await.ok().map(|b| b.to_vec()) })
+        {
+            Ok(r) if r.status().is_success() => r.bytes().await.ok().map(|b| b.to_vec()),
+            _ => None,
+        }
     } else {
         None
-    };
-    let cover = match cover_bytes {
-        Some(fut) => fut.await,
-        None => None,
     };
 
     if let Some(ffmpeg) = resolve_bundled_tool("ffmpeg", data_dir) {
@@ -1172,10 +1494,29 @@ const BF_S_INIT: [[u32; 256]; 4] = [
     ],
 ];
 
-
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn qobuz_bundle_extracts_script_and_distant_timezone_secret() {
+        let html = r#"<link rel="icon" href="/resources/1.0/favicon.ico"><script src="/resources/7.1.0-b011/bundle.js"></script>"#;
+        assert_eq!(extract_qobuz_bundle_path(html).as_deref(), Some("/resources/7.1.0-b011/bundle.js"));
+
+        // Construct a valid 32-hex secret base64-encoded + 44 trailing junk bytes split across seed, info, extras
+        let secret_hex = "0123456789abcdef0123456789abcdef";
+        let b64 = base64::engine::general_purpose::STANDARD.encode(secret_hex);
+        let full = format!("{b64}{}", "X".repeat(44));
+        let (seed, rest) = full.split_at(12);
+        let (info, extras) = rest.split_at(20);
+        let filler = "a".repeat(20_000);
+        let bundle = format!(
+            r#"production:{{api:{{appId:"950096963"}}}},initialSeed("{seed}",window.utimezone.berlin){filler}{{name:"Europe/Berlin",info:"{info}",extras:"{extras}"}}"#
+        );
+        let (app_id, secrets) = parse_qobuz_bundle(&bundle).expect("parsed");
+        assert_eq!(app_id, "950096963");
+        assert_eq!(secrets, vec![secret_hex.to_owned()]);
+    }
 
     #[test]
     fn deezer_blowfish_stripe_roundtrip() {
@@ -1184,7 +1525,6 @@ mod tests {
         let bf = BlowfishCipher::new(&key);
         let orig = vec![0xABu8; 2048 * 4];
         let mut buf = orig.clone();
-        // Encrypt every 3rd 2048-byte stripe (index 0 and 3)
         bf.encrypt_cbc_in_place(&mut buf[0..2048], [0, 1, 2, 3, 4, 5, 6, 7]);
         bf.encrypt_cbc_in_place(&mut buf[6144..8192], [0, 1, 2, 3, 4, 5, 6, 7]);
         assert_ne!(buf, orig);

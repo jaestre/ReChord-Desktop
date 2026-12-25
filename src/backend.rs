@@ -3245,7 +3245,7 @@ impl Backend {
         }
         if crate::rechord_addons::is_addon_id(video_id) {
             let strict = crate::rechord_addons::is_strict_lossless();
-            if let Some(shared) = crate::rechord_addons::open_addon_stream(&self.http(), &self.data_dir, video_id, strict).await? {
+            if let Some(shared) = crate::rechord_addons::open_addon_stream(&self.http(), &self.data_dir, video_id, track, strict).await? {
                 return Ok((Found::Saved(shared), None));
             }
         }

@@ -379,6 +379,8 @@ struct Block {
     instrumental: bool,
     /// `v2`/`v3` sing on the right, `v1000` (everyone) in the middle.
     align: Align,
+    /// Lead vs 2nd/3rd backing voice role for smooth karaoke fade-in & vanishing.
+    voice_role: crate::rechord_phase4::VoiceTrackRole,
     top: f32,
     height: f32,
     words: Vec<Word>,
@@ -663,12 +665,18 @@ fn build_block(fonts: &mut FontsView<'_>, cfg: &Cfg, l: &Line, index: usize, wid
     let content_w = (full_w / cfg.max_scale()).max(40.0);
     let line_h = em * 1.333;
     let mut y = cfg.padding;
+    let voice_role = match agent {
+        Some("v2") => crate::rechord_phase4::VoiceTrackRole::BackingSecond,
+        Some("v3") => crate::rechord_phase4::VoiceTrackRole::BackingThird,
+        _ => crate::rechord_phase4::VoiceTrackRole::Lead,
+    };
     let mut block = Block {
         line: Some(index),
         start: l.start as f64 / 1000.0,
         dur: l.dur.max(0) as f64 / 1000.0,
         instrumental: l.instrumental,
         align,
+        voice_role,
         top: 0.0,
         height: 0.0,
         words: vec![],
@@ -1617,18 +1625,21 @@ impl View {
                         let to = xf.rect(rr);
                         let snapped = (to.min.to_vec2() * ppp).round() / ppp;
                         let placed = to.translate(snapped - to.min.to_vec2());
-                        let alpha = dim * opacity * (1.0 - sharp);
-                        if cfg.shadow {
-                            painter.image(tex, placed.translate(vec2(0.0, 1.5)), uv, theme::with_alpha(Color32::BLACK, alpha * 0.65));
+                        let block_voice_a = block_backing_alpha(b.voice_role, b.start, b.dur, t);
+                        let alpha = dim * opacity * (1.0 - sharp) * block_voice_a;
+                        if alpha > 0.004 {
+                            if cfg.shadow {
+                                painter.image(tex, placed.translate(vec2(0.0, 1.5)), uv, theme::with_alpha(Color32::BLACK, alpha * 0.65));
+                            }
+                            painter.image(tex, placed, uv, theme::with_alpha(cfg.ink.unwrap_or(Color32::WHITE), alpha));
                         }
-                        painter.image(tex, placed, uv, theme::with_alpha(cfg.ink.unwrap_or(Color32::WHITE), alpha));
                     }
                     animating |= st.exit.is_some();
                 }
                 if sharp > 0.0 {
                     let opacity = opacity * sharp;
                     let lit = LitState::new(&cfg, st, t, f.now, sung_now || st.selected);
-                    paint_words(&painter, &cfg, &b.words, &b.groups, &xf, &lit, dim, opacity, atlas, &mut glow_work, &mut self.glyphs, (f.key, i, 0));
+                    paint_words(&painter, &cfg, &b.words, &b.groups, b.voice_role, b.start, b.dur, &xf, &lit, dim, opacity, atlas, &mut glow_work, &mut self.glyphs, (f.key, i, 0));
                     for (k, d) in b.decos.iter().enumerate() {
                         let dxf = xf;
                         let a = opacity;
@@ -1639,7 +1650,7 @@ impl View {
                         }
                         match &d.body {
                             DecoBody::Timed { words, groups } => {
-                                paint_words(&painter, &cfg, words, groups, &dxf, &lit, dim, a, atlas, &mut glow_work, &mut self.glyphs, (f.key, i, k as u32 + 1));
+                                paint_words(&painter, &cfg, words, groups, b.voice_role, b.start, b.dur, &dxf, &lit, dim, a, atlas, &mut glow_work, &mut self.glyphs, (f.key, i, k as u32 + 1));
                             }
                             DecoBody::Text(text, font) => {
                                 let wrap = d.rect.width() + 1.0;
@@ -1733,6 +1744,7 @@ impl View {
                 dur: 0.0,
                 instrumental: false,
                 align,
+                voice_role: crate::rechord_phase4::VoiceTrackRole::Lead,
                 top: 0.0,
                 height: h + cfg.padding * 2.0,
                 words: vec![],
@@ -2065,10 +2077,13 @@ fn light_paint(
                     let to = rr.translate(content.to_vec2());
                     let snapped = (to.min.to_vec2() * ppp).round() / ppp;
                     let placed = to.translate(snapped - to.min.to_vec2());
-                    if cfg.shadow && dim > 0.004 {
-                        painter.image(tex, placed.translate(vec2(0.0, 1.5)), uv, theme::with_alpha(Color32::BLACK, dim * 0.65));
+                    let bdim = dim * block_backing_alpha(b.voice_role, b.start, b.dur, t);
+                    if bdim > 0.004 {
+                        if cfg.shadow {
+                            painter.image(tex, placed.translate(vec2(0.0, 1.5)), uv, theme::with_alpha(Color32::BLACK, bdim * 0.65));
+                        }
+                        painter.image(tex, placed, uv, theme::with_alpha(cfg.ink.unwrap_or(Color32::WHITE), bdim));
                     }
-                    painter.image(tex, placed, uv, theme::with_alpha(cfg.ink.unwrap_or(Color32::WHITE), dim));
                 }
             } else {
                 let text_lit = if let Some(e) = st.exit {
@@ -2084,26 +2099,11 @@ fn light_paint(
                 let lit = LitState::new(cfg, st, t, f.now, sung_now || st.selected);
                 let word = |w: &Word| {
                     let at = content + w.pos.to_vec2();
-                    let bg_vanish = if w.bg {
-                        let role = if w.group % 2 == 0 {
-                            crate::rechord_phase4::VoiceTrackRole::BackingSecond
-                        } else {
-                            crate::rechord_phase4::VoiceTrackRole::BackingThird
-                        };
-                        let end_t = if w.dur > 0.05 { w.start + w.dur } else { b.start + b.dur };
-                        crate::rechord_phase4::compute_voice_fade_alpha(
-                            role,
-                            t,
-                            w.start,
-                            end_t,
-                            crate::rechord_phase4::KaraokeVoiceFadeSpec::default(),
-                        )
-                    } else {
-                        1.0
-                    };
+                    let bg_vanish = word_backing_alpha(w, b.voice_role, b.start, b.dur, t);
                     let a = dim * bg_vanish;
-                    let look = word_look(w, &lit, cfg);
-                    let lit_on = look.opacity > 0.0 && look.end > 0.0;
+                    let mut look = word_look(w, &lit, cfg);
+                    look.opacity *= bg_vanish;
+                    let lit_on = look.opacity > 0.004 && look.end > 0.0;
                     if cfg.shadow {
                         if a > 0.004 {
                             painter.galley_with_override_text_color(at + vec2(0.0, 1.5), w.galley.clone(), theme::with_alpha(Color32::BLACK, 0.65 * a));
@@ -2645,12 +2645,41 @@ fn timed_row(words: &[Word], t: f64) -> Option<f32> {
     timed_words(words).filter(|w| w.start <= t).max_by(|a, b| a.start.total_cmp(&b.start)).map(|w| w.pos.y)
 }
 
+fn block_backing_alpha(role: crate::rechord_phase4::VoiceTrackRole, start: f64, dur: f64, t: f64) -> f32 {
+    if role == crate::rechord_phase4::VoiceTrackRole::Lead {
+        return 1.0;
+    }
+    let end_t = start + dur.max(0.4);
+    crate::rechord_phase4::compute_voice_fade_alpha(role, t, start, end_t, crate::rechord_phase4::KaraokeVoiceFadeSpec::default())
+}
+
+fn word_backing_alpha(w: &Word, block_role: crate::rechord_phase4::VoiceTrackRole, block_start: f64, block_dur: f64, t: f64) -> f32 {
+    let role = if w.bg {
+        if w.group.is_multiple_of(2) {
+            crate::rechord_phase4::VoiceTrackRole::BackingSecond
+        } else {
+            crate::rechord_phase4::VoiceTrackRole::BackingThird
+        }
+    } else {
+        block_role
+    };
+    if role == crate::rechord_phase4::VoiceTrackRole::Lead {
+        return 1.0;
+    }
+    let start_t = if w.bg && w.start > 0.0 { w.start } else { block_start };
+    let end_t = if w.bg && w.dur > 0.05 { w.start + w.dur } else { block_start + block_dur.max(0.4) };
+    crate::rechord_phase4::compute_voice_fade_alpha(role, t, start_t, end_t, crate::rechord_phase4::KaraokeVoiceFadeSpec::default())
+}
+
 #[allow(clippy::too_many_arguments)]
 fn paint_words(
     painter: &egui::Painter,
     cfg: &Cfg,
     words: &[Word],
     groups: &[Group],
+    block_role: crate::rechord_phase4::VoiceTrackRole,
+    block_start: f64,
+    block_dur: f64,
     xf: &Xf,
     lit: &LitState,
     dim: f32,
@@ -2684,7 +2713,8 @@ fn paint_words(
         };
         let first = quads.len();
         word_glyphs(w, lit, cfg, wob, atlas, quads);
-        let dim_c = if w.bg { dim * 0.78 } else { dim } * opacity;
+        let v_alpha = word_backing_alpha(w, block_role, block_start, block_dur, lit.t);
+        let dim_c = (if w.bg { dim * 0.78 } else { dim }) * opacity * v_alpha;
         if dim_c > 0.004 {
             for q in &quads[first..] {
                 push_quad(&mut base, xf.rect(q.rect), q.uv, theme::with_alpha(cfg.ink.unwrap_or(Color32::WHITE), dim_c), &|_| 1.0, &no_cut);
@@ -2733,7 +2763,8 @@ fn paint_words(
         } else {
             look
         };
-        let lit_a = if look.opacity > 0.0 && look.end > 0.0 { look.opacity * opacity } else { 0.0 };
+        let v_alpha = word_backing_alpha(w, block_role, block_start, block_dur, lit.t);
+        let lit_a = if look.opacity > 0.0 && look.end > 0.0 { look.opacity * opacity * v_alpha } else { 0.0 };
         let word_box = if lit_a > 0.0 {
             let (cx, tx, sx) = wob.unwrap_or((0.0, 0.0, 1.0));
             let f = |x: f32| cx + (x - cx) * sx + tx;
@@ -2766,7 +2797,7 @@ fn paint_words(
             continue;
         };
         let mut m = Mesh::with_texture(TextureId::default());
-        let color = theme::with_alpha(cfg.active, look.opacity * opacity);
+        let color = theme::with_alpha(cfg.active, lit_a);
         let mut screen_quads = Vec::with_capacity(range.len());
         for q in &quads[range.clone()] {
             let r = xf.rect(q.rect);
@@ -2784,7 +2815,7 @@ fn paint_words(
                 rtl: w.rtl,
                 radius: look.glow * xf.scale,
                 pills: Vec::new(),
-                color: theme::with_alpha(cfg.glow, look.glow_alpha * look.opacity * opacity),
+                color: theme::with_alpha(cfg.glow, look.glow_alpha * lit_a),
                 look,
                 layer: painter.add(Shape::Noop),
             });

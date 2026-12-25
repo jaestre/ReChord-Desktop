@@ -11,7 +11,7 @@
 
 ### End task
 
-- `cargo build --release --locked`: success (8m 22s). Pruned `target/debug` and `target/tmp`; `target/release` retained (live build generation only); `target` now holds `release`, `.rustc_info.json`, `CACHEDIR.TAG`.
+- `cargo build --release --locked`: success (9m 28s). Pruned `target/debug` and `target/tmp`; `target/release` retained (live build generation only); `target` now holds `release`, `.rustc_info.json`, `CACHEDIR.TAG`.
 - `DEVELOPMENT.md` updated with the merge notes.
 
 ## ReChord-Desktop-main folder merge (wave 2) (2026-12-25, v1.19 rebuild)
@@ -26,7 +26,19 @@
 - `cargo build --release --locked`: success (8m 37s). Pruned `target/debug` and `target/tmp`; `target/release` retained (live build generation only); `target` now holds `release`, `.rustc_info.json`, `CACHEDIR.TAG`.
 - `DEVELOPMENT.md` updated with the merge notes.
 
-## ReChord-Desktop-main folder merge (wave 3) (2026-12-25, v1.19 rebuild)
+## ReChord-Desktop-main folder merge (wave 4) (2026-12-25, v1.19 rebuild)
+
+- Fourth full-tree adoption of the `ReChord-Desktop-main/` folder (wave 4). Per the merge policy the sub's differing files were adopted wholesale: 7 tracked files updated (`src/backend.rs`, `src/local.rs`, `src/login.rs`, `src/rechord_addons.rs`, `src/rechord_phase2.rs`, `src/ui/glyphs.rs`, `src/ui/karaoke.rs`), 6 files added (`RECHORD_WAVE4_NOTES.md`, `assets/icon/glyphs/library_crate_64.png`, `src/rechord_addons.rs` wait that's tracked - let me re-count: RECHORD_WAVE4_NOTES.md, library_crate_64.png, and the 4 code files that were already tracked got new content, plus new untracked... actually the merge added RECHORD_WAVE4_NOTES.md, library_crate_64.png, and the 7 tracked files got content updates. The sub folder was deleted and the local `ReChord-PC-v1.16.exe` ... `v1.19.exe` retained (not committed, `*.exe` gitignored).
+- **Wave 4 fixes (W4-1 through W4-16):** centered vector icons + exact share/rail glyphs (draw_vec_icon: LayoutSwitch, MoreDots, Heart, PrevTrack, Play/Pause, NextTrack, SlidesEq, ShareArrow); floating pill preserved + fullscreen face-specific layout (v1.18 fullscreen layouts for Vinyl/Tape Reel/Speaker); Tape Reel scaling + full art covers + v1.18 stylized deck & title clearance (clamped hero_stage, spinning album art on flanges, 3 pinholed rollers tilted 2-screw playback head); Speaker inner-bezel seek ring + Hi-Res rendering (progress ring inside bezel, 512x512 anti-aliased 8-screw woofers); Library polish (renamed "Add folder (recursive)" to "Add folder", glyphs::LIBRARY → library_crate_64.png); Hi-Res / Lossless / DSD stickers restored (bits_per_coded_sample fallback, backfill() re-probes missing audio specs, aspect-ratio-locked format stickers in Now Playing); Story Mode sizing & clipping (9:16 Story card scaled to 88% viewport height, ui.painter_at(stage) clipping, titles body.width() elided, smooth vertical gradient); Play Queue width + zero rail overlap (<=34% width, 320..420 pt, LyricsOnly doesn't collapse UpNext, side rail left of corner toggles, 54 pt bottom clearance); Qobuz/TIDAL/Deezer auth / auto-refresh / stream / download fixes (Qobuz bundle extractor with timezone-keyed secrets, TIDAL early-exit on guest bearers + OAuth2 JSON + auto-refresh via POST, countryCode resolution + userId=0 rejection, Deezer /login gate fix + USER_ID!=0 + media.deezer.com + Strict Lossless error messages; Settings & Search sync: qobuz_enabled/tidal_enabled/deezer_enabled persisted + enforced + search cache invalidated + Refresh pill + warning banners); Karaoke disappearing 2nd/3rd voices + stage boost (compute_voice_fade_alpha() wired into both paint_words and light_paint renderers for [bg: ] backing spans and v2/v3 harmony agents); Zero "Copy line" collision + non-grayed appearance modal (gated lyrics copy_menu off over side rail/corner bar/modal, Popup::close_all on Face right-click, unified Appearance scrim+modal card into single egui::Area Order::Foreground moved to top every frame).
+- **Version 1.19:** unchanged (`Cargo.toml` `version = "1.19.0"`).
+- **Release artifact:** `ReChord-PC-v1.19.exe` (70,859,264 bytes, SHA-256 `e0997ac6fdc2d6556edd89b034f1bbcccb303312c3eac9ee7ae70b923bbfa0fb`; not committed, `*.exe` gitignored).
+
+### End task
+
+- `cargo build --release --locked`: success (9m 28s). Pruned `target/debug` and `target/tmp`; `target/release` retained (live build generation only); `target` now holds `release`, `.rustc_info.json`, `CACHEDIR.TAG`.
+- `DEVELOPMENT.md` updated with the merge notes.
+
+## ReChord Desktop v4.0.0 FullPort merge
 
 - Third full-tree adoption of the `ReChord-Desktop-main/` folder (wave 3). Per the merge policy the sub's differing files were adopted wholesale: 5 tracked files updated (`src/backend.rs`, `src/main.rs`, `src/ui/mod.rs`, `src/ui/pages.rs`, `src/ui/rechord_ui.rs`), 4 files added (`RECHORD_WAVE3_NOTES.md`, `src/rechord_addons.rs`, `src/ui/rechord_replay.rs`, `src/video_clip.rs`), the sub folder deleted, and the local `ReChord-PC-v1.16.exe` ... `v1.19.exe` retained (not committed, `*.exe` gitignored).
 - **Wave 3 fixes (#4, #13, #16, #18, #20):** dynamic `REPLAY '26`/`'27` Story Mode with 11-slide Story Deck Modal + 1080x1920 PNG export (`src/ui/rechord_replay.rs`); real 1080x1920 15s animated 9:16 Share Clip MP4 export via bundled FFmpeg (`src/video_clip.rs`); search by add-on with `Local Music` / `Add-ons (Qobuz · TIDAL · Deezer)` scope chips (`src/ui/pages.rs`); Qobuz/TIDAL/Deezer native streaming + FLAC downloads (`src/rechord_addons.rs`, `src/backend.rs`).

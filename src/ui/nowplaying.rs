@@ -446,9 +446,9 @@ fn body(app: &mut App, ui: &mut Ui, now: f64, flight: Option<Flight>) {
     let (panel_vis, art_vis) = (motion.panel_vis, motion.art_vis);
     // The cover gliding between its two places (wide layouts): a gentle S-curve.
     let glide = p * p * (3.0 - 2.0 * p);
-    // Side-by-side Karaoke Stage (#5): keeps the active player face visible on the left
-    // alongside large word-by-word synced karaoke lyrics on wide screens.
-    let lyrics_only = narrow || (cs.layout == Layout::LyricsOnly && !app.rechord.karaoke_stage_mode);
+    // Never hide the active player face when Play Queue (`UpNext`) is open on wide screens,
+    // and keep the face visible alongside synced lyrics in Karaoke Stage mode (W4-11, W4-13).
+    let lyrics_only = narrow || (cs.layout == Layout::LyricsOnly && panel_tab == NpTab::Lyrics && !app.rechord.karaoke_stage_mode);
     // reCover: the backdrop cover sits on the left, so the lyrics take the right side.
     // The backdrop override counts: the layout follows the mode actually showing.
     let beside_cover = !narrow && cs.layout == Layout::LyricsOnly
@@ -457,6 +457,8 @@ fn body(app: &mut App, ui: &mut Ui, now: f64, flight: Option<Flight>) {
     // Artwork alone: centered.
     let col_art = Rect::from_center_size(content.center(), vec2(content.width().min(content.height() * 0.9), content.height()));
     let slide = 72.0;
+    let custom_face_active = app.rechord.active_face != crate::rechord_phase1::PlaybackFace::Poster;
+    let mut rail_anchor_x = (col_art.right() + 30.0).min(area.right() - 32.0);
     let right = if lyrics_only {
         // No cover column next to the panel: the artwork fades in from the left as the panel leaves.
         let px = (art_side(cs, col_art) * ppp) as u32;
@@ -470,22 +472,33 @@ fn body(app: &mut App, ui: &mut Ui, now: f64, flight: Option<Flight>) {
         }
         if beside_cover { Rect::from_min_max(pos2(content.left() + content.width() * 0.46, content.top()), content.max) } else { content }
     } else {
-        // Cover column, on the preset's side; it glides to the center as the panel leaves.
-        let frac = if cs.layout == Layout::CoverHero { 0.5 } else { 0.42 };
-        let col_w = content.width() * frac;
+        // Cap Play Queue drawer to <=34% width (320..420 pt) so Vinyl/Tape/Speaker stay full-sized
+        // and reserve an explicit 60 pt slot for the vertical side rail strictly LEFT of the panel (W4-11)!
+        let rail_reserve = if custom_face_active { 60.0 } else { 0.0 };
+        let col_w = if panel_tab == NpTab::UpNext {
+            let queue_w = (content.width() * 0.34).clamp(320.0, 420.0);
+            (content.width() - queue_w - 28.0 - rail_reserve).max(content.width() * 0.56)
+        } else {
+            let frac = if cs.layout == Layout::CoverHero || custom_face_active { 0.50 } else { 0.42 };
+            (content.width() * frac - rail_reserve * 0.5).max(320.0)
+        };
         let col_panel = if cs.side == Side::Right {
             Rect::from_min_size(pos2(content.right() - col_w, content.top()), vec2(col_w, content.height()))
         } else {
             Rect::from_min_size(content.min, vec2(col_w, content.height()))
         };
         let col = Rect::from_min_max(col_art.min.lerp(col_panel.min, glide), col_art.max.lerp(col_panel.max, glide));
-        // One image size for the whole glide, the bigger of its two ends.
+        rail_anchor_x = if cs.side == Side::Right {
+            (col.left() - 28.0).max(area.left() + 28.0)
+        } else {
+            (col.right() + 28.0).min(area.right() - 28.0)
+        };
         let px = (art_side(cs, col_art).max(art_side(cs, col_panel)) * ppp) as u32;
         cover_column(app, ui, col, &track, &heard, no_lyrics, now, px, flight);
         if cs.side == Side::Right {
-            Rect::from_min_max(content.min, pos2(col_panel.left() - 28.0, content.bottom()))
+            Rect::from_min_max(content.min, pos2(col_panel.left() - 28.0 - rail_reserve, content.bottom()))
         } else {
-            Rect::from_min_max(pos2(col_panel.right() + 28.0, content.top()), content.max)
+            Rect::from_min_max(pos2(col_panel.right() + 28.0 + rail_reserve, content.top()), content.max)
         }
     };
     if panel_vis > 0.001 {
@@ -509,9 +522,9 @@ fn body(app: &mut App, ui: &mut Ui, now: f64, flight: Option<Flight>) {
             }
             let rise = if panel_tab == tab { 18.0 * (1.0 - vis) } else { 0.0 };
             let mut r = rect.translate(vec2(0.0, rise));
+            // Reserve 54 pt at bottom so the corner buttons never cover the last Play Queue row or lyric line (W4-11, W4-15).
+            r.max.y = (r.max.y - 54.0).max(r.min.y + 80.0);
             if tab == NpTab::UpNext && r.right() >= content.right() - 0.5 {
-                // The queue's scroll bar hugs the window's edge (less the resize border,
-                // like the drawer's): its panel runs out to there, the rows inset inside.
                 r.max.x = full.right() - super::titlebar::edge_inset();
             }
             let mut rui = ui.new_child(egui::UiBuilder::new().max_rect(r));
@@ -535,15 +548,15 @@ fn body(app: &mut App, ui: &mut Ui, now: f64, flight: Option<Flight>) {
         let resp = ui.interact(r, egui::Id::unique(("np-corner", key)), Sense::click());
         named(resp, name).on_hover_text(name).on_hover_cursor(egui::CursorIcon::PointingHand)
     };
-    // Render v1.18's 8-button vertical glass action rail on wide Now Playing stages (#10).
-    if !narrow && !app.rechord.show_customize_modal && !app.rechord.show_share_clip_modal {
-        let rail_x = if panel_vis > 0.15 {
-            // Tuck cleanly between cover column and right panel, or along far right edge
-            area.right() - 22.0
-        } else {
-            (col_art.right() + 34.0).min(area.right() - 28.0)
-        };
-        super::rechord_faces::paint_now_playing_side_rail(app, ui, rail_x, content.center().y - 12.0, &heard, playing(app));
+    // Render v1.18's 8-button vertical glass side rail ONLY on custom faces (Vinyl, Tape Reel, Speaker)
+    // and strictly beside the player face — never overlapping Play Queue or Lyrics (W4-3, W4-10, W4-11).
+    let show_rail = !narrow && custom_face_active && !app.rechord.show_customize_modal && !app.rechord.show_share_clip_modal && !lyrics_only;
+    if show_rail {
+        let rail_y = (content.top() + (content.height() - 180.0) * 0.5).clamp(content.top() + 190.0, content.bottom() - 220.0);
+        let rail_bounds = super::rechord_faces::paint_now_playing_side_rail(app, ui, rail_anchor_x, rail_y, &heard, playing(app));
+        ui.ctx().data_mut(|d| d.insert_temp(egui::Id::new("np_rail_bounds"), rail_bounds));
+    } else {
+        ui.ctx().data_mut(|d| d.insert_temp(egui::Id::new("np_rail_bounds"), Rect::NOTHING));
     }
 
     // Side-by-side Karaoke Stage toggle (#5) beside the face button
@@ -588,6 +601,7 @@ fn body(app: &mut App, ui: &mut Ui, now: f64, flight: Option<Flight>) {
         if face_on { accent } else { ink(fh) },
     );
     if fr_right {
+        egui::Popup::close_all(ui.ctx());
         super::rechord_faces::open_appearance_for_active_face(app);
     } else if fr_left {
         app.rechord.active_face = app.rechord.active_face.cycle_next();
@@ -1325,15 +1339,25 @@ fn cover_column(app: &mut App, ui: &mut Ui, col: Rect, track: &crate::model::Tra
         .unwrap_or(0.0);
     let stage_pos = app.seek_drag.unwrap_or_else(|| app.audio.status.position_smooth().as_secs_f32());
     let stage_frac = if stage_total > 0.0 { (stage_pos / stage_total).clamp(0.0, 1.0) } else { 0.0 };
-    // Viewport-scaled hero stage for Vinyl, Tape Reel, and Speaker (wider than Poster's square box)
+    // Strictly clamp `hero_stage` ABOVE the title card (`info_y - 20.0`) so Tape Reel, Vinyl,
+    // and Speaker NEVER extend behind the track title & artist (W4-14)!
+    let info_y_preview = art.bottom() + 22.0;
     let hero_stage = if custom_face {
+        let stage_top = col.top() + 8.0;
+        let stage_bot = (info_y_preview - 20.0).max(stage_top + 160.0);
         let stage_w = (col.width() * 0.94).max(art.width());
-        let stage_h = (art.height() * 1.08).min((col.height() - 172.0).max(art.height()));
-        Rect::from_center_size(art.center(), vec2(stage_w, stage_h))
+        Rect::from_min_max(pos2(col.center().x - stage_w * 0.5, stage_top), pos2(col.center().x + stage_w * 0.5, stage_bot))
     } else {
         drawn
     };
-    let face_drawn = !flying && super::rechord_faces::paint_now_playing_face(app, ui, hero_stage, track, playing(app), stage_frac, px);
+    let (face_drawn, speaker_seek) = if !flying {
+        super::rechord_faces::paint_now_playing_face(app, ui, hero_stage, track, playing(app), stage_frac, px)
+    } else {
+        (false, None)
+    };
+    if let Some(frac) = speaker_seek && stage_total > 0.0 {
+        app.actions.push(Action::Seek(frac * stage_total));
+    }
     if face_drawn {
         // ReChord Vinyl / Tape Reel / Speaker face rendered directly over the glass stage.
     } else if round {
@@ -1515,10 +1539,21 @@ fn cover_column(app: &mut App, ui: &mut Ui, col: Rect, track: &crate::model::Tra
     } else {
         ui.painter().galley(tat, g, tc);
     }
-    // The quality mark sits between the two times, as the reference draws it.
+    // Quality mark + ReChord aspect-ratio-locked format sticker (DSD / Hi-Res / Lossless) (W4-7)!
     let badge_w = audio_badge_width(ui, app, false);
-    if badge_w > 0.0 {
-        audio_badge(app, ui, pos2(x0 + (w - badge_w) / 2.0, hit.bottom() + 1.0), false);
+    let local_stkr = crate::local::format_sticker(&track.id);
+    let stkr_w = if local_stkr.is_some() { 34.0 } else { 0.0 };
+    let total_mid_w = badge_w + stkr_w;
+    if total_mid_w > 0.0 {
+        let mut mx = x0 + (w - total_mid_w) / 2.0;
+        if let Some(stkr) = local_stkr {
+            let sr = Rect::from_center_size(pos2(mx + 14.0, hit.bottom() + 10.0), vec2(26.0, 20.0));
+            super::rechord_ui::paint_format_sticker(ui, sr, stkr);
+            mx += stkr_w;
+        }
+        if badge_w > 0.0 {
+            audio_badge(app, ui, pos2(mx, hit.bottom() + 1.0), false);
+        }
     }
     if total > 0.0
         && let Some(p) = sresp.interact_pointer_pos()
@@ -1532,7 +1567,61 @@ fn cover_column(app: &mut App, ui: &mut Ui, col: Rect, track: &crate::model::Tra
         }
     }
 
-    // Transport: the reference's row — shuffle, previous, play, next, repeat — 52 tall,
+    // v1.18 Fullscreen button split (W4-3, W4-10):
+    // - Poster keeps BitChord's 5-button bottom transport bar (no duplicate side rail).
+    // - Vinyl, Tape Reel, and Speaker keep transport on the 8-button side rail and show
+    //   v1.18's clean lower dock: full-width volume slider + 5 utility toggles (Lyrics, Shuffle, Audio Device, Repeat, Queue).
+    if custom_face {
+        let accent = app.accent_color();
+        let vol_y = info_y + 92.0;
+        let vol_r = Rect::from_min_size(pos2(x0 + 24.0, vol_y), vec2((w - 48.0).max(80.0), 18.0));
+        let vol_step = super::glyphs::volume_step(super::shell::volume_now(app));
+        super::glyphs::draw(ui, pos2(x0 + 10.0, vol_r.center().y), 14.0, super::glyphs::VOLUME[vol_step.min(1)], Color32::from_white_alpha(180));
+        super::shell::volume_slider(app, ui, vol_r, "np-custom-vol");
+        super::glyphs::draw(ui, pos2(x0 + w - 10.0, vol_r.center().y), 15.0, super::glyphs::VOLUME[3], Color32::from_white_alpha(200));
+
+        let dock_y = vol_y + 34.0;
+        let dock_w = w.min(340.0);
+        let dx0 = art.center().x - dock_w * 0.5;
+        let step_x = dock_w / 4.0;
+        let shuffled = app.steered().map(|r| r.shuffle).unwrap_or_else(|| app.queue.shuffled());
+        let lyr_on = app.np_tab == NpTab::Lyrics && !no_lyrics;
+        let q_on = app.np_tab == NpTab::UpNext;
+        let (rep_ic, rep_on) = match app.queue.repeat {
+            Repeat::Off => (super::rechord_faces::VecIcon::Repeat, false),
+            Repeat::All => (super::rechord_faces::VecIcon::Repeat, true),
+            Repeat::One => (super::rechord_faces::VecIcon::RepeatOne, true),
+        };
+        let dock_items = [
+            (0usize, "dock-lyrics", super::rechord_faces::VecIcon::LyricsBubble, "Lyrics", lyr_on),
+            (1, "dock-shuffle", super::rechord_faces::VecIcon::Shuffle, "Shuffle", shuffled),
+            (2, "dock-output", super::rechord_faces::VecIcon::Headphones, "Audio Output Device", app.destination.is_remote()),
+            (3, "dock-repeat", rep_ic, "Repeat", rep_on),
+            (4, "dock-queue", super::rechord_faces::VecIcon::QueueList, "Play Queue", q_on),
+        ];
+        for (i, key, ic, tip, on) in dock_items {
+            let cx = dx0 + step_x * i as f32;
+            let r = Rect::from_center_size(pos2(cx, dock_y), Vec2::splat(34.0));
+            let resp = ui.interact(r, ui.scope_id().with(("np-dock", key)), Sense::click()).on_hover_text(tip).on_hover_cursor(egui::CursorIcon::PointingHand);
+            let h = theme::anim_bool(ui.ctx(), resp.id.with("h"), resp.hovered(), 0.12);
+            if h > 0.01 || on {
+                ui.painter().circle_filled(r.center(), 16.0, theme::glass(0.08 * h + if on { 0.10 } else { 0.0 }));
+            }
+            let col = if on { accent } else { theme::lerp_color(Color32::from_white_alpha(175), Color32::WHITE, h) };
+            super::rechord_faces::draw_vec_icon(ui.painter(), ic, r.center(), 10.5, col);
+            match i {
+                0 if resp.clicked() => app.np_tab = if lyr_on { NpTab::Art } else { NpTab::Lyrics },
+                1 if resp.clicked() => app.shuffle_toggle(),
+                2 => super::pages::play_on_menu(app, &resp, 320.0),
+                3 if resp.clicked() => app.repeat_toggle(),
+                4 if resp.clicked() => app.np_tab = if q_on { NpTab::Art } else { NpTab::UpNext },
+                _ => {}
+            }
+        }
+        return;
+    }
+
+    // Transport (Poster face): the reference's row — shuffle, previous, play, next, repeat — 52 tall,
     // no wider than 315, its buttons 36/48/56/48/36 with icons of 30/40/48/40/30.
     let ty = info_y + 99.0 + 26.0;
     let row_w = w.min(315.0);
@@ -1806,8 +1895,22 @@ fn synced(app: &mut App, ui: &mut Ui, rect: Rect, id: &str, lyrics: &Lyrics, now
         }
     };
     let glow_boost = if app.lyric_prefs.glow_boost { app.lyric_prefs.glow_strength } else { 0.0 };
-    let own = karaoke::Own { scale: app.lyric_prefs.text_scale, weight: None, size: None, anchor: None, padding: None, ink: None, follow: false, active_row: false, shadow: false };
-    let frame = karaoke::Frame { lyrics, key, roman, trans, t, playing, now, rect, style, accent, centered, own, glow_boost, light: app.lyric_light, soft: false, copy_menu: true };
+    // Boost scale slightly in focused Karaoke Stage mode (W4-13), and disable lyric right-click
+    // copy menu whenever the pointer is over the side rail, bottom corner controls, or an open modal (W4-15).
+    let stage_scale = if app.rechord.karaoke_stage_mode {
+        app.lyric_prefs.text_scale * 1.15
+    } else {
+        app.lyric_prefs.text_scale
+    };
+    let ptr = ui.ctx().pointer_latest_pos();
+    let rail_r = ui.ctx().data(|d| d.get_temp::<Rect>(egui::Id::new("np_rail_bounds"))).unwrap_or(Rect::NOTHING);
+    let screen = ui.ctx().viewport_rect();
+    let corner_bar = Rect::from_min_max(pos2(screen.right() - 200.0, screen.bottom() - 56.0), screen.max);
+    let blocked_for_copy = app.rechord.show_customize_modal
+        || app.rechord.show_share_clip_modal
+        || ptr.is_some_and(|p| rail_r.contains(p) || corner_bar.contains(p));
+    let own = karaoke::Own { scale: stage_scale, weight: None, size: None, anchor: None, padding: None, ink: None, follow: false, active_row: false, shadow: false };
+    let frame = karaoke::Frame { lyrics, key, roman, trans, t, playing, now, rect, style, accent, centered, own, glow_boost, light: app.lyric_light, soft: false, copy_menu: !blocked_for_copy };
     // The view lives in `app`; the frame borrows `app` for decorations, so swap it out.
     let mut view = std::mem::take(&mut app.lyric_view);
     let out = if karaoke::dev_off("view") { karaoke::Out { seek: None, animating: true, user_scrolling: false, active_h: 0.0, copied: None } } else { view.show(ui, frame) };
