@@ -1,0 +1,1182 @@
+//! Live ReChord UI layer inside BitChord 4.0.0's Liquid Glass (`egui 0.37` + `egui-prismglass 0.5.0`).
+//!
+//! Renders all 17 ReChord features natively inside BitChord 4.0.0's pages, Now Playing overlay,
+//! sidebar, and Settings sheet:
+//! - 4 Now Playing faces (`Poster`, `Vinyl`, `TapeReel`, `Speaker`) + Photorealistic option + quick cycler
+//! - Vinyl (16 finishes + colors), Tape Reel, and Speaker customization modal
+//! - Unfolding vinyl sleeves on album cards
+//! - 11-category Local Music library with recursive subfolder scanning & DSD/Hi-Res/Lossless/Lossy stickers
+//! - My Listening Experience & ReChord Recap page
+//! - Native WebView2 sign-in & management for Qobuz, TIDAL (PKCE), and Deezer
+//! - 64-bit Parametric EQ (Peace / AutoEQ) controls
+//! - 15-second Share Clip exporter preserving the active player face
+
+use std::collections::{BTreeMap, HashMap};
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+
+use egui::{Align2, Color32, ColorImage, CornerRadius, Pos2, Rect, RichText, Sense, Stroke, TextureHandle, TextureOptions, Ui, Vec2, pos2, vec2};
+
+use crate::model::{Link, Track};
+use crate::rechord_phase1::{AudioFormatSticker, LocalLibrarySection, PhotorealisticFaceConfig, PlaybackFace, resolve_bundled_tool, sleeve_slide_fraction};
+use crate::rechord_phase2::StreamingAddonProvider;
+use crate::rechord_phase3::{DsdPlaybackMode, ParametricEqBand, ParametricEqConfig, ParametricFilterType, QueueAutofillSource, parse_peace_eq_lines};
+use crate::rechord_phase5::{SnippetExportRequest, build_recap_summary};
+use crate::theme;
+
+use super::{Action, App, Page, glass, pages, widgets};
+
+const DSD_BADGE_PNG: &[u8] = include_bytes!("../../assets/dsd_audio.png");
+const HIRES_BADGE_PNG: &[u8] = include_bytes!("../../assets/hires_audio.png");
+const LOSSLESS_BADGE_PNG: &[u8] = include_bytes!("../../assets/quality/lossless.png");
+const TONEARM_PNG: &[u8] = include_bytes!("../../assets/quality/tonearm_flat.png");
+const FLANGES_PNG: &[u8] = include_bytes!("../../assets/quality/flanges_mechanism.png");
+const SPEAKER_PAPER_PNG: &[u8] = include_bytes!("../../assets/quality/speaker_photo_paper.png");
+const SPEAKER_WOVEN_PNG: &[u8] = include_bytes!("../../assets/quality/speaker_photo_woven.png");
+const SPEAKER_ALU_PNG: &[u8] = include_bytes!("../../assets/quality/speaker_photo_aluminum.png");
+
+pub const VINYL_FINISH_NAMES: [&str; 16] = [
+    "Plain", "Translucent", "Smoked", "Marbled",
+    "Swirl", "Galaxy", "Splatter", "Color-in-Color",
+    "Picture Disc", "Glow", "Metallic", "Gold",
+    "Platinum", "Split", "Tri-Color", "Rainbow",
+];
+
+pub const SPEAKER_FINISH_NAMES: [&str; 3] = ["Paper", "Woven", "Aluminum"];
+
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
+pub enum RecapPeriod {
+    #[default]
+    AllTime,
+    ThisMonth,
+    ThisWeek,
+}
+
+impl RecapPeriod {
+    pub const ALL: [Self; 3] = [Self::AllTime, Self::ThisMonth, Self::ThisWeek];
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::AllTime => "All Time",
+            Self::ThisMonth => "This Month",
+            Self::ThisWeek => "This Week",
+        }
+    }
+    pub fn cutoff_epoch(self, now_secs: u64) -> u64 {
+        match self {
+            Self::AllTime => 0,
+            Self::ThisMonth => now_secs.saturating_sub(30 * 86_400),
+            Self::ThisWeek => now_secs.saturating_sub(7 * 86_400),
+        }
+    }
+}
+
+pub struct ReChordState {
+    pub active_face: PlaybackFace,
+    pub face_config: PhotorealisticFaceConfig,
+    pub vinyl_color_mode: usize, // 0 = Black, 1 = Match album art, 2 = Custom
+    pub vinyl_custom_rgb: [u8; 3],
+    pub cassette_full_art: bool,
+    pub cassette_brown_tape: bool,
+    pub speaker_dual_output: bool,
+    pub show_customize_modal: bool,
+    pub show_share_clip_modal: bool,
+    pub share_start_secs: f32,
+    pub share_status: Arc<Mutex<Option<Result<PathBuf, String>>>>,
+    pub share_busy: bool,
+    pub local_section: LocalLibrarySection,
+    pub local_search: String,
+    pub local_selected_group: Option<String>,
+    pub recap_period: RecapPeriod,
+    pub queue_autofill: QueueAutofillSource,
+    pub dsd_mode: DsdPlaybackMode,
+    pub dsd_lpf_khz: u32,
+    pub dsd_gain_db: i32,
+    pub strict_lossless: bool,
+    pub peq_mode: bool,
+    pub peq_cfg: ParametricEqConfig,
+    pub qobuz_enabled: bool,
+    pub tidal_enabled: bool,
+    pub deezer_enabled: bool,
+    pub addon_login_busy: Option<StreamingAddonProvider>,
+    pub addon_login_result: Arc<Mutex<Option<(StreamingAddonProvider, crate::login::Outcome)>>>,
+    pub addon_notice: String,
+    pub reel_angle: f64,
+}
+
+impl Default for ReChordState {
+    fn default() -> Self {
+        Self {
+            active_face: PlaybackFace::Poster,
+            face_config: PhotorealisticFaceConfig::default(),
+            vinyl_color_mode: 1,
+            vinyl_custom_rgb: [92, 168, 240],
+            cassette_full_art: true,
+            cassette_brown_tape: false,
+            speaker_dual_output: false,
+            show_customize_modal: false,
+            show_share_clip_modal: false,
+            share_start_secs: 30.0,
+            share_status: Arc::new(Mutex::new(None)),
+            share_busy: false,
+            local_section: LocalLibrarySection::Songs,
+            local_search: String::new(),
+            local_selected_group: None,
+            recap_period: RecapPeriod::AllTime,
+            queue_autofill: QueueAutofillSource::Streaming,
+            dsd_mode: DsdPlaybackMode::PcmFir,
+            dsd_lpf_khz: 30,
+            dsd_gain_db: 6,
+            strict_lossless: false,
+            peq_mode: false,
+            peq_cfg: ParametricEqConfig::default(),
+            qobuz_enabled: false,
+            tidal_enabled: false,
+            deezer_enabled: false,
+            addon_login_busy: None,
+            addon_login_result: Arc::new(Mutex::new(None)),
+            addon_notice: String::new(),
+            reel_angle: 0.0,
+        }
+    }
+}
+
+impl ReChordState {
+    pub fn load_from(get: &impl Fn(&str) -> Option<String>, data_dir: &std::path::Path) -> Self {
+        let mut s = Self::default();
+        if let Some(f) = get("rechord_face") {
+            s.active_face = match f.as_str() {
+                "vinyl" => PlaybackFace::Vinyl,
+                "tape" => PlaybackFace::TapeReel,
+                "speaker" => PlaybackFace::Speaker,
+                _ => PlaybackFace::Poster,
+            };
+        }
+        if let Some(v) = get("rechord_photorealistic") {
+            s.face_config.enabled = v == "1";
+        }
+        if let Some(v) = get("rechord_unfolding_sleeves") {
+            s.face_config.unfolding_vinyl_sleeves = v == "1";
+        }
+        if let Some(v) = get("rechord_vinyl_finish").and_then(|x| x.parse::<usize>().ok()) {
+            s.face_config.vinyl_finish_index = v % VINYL_FINISH_NAMES.len();
+        }
+        if let Some(v) = get("rechord_vinyl_color_mode").and_then(|x| x.parse::<usize>().ok()) {
+            s.vinyl_color_mode = v.min(2);
+        }
+        if let Some(v) = get("rechord_speaker_finish").and_then(|x| x.parse::<usize>().ok()) {
+            s.face_config.speaker_cone_finish_index = v % SPEAKER_FINISH_NAMES.len();
+        }
+        if let Some(v) = get("rechord_cassette_full_art") {
+            s.cassette_full_art = v == "1";
+        }
+        if let Some(v) = get("rechord_cassette_brown") {
+            s.cassette_brown_tape = v == "1";
+        }
+        if let Some(v) = get("rechord_speaker_dual") {
+            s.speaker_dual_output = v == "1";
+        }
+        if let Some(v) = get("rechord_queue_autofill") {
+            s.queue_autofill = match v.as_str() {
+                "local" => QueueAutofillSource::LocalLibrary,
+                "mixed" => QueueAutofillSource::Mixed,
+                _ => QueueAutofillSource::Streaming,
+            };
+        }
+        if let Some(v) = get("rechord_strict_lossless") {
+            s.strict_lossless = v == "1";
+        }
+        if let Some(v) = get("rechord_peq_mode") {
+            s.peq_mode = v == "1";
+        }
+        s.qobuz_enabled = crate::vault::get("rechord_qobuz", data_dir).is_some();
+        s.tidal_enabled = crate::vault::get("rechord_tidal", data_dir).is_some();
+        s.deezer_enabled = crate::vault::get("rechord_deezer", data_dir).is_some();
+        s
+    }
+
+    pub fn save_to(&self, storage: &mut dyn eframe::Storage) {
+        let b = |v: bool| if v { "1" } else { "0" }.to_owned();
+        let face = match self.active_face {
+            PlaybackFace::Poster => "poster",
+            PlaybackFace::Vinyl => "vinyl",
+            PlaybackFace::TapeReel => "tape",
+            PlaybackFace::Speaker => "speaker",
+        };
+        storage.set_string("rechord_face", face.to_owned());
+        storage.set_string("rechord_photorealistic", b(self.face_config.enabled));
+        storage.set_string("rechord_unfolding_sleeves", b(self.face_config.unfolding_vinyl_sleeves));
+        storage.set_string("rechord_vinyl_finish", self.face_config.vinyl_finish_index.to_string());
+        storage.set_string("rechord_vinyl_color_mode", self.vinyl_color_mode.to_string());
+        storage.set_string("rechord_speaker_finish", self.face_config.speaker_cone_finish_index.to_string());
+        storage.set_string("rechord_cassette_full_art", b(self.cassette_full_art));
+        storage.set_string("rechord_cassette_brown", b(self.cassette_brown_tape));
+        storage.set_string("rechord_speaker_dual", b(self.speaker_dual_output));
+        let af = match self.queue_autofill {
+            QueueAutofillSource::Streaming => "streaming",
+            QueueAutofillSource::LocalLibrary => "local",
+            QueueAutofillSource::Mixed => "mixed",
+        };
+        storage.set_string("rechord_queue_autofill", af.to_owned());
+        storage.set_string("rechord_strict_lossless", b(self.strict_lossless));
+        storage.set_string("rechord_peq_mode", b(self.peq_mode));
+    }
+}
+
+/// Loads & caches an embedded PNG texture inside egui's context data (works on both OpenGL and wgpu).
+pub fn embedded_tex(ctx: &egui::Context, key: &'static str, bytes: &[u8]) -> Option<TextureHandle> {
+    let id = egui::Id::new(("rechord-emb-tex", key));
+    if let Some(h) = ctx.data(|d| d.get_temp::<TextureHandle>(id)) {
+        return Some(h);
+    }
+    let img = image::load_from_memory(bytes).ok()?.to_rgba8();
+    let size = [img.width() as usize, img.height() as usize];
+    let color = ColorImage::from_rgba_unmultiplied(size, img.as_raw());
+    let handle = ctx.load_texture(key, color, TextureOptions::LINEAR);
+    ctx.data_mut(|d| d.insert_temp(id, handle.clone()));
+    Some(handle)
+}
+
+/// Draws a DSD / Hi-Res / Lossless / Lossy format sticker at `rect`.
+pub fn paint_format_sticker(ui: &Ui, rect: Rect, sticker: AudioFormatSticker) {
+    let p = ui.painter();
+    match sticker {
+        AudioFormatSticker::Dsd => {
+            if let Some(tex) = embedded_tex(ui.ctx(), "dsd_badge", DSD_BADGE_PNG) {
+                p.image(tex.id(), rect, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+                return;
+            }
+            paint_badge_pill(p, rect, "DSD", Color32::from_rgb(235, 192, 66), Color32::BLACK);
+        }
+        AudioFormatSticker::HiRes => {
+            if let Some(tex) = embedded_tex(ui.ctx(), "hires_badge", HIRES_BADGE_PNG) {
+                p.image(tex.id(), rect, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+                return;
+            }
+            paint_badge_pill(p, rect, "Hi-Res", Color32::from_rgb(245, 200, 62), Color32::BLACK);
+        }
+        AudioFormatSticker::Lossless => {
+            if let Some(tex) = embedded_tex(ui.ctx(), "lossless_badge", LOSSLESS_BADGE_PNG) {
+                p.image(tex.id(), rect, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+                return;
+            }
+            paint_badge_pill(p, rect, "FLAC", Color32::from_rgb(76, 200, 240), Color32::BLACK);
+        }
+        AudioFormatSticker::Lossy => {
+            paint_badge_pill(p, rect, "LOSSY", Color32::from_rgba_unmultiplied(140, 150, 168, 70), theme::text_dim());
+        }
+    }
+}
+
+fn paint_badge_pill(p: &egui::Painter, rect: Rect, text: &str, fill: Color32, fg: Color32) {
+    p.rect_filled(rect, CornerRadius::same(4), fill);
+    p.text(rect.center(), Align2::CENTER_CENTER, text, theme::semibold(9.5), fg);
+}
+
+/// Unfolding vinyl sleeve rendered behind an album jacket on hover when enabled (#9).
+pub fn paint_unfolding_vinyl_sleeve(ui: &Ui, cover_rect: Rect, hover_t: f32, enabled: bool) {
+    let frac = sleeve_slide_fraction(enabled, hover_t > 0.02) * hover_t.clamp(0.0, 1.0);
+    if frac <= 0.005 {
+        return;
+    }
+    let r = cover_rect.height() * 0.46;
+    let cx = cover_rect.right() - r * 0.55 + cover_rect.width() * frac * 0.65;
+    let cy = cover_rect.center().y;
+    let p = ui.painter();
+    p.circle_filled(pos2(cx, cy), r, Color32::from_rgb(18, 19, 24));
+    p.circle_stroke(pos2(cx, cy), r, Stroke::new(1.0, Color32::from_white_alpha(38)));
+    for ring in [0.85, 0.72, 0.58] {
+        p.circle_stroke(pos2(cx, cy), r * ring, Stroke::new(0.8, Color32::from_white_alpha(20)));
+    }
+    p.circle_filled(pos2(cx, cy), r * 0.30, Color32::from_rgb(208, 68, 76));
+    p.circle_filled(pos2(cx, cy), r * 0.07, Color32::from_rgb(12, 12, 15));
+}
+
+/// Renders Vinyl / Tape Reel / Speaker Now Playing face inside `drawn` rect (#2, #10, #14).
+/// Returns `true` if a custom face was painted, or `false` when `PlaybackFace::Poster` should
+/// fall through to BitChord 4.0.0's native cover/motion-sleeve stage.
+pub fn paint_now_playing_face(
+    app: &mut App,
+    ui: &mut Ui,
+    drawn: Rect,
+    track: &Track,
+    is_playing: bool,
+    px: u32,
+) -> bool {
+    let face = app.rechord.active_face;
+    if face == PlaybackFace::Poster {
+        return false;
+    }
+
+    let dt = ui.input(|i| i.stable_dt).min(0.1) as f64;
+    if is_playing && !app.reduce_motion {
+        app.rechord.reel_angle = (app.rechord.reel_angle + dt * 1.45) % std::f64::consts::TAU;
+        ui.ctx().request_repaint();
+    }
+    let angle = app.rechord.reel_angle as f32;
+    let photo = app.rechord.face_config.enabled;
+    let accent = app.accent_color();
+    let p = ui.painter();
+
+    match face {
+        PlaybackFace::Poster => return false,
+        PlaybackFace::Vinyl => {
+            let center = drawn.center();
+            let radius = drawn.width().min(drawn.height()) * 0.48;
+            let disc_col = match app.rechord.vinyl_color_mode {
+                0 => Color32::from_rgb(18, 18, 22),
+                1 => Color32::from_rgb(
+                    (accent.r() as u16 * 3 / 5).min(255) as u8,
+                    (accent.g() as u16 * 3 / 5).min(255) as u8,
+                    (accent.b() as u16 * 3 / 5).min(255) as u8,
+                ),
+                _ => {
+                    let c = app.rechord.vinyl_custom_rgb;
+                    Color32::from_rgb(c[0], c[1], c[2])
+                }
+            };
+            let finish = app.rechord.face_config.vinyl_finish_index;
+            let fill = match finish {
+                1 => Color32::from_rgba_unmultiplied(disc_col.r(), disc_col.g(), disc_col.b(), 195),
+                11 => Color32::from_rgb(198, 158, 58), // Gold
+                12 => Color32::from_rgb(178, 186, 198), // Platinum
+                _ => disc_col,
+            };
+            p.circle_filled(center, radius, fill);
+            // Finish-specific surface texture accents
+            if matches!(finish, 2 | 3 | 4 | 5 | 6 | 14 | 15) {
+                for k in 0..6 {
+                    let a = angle + k as f32 * (std::f32::consts::TAU / 6.0);
+                    let pt = center + vec2(a.cos(), a.sin()) * (radius * 0.62);
+                    let tint = if finish == 15 {
+                        Color32::from_rgba_unmultiplied(
+                            ((k * 53 + 80) % 255) as u8,
+                            ((k * 97 + 120) % 255) as u8,
+                            ((k * 131 + 160) % 255) as u8,
+                            68,
+                        )
+                    } else {
+                        Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), 52)
+                    };
+                    p.circle_filled(pt, radius * 0.28, tint);
+                }
+            }
+            // Grooves & sheen
+            for i in 1..9 {
+                let rr = radius * (0.36 + i as f32 * 0.072);
+                p.circle_stroke(center, rr, Stroke::new(1.0, Color32::from_white_alpha(20)));
+            }
+            p.circle_stroke(center, radius, Stroke::new(2.0, Color32::from_white_alpha(46)));
+            // Spinning album art label (larger in Picture Disc finish #8)
+            let label_r = if finish == 8 { radius * 0.88 } else { radius * 0.36 };
+            widgets::paint_disc(ui, egui::Id::unique("rechord-vinyl-lbl"), center, label_r, track, angle, Color32::WHITE, px);
+            p.circle_filled(center, radius * 0.045, Color32::from_rgb(14, 14, 18));
+            p.circle_stroke(center, radius * 0.045, Stroke::new(1.2, Color32::from_white_alpha(90)));
+
+            // Tonearm: photographic `tonearm_flat.png` when Photorealistic is ON, stylized vector otherwise
+            let arm_rect = Rect::from_min_max(
+                pos2(center.x + radius * 0.25, center.y - radius * 1.02),
+                pos2(center.x + radius * 1.18, center.y + radius * 0.72),
+            );
+            if photo {
+                if let Some(tex) = embedded_tex(ui.ctx(), "tonearm_flat", TONEARM_PNG) {
+                    p.image(tex.id(), arm_rect, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+                }
+            } else {
+                let pivot = pos2(center.x + radius * 0.88, center.y - radius * 0.76);
+                let tip = if is_playing {
+                    pos2(center.x + radius * 0.52, center.y + radius * 0.32)
+                } else {
+                    pos2(center.x + radius * 0.92, center.y + radius * 0.42)
+                };
+                p.circle_filled(pivot, 16.0, Color32::from_rgb(175, 182, 194));
+                p.circle_filled(pivot, 7.0, Color32::from_rgb(48, 52, 60));
+                p.line_segment([pivot, tip], Stroke::new(4.5, Color32::from_rgb(206, 212, 222)));
+                p.rect_filled(Rect::from_center_size(tip, vec2(12.0, 20.0)), CornerRadius::same(3), Color32::from_rgb(36, 40, 48));
+            }
+        }
+        PlaybackFace::TapeReel => {
+            let deck = Rect::from_center_size(drawn.center(), vec2(drawn.width(), drawn.height() * 0.68));
+            p.rect_filled(deck, CornerRadius::same(16), Color32::from_rgb(22, 24, 30));
+            p.rect_stroke(deck, CornerRadius::same(16), Stroke::new(1.5, Color32::from_white_alpha(45)), egui::StrokeKind::Inside);
+
+            if app.rechord.cassette_full_art {
+                let art_r = deck.shrink(8.0);
+                widgets::paint_song_cover_xfade_px(ui, egui::Id::unique("rechord-tape-art"), art_r, track, 10.0, 0.38, px);
+            }
+            if photo {
+                if let Some(tex) = embedded_tex(ui.ctx(), "flanges_mechanism", FLANGES_PNG) {
+                    p.image(tex.id(), deck.shrink(6.0), Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::from_white_alpha(230));
+                }
+            }
+            // Dual rotating reels
+            let spool_r = deck.height() * 0.24;
+            let left_c = pos2(deck.left() + deck.width() * 0.28, deck.center().y);
+            let right_c = pos2(deck.left() + deck.width() * 0.72, deck.center().y);
+            let tape_col = if app.rechord.cassette_brown_tape {
+                Color32::from_rgb(92, 54, 34)
+            } else {
+                Color32::from_rgb(24, 24, 28)
+            };
+            for c in [left_c, right_c] {
+                p.circle_filled(c, spool_r * 1.28, tape_col);
+                p.circle_filled(c, spool_r * 0.72, Color32::from_rgb(220, 224, 232));
+                p.circle_filled(c, spool_r * 0.24, Color32::from_rgb(20, 22, 28));
+                for spoke in 0..3 {
+                    let a = angle + spoke as f32 * (std::f32::consts::TAU / 3.0);
+                    let end = c + vec2(a.cos(), a.sin()) * (spool_r * 0.68);
+                    p.line_segment([c, end], Stroke::new(3.0, Color32::from_rgb(38, 42, 50)));
+                }
+            }
+            // Label strip
+            let lbl = Rect::from_min_max(
+                pos2(deck.left() + 18.0, deck.bottom() - 34.0),
+                pos2(deck.right() - 18.0, deck.bottom() - 10.0),
+            );
+            p.rect_filled(lbl, CornerRadius::same(6), Color32::from_rgba_unmultiplied(12, 14, 18, 185));
+            p.text(
+                lbl.center(),
+                Align2::CENTER_CENTER,
+                format!("{} · {}", track.title, if photo { "Photorealistic Tape Deck" } else { "Tape Reel" }),
+                theme::semibold(11.5),
+                Color32::WHITE,
+            );
+        }
+        PlaybackFace::Speaker => {
+            let pulse = if is_playing && !app.reduce_motion {
+                ((angle * 4.5).sin().abs() * 0.055) + ((angle * 9.0).cos().abs() * 0.025)
+            } else {
+                0.0
+            };
+            let finish_idx = app.rechord.face_config.speaker_cone_finish_index % 3;
+            let count = if app.rechord.speaker_dual_output { 2 } else { 1 };
+            for i in 0..count {
+                let (center, base_r) = if count == 2 {
+                    let cx = if i == 0 { drawn.left() + drawn.width() * 0.27 } else { drawn.left() + drawn.width() * 0.73 };
+                    (pos2(cx, drawn.center().y), drawn.width().min(drawn.height()) * 0.24)
+                } else {
+                    (drawn.center(), drawn.width().min(drawn.height()) * 0.46)
+                };
+                let r = base_r * (1.0 + pulse);
+                if photo {
+                    let (key, bytes) = match finish_idx {
+                        1 => ("speaker_woven", SPEAKER_WOVEN_PNG),
+                        2 => ("speaker_alu", SPEAKER_ALU_PNG),
+                        _ => ("speaker_paper", SPEAKER_PAPER_PNG),
+                    };
+                    if let Some(tex) = embedded_tex(ui.ctx(), key, bytes) {
+                        let srect = Rect::from_center_size(center, Vec2::splat(r * 2.0));
+                        p.image(tex.id(), srect, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+                        continue;
+                    }
+                }
+                let cone_col = match finish_idx {
+                    1 => Color32::from_rgb(56, 62, 74),
+                    2 => Color32::from_rgb(142, 152, 166),
+                    _ => Color32::from_rgb(38, 40, 46),
+                };
+                p.circle_filled(center, base_r, Color32::from_rgb(20, 22, 26));
+                p.circle_stroke(center, base_r, Stroke::new(8.0, Color32::from_rgb(34, 38, 46)));
+                p.circle_filled(center, r * 0.84, cone_col);
+                p.circle_stroke(center, r * 0.62, Stroke::new(1.5, Color32::from_white_alpha(28)));
+                p.circle_filled(center, r * 0.28, Color32::from_rgb(16, 18, 22));
+                p.circle_stroke(center, r * 0.28, Stroke::new(1.5, theme::with_alpha(accent, 0.75)));
+            }
+        }
+    }
+    true
+}
+
+/// 11-Category Local Music Library page (#4 + recursive subfolder scan + sleeved vinyl albums #9).
+pub fn local_music_page(app: &mut App, ui: &mut Ui) {
+    pages::page_title(ui, "Local Music");
+    let entries = crate::local::entries_meta();
+    let folders = crate::local::watched_folders();
+    ui.add_space(4.0);
+    ui.label(
+        RichText::new(format!(
+            "{} local tracks · {} watched folder{} · Recursive subfolder scan active (FLAC, DSD64–DSD1024, ALAC, WAV, MP3, M4A)",
+            entries.len(),
+            folders.len(),
+            if folders.len() == 1 { "" } else { "s" }
+        ))
+        .font(theme::regular(13.0))
+        .color(theme::text_dim()),
+    );
+    ui.add_space(10.0);
+
+    // Action row
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing.x = 8.0;
+        if widgets::pill(ui, "Add folder (recursive)", Some(theme::icon::FOLDER_OPEN), true).clicked() {
+            app.pick_local_folder(ui.ctx());
+        }
+        if widgets::pill(ui, "Add files", Some(theme::icon::MUSIC), false).clicked() {
+            app.pick_local(ui.ctx());
+        }
+        if !folders.is_empty() && widgets::pill(ui, "Rescan folders", None, false).clicked() {
+            let ctx = ui.ctx().clone();
+            let added = app.local_added.clone();
+            std::thread::spawn(move || {
+                *added.lock().unwrap() = Some(crate::local::rescan_watched_folders());
+                ctx.request_repaint();
+            });
+        }
+        if !entries.is_empty() {
+            if widgets::pill(ui, "Play all", Some(theme::icon::PLAY), false).clicked() {
+                let tracks: Vec<Track> = entries.iter().map(|e| e.track.clone()).collect();
+                app.actions.push(Action::Play(tracks, 0));
+            }
+            if widgets::pill(ui, "Shuffle", Some(theme::icon::SHUFFLE), false).clicked() {
+                let mut tracks: Vec<Track> = entries.iter().map(|e| e.track.clone()).collect();
+                super::shuffle(&mut tracks);
+                app.actions.push(Action::Play(tracks, 0));
+            }
+        }
+    });
+
+    ui.add_space(10.0);
+    // All 11 category pill tabs
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
+        for sec in LocalLibrarySection::ALL {
+            let active = app.rechord.local_section == sec;
+            if widgets::pill(ui, sec.label(), None, active).clicked() {
+                app.rechord.local_section = sec;
+                app.rechord.local_selected_group = None;
+            }
+        }
+    });
+
+    ui.add_space(10.0);
+    ui.horizontal(|ui| {
+        ui.label(RichText::new("Filter:").color(theme::text_dim()));
+        ui.add(egui::TextEdit::singleline(&mut app.rechord.local_search).hint_text("Search local songs, artists, albums, genres, folders...").desired_width(320.0));
+        if app.rechord.local_selected_group.is_some() && widgets::pill(ui, "← All groups", None, false).clicked() {
+            app.rechord.local_selected_group = None;
+        }
+    });
+
+    ui.add_space(12.0);
+    if entries.is_empty() {
+        ui.label(RichText::new("No local music imported yet. Click \"Add folder (recursive)\" to import an entire music folder and all of its subfolders.").color(theme::text_dim()));
+        return;
+    }
+
+    let q = app.rechord.local_search.trim().to_ascii_lowercase();
+    let filtered: Vec<&crate::local::LocalMeta> = entries
+        .iter()
+        .filter(|e| {
+            if q.is_empty() {
+                return true;
+            }
+            e.track.title.to_ascii_lowercase().contains(&q)
+                || e.track.artist_line().to_ascii_lowercase().contains(&q)
+                || e.album_artist.to_ascii_lowercase().contains(&q)
+                || e.track.album.as_ref().is_some_and(|a| a.name.to_ascii_lowercase().contains(&q))
+                || e.genre.to_ascii_lowercase().contains(&q)
+                || e.year.to_ascii_lowercase().contains(&q)
+                || e.path.to_string_lossy().to_ascii_lowercase().contains(&q)
+        })
+        .collect();
+
+    let sec = app.rechord.local_section;
+    match sec {
+        LocalLibrarySection::Songs
+        | LocalLibrarySection::RecentlyAdded
+        | LocalLibrarySection::RecentlyPlayed
+        | LocalLibrarySection::MostPlayed => {
+            let mut list: Vec<&crate::local::LocalMeta> = filtered;
+            match sec {
+                LocalLibrarySection::RecentlyAdded => list.sort_by(|a, b| b.added_epoch.cmp(&a.added_epoch)),
+                LocalLibrarySection::RecentlyPlayed => {
+                    list.retain(|e| e.last_played_epoch > 0);
+                    list.sort_by(|a, b| b.last_played_epoch.cmp(&a.last_played_epoch));
+                }
+                LocalLibrarySection::MostPlayed => {
+                    list.retain(|e| e.play_count > 0);
+                    list.sort_by(|a, b| b.play_count.cmp(&a.play_count));
+                }
+                _ => {}
+            }
+            render_local_track_rows(app, ui, &list);
+        }
+        _ => {
+            // Grouped category views: Artists, Albums (with sleeved vinyl option!), Album Artists, Genres, Years, Folders, Playlists
+            let mut groups: BTreeMap<String, Vec<&crate::local::LocalMeta>> = BTreeMap::new();
+            for e in &filtered {
+                let key = match sec {
+                    LocalLibrarySection::Artists => {
+                        let a = e.track.artist_line();
+                        if a.is_empty() { "Unknown Artist".into() } else { a }
+                    }
+                    LocalLibrarySection::Albums => e
+                        .track
+                        .album
+                        .as_ref()
+                        .map(|a| a.name.clone())
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or_else(|| "Unknown Album".into()),
+                    LocalLibrarySection::AlbumArtists => {
+                        if e.album_artist.is_empty() { "Unknown Album Artist".into() } else { e.album_artist.clone() }
+                    }
+                    LocalLibrarySection::Genres => e.genre.clone(),
+                    LocalLibrarySection::Years => {
+                        if e.year.is_empty() { "Unknown Year".into() } else { e.year.clone() }
+                    }
+                    LocalLibrarySection::Folders => e
+                        .path
+                        .parent()
+                        .map(|p| p.to_string_lossy().to_string())
+                        .unwrap_or_else(|| "Root".into()),
+                    LocalLibrarySection::Playlists => {
+                        format!("{} Mix", e.genre)
+                    }
+                    _ => "All".into(),
+                };
+                groups.entry(key).or_default().push(*e);
+            }
+
+            if let Some(selected) = app.rechord.local_selected_group.clone() {
+                if let Some(items) = groups.get(&selected) {
+                    ui.label(RichText::new(format!("{selected} ({} tracks)", items.len())).font(theme::bold(16.0)).color(theme::text()));
+                    ui.add_space(6.0);
+                    render_local_track_rows(app, ui, items);
+                    return;
+                }
+            }
+
+            if sec == LocalLibrarySection::Albums {
+                // Album grid with Sleeved Vinyl Record option (#9)!
+                let sleeve_on = app.rechord.face_config.unfolding_vinyl_sleeves;
+                let cols = ((ui.available_width() / 195.0).floor() as usize).max(2);
+                let items: Vec<(String, Vec<&crate::local::LocalMeta>)> = groups.into_iter().collect();
+                for chunk in items.chunks(cols) {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 18.0;
+                        for (album_name, tracks) in chunk {
+                            let (rect, resp) = ui.allocate_exact_size(vec2(172.0, 210.0), Sense::click());
+                            let h = theme::anim_bool(ui.ctx(), resp.id.with("sl"), resp.hovered(), 0.20);
+                            let cover_r = Rect::from_min_size(rect.min, vec2(150.0, 150.0));
+                            paint_unfolding_vinyl_sleeve(ui, cover_r, h, sleeve_on);
+                            if let Some(first) = tracks.first() {
+                                widgets::paint_cover(ui, cover_r, &first.track.thumbs, 10.0, 1.0);
+                            } else {
+                                ui.painter().rect_filled(cover_r, CornerRadius::same(10), theme::glass(0.12));
+                            }
+                            ui.painter().text(
+                                pos2(rect.left(), cover_r.bottom() + 8.0),
+                                Align2::LEFT_TOP,
+                                album_name,
+                                theme::semibold(13.5),
+                                theme::text(),
+                            );
+                            ui.painter().text(
+                                pos2(rect.left(), cover_r.bottom() + 26.0),
+                                Align2::LEFT_TOP,
+                                format!("{} tracks", tracks.len()),
+                                theme::regular(11.5),
+                                theme::text_dim(),
+                            );
+                            if resp.clicked() {
+                                app.rechord.local_selected_group = Some(album_name.clone());
+                            }
+                        }
+                    });
+                    ui.add_space(12.0);
+                }
+            } else {
+                for (name, items) in groups {
+                    let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 44.0), Sense::click());
+                    let bg = if resp.hovered() { theme::glass(0.12) } else { theme::glass(0.05) };
+                    ui.painter().rect_filled(rect, CornerRadius::same(8), bg);
+                    ui.painter().text(
+                        pos2(rect.left() + 14.0, rect.center().y),
+                        Align2::LEFT_CENTER,
+                        &name,
+                        theme::semibold(14.0),
+                        theme::text(),
+                    );
+                    ui.painter().text(
+                        pos2(rect.right() - 14.0, rect.center().y),
+                        Align2::RIGHT_CENTER,
+                        format!("{} tracks", items.len()),
+                        theme::regular(12.5),
+                        theme::text_dim(),
+                    );
+                    if resp.clicked() {
+                        app.rechord.local_selected_group = Some(name);
+                    }
+                    ui.add_space(4.0);
+                }
+            }
+        }
+    }
+}
+
+fn render_local_track_rows(app: &mut App, ui: &mut Ui, list: &[&crate::local::LocalMeta]) {
+    let tracks_all: Vec<Track> = list.iter().map(|e| e.track.clone()).collect();
+    for (idx, meta) in list.iter().enumerate().take(400) {
+        let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 52.0), Sense::click());
+        let bg = if resp.hovered() { theme::glass(0.11) } else { theme::glass(0.03) };
+        ui.painter().rect_filled(rect, CornerRadius::same(8), bg);
+        let art = Rect::from_min_size(pos2(rect.left() + 8.0, rect.top() + 6.0), vec2(40.0, 40.0));
+        widgets::paint_cover(ui, art, &meta.track.thumbs, 6.0, 1.0);
+        ui.painter().text(
+            pos2(art.right() + 12.0, rect.top() + 10.0),
+            Align2::LEFT_TOP,
+            &meta.track.title,
+            theme::semibold(13.5),
+            theme::text(),
+        );
+        let sub = format!(
+            "{} · {} · {}{}",
+            meta.track.artist_line(),
+            meta.format_ext,
+            if meta.sample_rate > 0 { format!("{:.1} kHz", meta.sample_rate as f32 / 1000.0) } else { String::new() },
+            meta.bit_depth.map(|b| format!(" / {b}-bit")).unwrap_or_default()
+        );
+        ui.painter().text(
+            pos2(art.right() + 12.0, rect.top() + 29.0),
+            Align2::LEFT_TOP,
+            sub,
+            theme::regular(11.5),
+            theme::text_dim(),
+        );
+        // Format sticker (DSD / Hi-Res / Lossless / Lossy) on right side
+        let sticker = crate::rechord_phase1::classify_format_sticker(&meta.format_ext, meta.sample_rate, meta.bit_depth);
+        let badge_rect = Rect::from_center_size(pos2(rect.right() - 88.0, rect.center().y), vec2(46.0, 22.0));
+        paint_format_sticker(ui, badge_rect, sticker);
+
+        if let Some(d) = meta.track.duration {
+            ui.painter().text(
+                pos2(rect.right() - 14.0, rect.center().y),
+                Align2::RIGHT_CENTER,
+                format!("{}:{:02}", d / 60, d % 60),
+                theme::regular(12.0),
+                theme::text_dim(),
+            );
+        }
+        if resp.clicked() {
+            app.actions.push(Action::Play(tracks_all.clone(), idx));
+        }
+        ui.add_space(3.0);
+    }
+    if list.len() > 400 {
+        ui.add_space(6.0);
+        ui.label(RichText::new(format!("Showing first 400 of {} matching tracks — narrow with Filter above.", list.len())).color(theme::text_dim()));
+    }
+}
+
+/// My Listening Experience & ReChord Recap page (#5).
+pub fn recap_page(app: &mut App, ui: &mut Ui) {
+    pages::page_title(ui, "My Listening Experience & Recap");
+    ui.add_space(6.0);
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 8.0;
+        for per in RecapPeriod::ALL {
+            if widgets::pill(ui, per.label(), None, app.rechord.recap_period == per).clicked() {
+                app.rechord.recap_period = per;
+            }
+        }
+    });
+    ui.add_space(14.0);
+
+    let now_secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let cutoff = app.rechord.recap_period.cutoff_epoch(now_secs);
+
+    let stream_events: Vec<(String, String, String, u64)> = app
+        .listening
+        .events
+        .iter()
+        .filter(|e| e.at >= cutoff)
+        .map(|e| (e.track.id.clone(), e.track.title.clone(), e.track.artist_line(), e.played as u64))
+        .collect();
+    let local_counts: Vec<(String, String, String, u64)> = crate::local::entries_meta()
+        .into_iter()
+        .filter(|e| e.last_played_epoch >= cutoff && e.play_count > 0)
+        .map(|e| (e.track.id, e.track.title, e.album_artist, e.play_count))
+        .collect();
+
+    let summary = build_recap_summary(app.rechord.recap_period.label(), &stream_events, &local_counts);
+    let mins = summary.total_listened_secs / 60;
+
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 12.0;
+        for (title, val) in [
+            ("Total Plays", summary.total_plays.to_string()),
+            ("Listening Time", format!("{mins} min")),
+            ("Unique Artists", summary.unique_artists.to_string()),
+            ("Local Library", crate::local::tracks().len().to_string()),
+        ] {
+            let (r, _) = ui.allocate_exact_size(vec2(180.0, 82.0), Sense::hover());
+            ui.painter().rect_filled(r, CornerRadius::same(12), theme::glass(0.08));
+            ui.painter().rect_stroke(r, CornerRadius::same(12), Stroke::new(1.0, theme::glass(0.14)), egui::StrokeKind::Inside);
+            ui.painter().text(pos2(r.left() + 14.0, r.top() + 14.0), Align2::LEFT_TOP, title, theme::regular(12.0), theme::text_dim());
+            ui.painter().text(pos2(r.left() + 14.0, r.top() + 36.0), Align2::LEFT_TOP, val, theme::bold(24.0), theme::text());
+        }
+    });
+
+    ui.add_space(18.0);
+    ui.label(RichText::new("Top Tracks").font(theme::bold(17.0)).color(theme::text()));
+    ui.add_space(8.0);
+    if summary.top_tracks.is_empty() {
+        ui.label(RichText::new("Play songs from Streaming or Local Music to build your ReChord Recap.").color(theme::text_dim()));
+        return;
+    }
+    for (idx, t) in summary.top_tracks.iter().enumerate() {
+        let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 46.0), Sense::click());
+        ui.painter().rect_filled(r, CornerRadius::same(8), if resp.hovered() { theme::glass(0.10) } else { theme::glass(0.04) });
+        ui.painter().text(pos2(r.left() + 14.0, r.center().y), Align2::LEFT_CENTER, format!("#{}", idx + 1), theme::bold(14.0), app.accent_color());
+        ui.painter().text(pos2(r.left() + 50.0, r.top() + 8.0), Align2::LEFT_TOP, &t.title, theme::semibold(13.5), theme::text());
+        ui.painter().text(pos2(r.left() + 50.0, r.top() + 26.0), Align2::LEFT_TOP, &t.artist, theme::regular(11.5), theme::text_dim());
+        ui.painter().text(pos2(r.right() - 14.0, r.center().y), Align2::RIGHT_CENTER, format!("{} plays", t.play_count), theme::regular(12.0), theme::text_dim());
+        if resp.clicked() {
+            let tr = Track {
+                id: t.track_id.clone(),
+                title: t.title.clone(),
+                artists: vec![Link { id: None, name: t.artist.clone() }],
+                ..Default::default()
+            };
+            app.actions.push(Action::Play(vec![tr], 0));
+        }
+        ui.add_space(4.0);
+    }
+}
+
+/// Floating Liquid Glass modals for Face Customization (#10, #14) & 15s Share Clip (#12).
+pub fn modals(app: &mut App, ctx: &egui::Context) {
+    // Poll completed WebView2 sign-ins for Qobuz / TIDAL / Deezer
+    if let Some((prov, outcome)) = app.rechord.addon_login_result.lock().unwrap().take() {
+        app.rechord.addon_login_busy = None;
+        match outcome {
+            crate::login::Outcome::Cookie(val) | crate::login::Outcome::Token(val) if !val.trim().is_empty() => {
+                let key = format!("rechord_{}", prov.id());
+                let _ = crate::vault::set(&key, &app.data_dir, val.as_bytes());
+                match prov {
+                    StreamingAddonProvider::Qobuz => app.rechord.qobuz_enabled = true,
+                    StreamingAddonProvider::Tidal => app.rechord.tidal_enabled = true,
+                    StreamingAddonProvider::Deezer => app.rechord.deezer_enabled = true,
+                }
+                let msg = format!("{} add-on signed in & enabled (FLAC streaming + downloads unlocked).", prov.label());
+                app.rechord.addon_notice = msg.clone();
+                app.toast(msg);
+            }
+            crate::login::Outcome::Cancelled => {
+                app.rechord.addon_notice = format!("{} sign-in cancelled.", prov.label());
+            }
+            crate::login::Outcome::Failed(e) => {
+                app.rechord.addon_notice = format!("{} sign-in failed: {e}", prov.label());
+            }
+            _ => {
+                app.rechord.addon_notice = format!("{} sign-in returned no session token.", prov.label());
+            }
+        }
+    }
+
+    // Poll completed 15s Share Clip export
+    if let Some(res) = app.rechord.share_status.lock().unwrap().take() {
+        app.rechord.share_busy = false;
+        match res {
+            Ok(path) => {
+                app.toast(format!("Exported 15s clip: {}", path.file_name().and_then(|s| s.to_str()).unwrap_or("clip.mp4")));
+                #[cfg(windows)]
+                {
+                    let _ = std::process::Command::new("explorer.exe")
+                        .arg(format!("/select,{}", path.display()))
+                        .spawn();
+                }
+            }
+            Err(e) => app.toast(format!("15s clip export failed: {e}")),
+        }
+    }
+
+    if app.rechord.show_customize_modal {
+        let mut open = true;
+        egui::Window::new("Customize Player Faces")
+            .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
+            .collapsible(false)
+            .resizable(false)
+            .open(&mut open)
+            .show(ctx, |ui| {
+                ui.set_min_width(420.0);
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("Active Face:").strong());
+                    for face in PlaybackFace::ALL {
+                        if widgets::pill(ui, face.label(), None, app.rechord.active_face == face).clicked() {
+                            app.rechord.active_face = face;
+                        }
+                    }
+                });
+                ui.add_space(8.0);
+                ui.checkbox(&mut app.rechord.face_config.enabled, "Photorealistic playback (Vinyl tonearm · Tape deck · Speaker cones)");
+                ui.checkbox(&mut app.rechord.face_config.unfolding_vinyl_sleeves, "Sleeved vinyl record option in Albums view");
+                ui.separator();
+
+                ui.label(RichText::new("Vinyl Appearance (16 finishes)").strong());
+                ui.horizontal(|ui| {
+                    for (idx, lbl) in ["Black", "Match album art", "Custom"].iter().enumerate() {
+                        if widgets::pill(ui, lbl, None, app.rechord.vinyl_color_mode == idx).clicked() {
+                            app.rechord.vinyl_color_mode = idx;
+                        }
+                    }
+                });
+                ui.horizontal_wrapped(|ui| {
+                    for (idx, name) in VINYL_FINISH_NAMES.iter().enumerate() {
+                        if ui.selectable_label(app.rechord.face_config.vinyl_finish_index == idx, *name).clicked() {
+                            app.rechord.face_config.vinyl_finish_index = idx;
+                        }
+                    }
+                });
+                ui.separator();
+
+                ui.label(RichText::new("Tape Reel").strong());
+                ui.horizontal(|ui| {
+                    ui.checkbox(&mut app.rechord.cassette_full_art, "Full album art deck");
+                    ui.checkbox(&mut app.rechord.cassette_brown_tape, "Brown magnetic tape");
+                });
+                ui.separator();
+
+                ui.label(RichText::new("Speaker Cone").strong());
+                ui.horizontal(|ui| {
+                    for (idx, name) in SPEAKER_FINISH_NAMES.iter().enumerate() {
+                        if widgets::pill(ui, name, None, app.rechord.face_config.speaker_cone_finish_index == idx).clicked() {
+                            app.rechord.face_config.speaker_cone_finish_index = idx;
+                        }
+                    }
+                    ui.checkbox(&mut app.rechord.speaker_dual_output, "Dual speakers");
+                });
+            });
+        if !open {
+            app.rechord.show_customize_modal = false;
+        }
+    }
+
+    if app.rechord.show_share_clip_modal {
+        let mut open = true;
+        let current = app.current().cloned();
+        egui::Window::new("Share 15-Second Audio Clip")
+            .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
+            .collapsible(false)
+            .resizable(false)
+            .open(&mut open)
+            .show(ctx, |ui| {
+                ui.set_min_width(400.0);
+                let Some(track) = current else {
+                    ui.label("Play a song first to clip 15 seconds.");
+                    return;
+                };
+                let face = app.rechord.active_face;
+                let photo = app.rechord.face_config.enabled && face.supports_photorealistic();
+                ui.label(RichText::new(format!("{} — {}", track.title, track.artist_line())).strong());
+                ui.label(
+                    RichText::new(format!(
+                        "Active Player Face: {}{}",
+                        face.label(),
+                        if photo { " (Photorealistic)" } else { "" }
+                    ))
+                    .color(theme::text_dim()),
+                );
+                ui.add_space(8.0);
+                let max_start = track.duration.unwrap_or(180).saturating_sub(15) as f32;
+                ui.horizontal(|ui| {
+                    ui.label("Clip start (s):");
+                    ui.add(egui::Slider::new(&mut app.rechord.share_start_secs, 0.0..=max_start.max(1.0)));
+                });
+                ui.add_space(10.0);
+                let busy = app.rechord.share_busy;
+                if ui.add_enabled(!busy, egui::Button::new(if busy { "Exporting 15s MP4..." } else { "Export 15s Clip (FFmpeg)" })).clicked() {
+                    let src_audio = crate::local::path(&track.id)
+                        .or_else(|| crate::downloads::file_for(&track));
+                    if let Some(src_path) = src_audio {
+                        if let Some(ffmpeg) = resolve_bundled_tool("ffmpeg", &app.data_dir) {
+                            let req = SnippetExportRequest::new_15s(
+                                src_path,
+                                &crate::downloads::folder(),
+                                app.rechord.share_start_secs as f64,
+                                face,
+                                photo,
+                                track.title.clone(),
+                                track.artist_line(),
+                            );
+                            app.rechord.share_busy = true;
+                            let slot = app.rechord.share_status.clone();
+                            let ctx = ui.ctx().clone();
+                            std::thread::spawn(move || {
+                                let (bin, args) = req.build_ffmpeg_clip_args(&ffmpeg);
+                                let mut cmd = std::process::Command::new(&bin);
+                                cmd.args(&args);
+                                #[cfg(windows)]
+                                {
+                                    use std::os::windows::process::CommandExt;
+                                    cmd.creation_flags(0x0800_0000);
+                                }
+                                let out = match cmd.status() {
+                                    Ok(st) if st.success() && req.output_mp4.is_file() => Ok(req.output_mp4),
+                                    Ok(_) => Err("FFmpeg returned an error while exporting clip.".into()),
+                                    Err(e) => Err(format!("Could not run FFmpeg: {e}")),
+                                };
+                                *slot.lock().unwrap() = Some(out);
+                                ctx.request_repaint();
+                            });
+                        } else {
+                            app.toast("FFmpeg not found in bin\\ or PATH — required for 15s MP4 export.".to_owned());
+                        }
+                    } else {
+                        app.toast("Download or play a local track first to export its 15s audio clip.".to_owned());
+                    }
+                }
+            });
+        if !open {
+            app.rechord.show_share_clip_modal = false;
+        }
+    }
+}
+
+/// Native Qobuz, TIDAL (PKCE), and Deezer sign-in rows rendered inside Settings › Music sources (#6).
+pub fn native_addons_settings(app: &mut App, ui: &mut Ui) {
+    pages::settings_section(
+        ui,
+        "Native Hi-Res Add-ons",
+        None,
+        Some("Sign in directly to Qobuz, TIDAL (PKCE), or Deezer via WebView2 to unlock lossless/24-bit streaming and standardized FFmpeg FLAC downloads ({artist} - {title}{explicit}.flac)."),
+        |ui| {
+            pages::setting_row(
+                ui,
+                "Strict Lossless / 24-bit Hi-Res Only",
+                Some("Never fall back to lossy MP3/AAC when streaming or downloading from Qobuz, TIDAL, or Deezer."),
+                |ui| {
+                    pages::toggle(ui, &mut app.rechord.strict_lossless, "Strict Lossless");
+                },
+            );
+            for prov in StreamingAddonProvider::ALL {
+                pages::divider(ui);
+                let key = format!("rechord_{}", prov.id());
+                let signed = crate::vault::get(&key, &app.data_dir).is_some();
+                let busy = app.rechord.addon_login_busy == Some(prov);
+                let sub = if signed {
+                    format!("Signed in · {} · Streaming + FLAC Downloads", if prov.supports_24bit_hires() { "Up to 24-bit/192 kHz" } else { "16-bit/44.1 kHz FLAC" })
+                } else {
+                    "Not signed in · Click Sign in to open WebView2 login".to_owned()
+                };
+                pages::setting_row(ui, prov.label(), Some(&sub), |ui| {
+                    if signed {
+                        let on_ref = match prov {
+                            StreamingAddonProvider::Qobuz => &mut app.rechord.qobuz_enabled,
+                            StreamingAddonProvider::Tidal => &mut app.rechord.tidal_enabled,
+                            StreamingAddonProvider::Deezer => &mut app.rechord.deezer_enabled,
+                        };
+                        pages::toggle(ui, on_ref, prov.label());
+                        ui.add_space(6.0);
+                        if widgets::pill(ui, "Sign out", None, false).clicked() {
+                            crate::vault::delete(&key, &app.data_dir);
+                            *on_ref = false;
+                            app.rechord.addon_notice = format!("{} signed out.", prov.label());
+                        }
+                    } else if busy {
+                        ui.spinner();
+                    } else if widgets::pill(ui, "Sign in", None, true).clicked() {
+                        app.rechord.addon_login_busy = Some(prov);
+                        let site = match prov {
+                            StreamingAddonProvider::Qobuz => crate::login::Site::Qobuz,
+                            StreamingAddonProvider::Tidal => crate::login::Site::Tidal,
+                            StreamingAddonProvider::Deezer => crate::login::Site::Deezer,
+                        };
+                        let prof = app.data_dir.join("login-profiles").join(prov.id());
+                        let slot = app.rechord.addon_login_result.clone();
+                        let ctx = ui.ctx().clone();
+                        crate::login::spawn(site, prof, move |outcome| {
+                            *slot.lock().unwrap() = Some((prov, outcome));
+                            ctx.request_repaint();
+                        });
+                    }
+                });
+            }
+            if !app.rechord.addon_notice.is_empty() {
+                ui.add_space(6.0);
+                ui.label(RichText::new(&app.rechord.addon_notice).size(12.0).color(app.accent_color()));
+            }
+        },
+    );
+}
+
+/// Parametric EQ UI rendered inside Settings › Playback › Equalizer (preserves BitChord's 10-band EQ!).
+pub fn parametric_eq_settings_inner(app: &mut App, ui: &mut Ui) {
+    pages::divider(ui);
+    pages::setting_row(
+        ui,
+        "Parametric EQ (64-bit Peace / AutoEQ)",
+        Some("Run arbitrary peaking/shelf/pass biquad bands in 64-bit floating-point precision alongside or instead of the 10-band graphic EQ. Automatically bypassed in Bit-Perfect mode."),
+        |ui| {
+            if pages::toggle(ui, &mut app.rechord.peq_cfg.enabled, "Parametric EQ").changed() {
+                app.rechord.peq_mode = app.rechord.peq_cfg.enabled;
+                app.audio.set_parametric_eq(app.rechord.peq_cfg.clone());
+            }
+        },
+    );
+    if !app.rechord.peq_cfg.enabled {
+        return;
+    }
+    ui.add_space(6.0);
+    let mut dirty = false;
+    ui.horizontal_wrapped(|ui| {
+        ui.label("Preamp (dB):");
+        if ui.add(egui::Slider::new(&mut app.rechord.peq_cfg.preamp_db, -18.0..=12.0)).changed() {
+            dirty = true;
+        }
+        if ui.checkbox(&mut app.rechord.peq_cfg.intersample_headroom_3db, "-3 dB headroom").changed() {
+            dirty = true;
+        }
+        if widgets::pill(ui, "+ Band", None, false).clicked() {
+            app.rechord.peq_cfg.bands.push(ParametricEqBand {
+                enabled: true,
+                filter: ParametricFilterType::Peaking,
+                frequency_hz: 1000.0,
+                gain_db: 0.0,
+                q: 1.41,
+            });
+            dirty = true;
+        }
+        if widgets::pill(ui, "Import Peace .txt", None, false).clicked() {
+            if let Some(p) = rfd::FileDialog::new().add_filter("Peace / APO EQ", &["txt"]).pick_file() {
+                if let Ok(txt) = std::fs::read_to_string(&p) {
+                    let parsed = parse_peace_eq_lines(&txt);
+                    if !parsed.is_empty() {
+                        app.rechord.peq_cfg.bands = parsed;
+                        dirty = true;
+                        app.toast(format!("Imported {} Parametric EQ bands.", app.rechord.peq_cfg.bands.len()));
+                    }
+                }
+            }
+        }
+    });
+    let mut remove_idx = None;
+    for (idx, b) in app.rechord.peq_cfg.bands.iter_mut().enumerate() {
+        ui.horizontal(|ui| {
+            if ui.checkbox(&mut b.enabled, format!("#{}", idx + 1)).changed() {
+                dirty = true;
+            }
+            if ui.add(egui::DragValue::new(&mut b.frequency_hz).range(20.0..=20000.0).speed(5.0).suffix(" Hz")).changed() {
+                dirty = true;
+            }
+            if ui.add(egui::DragValue::new(&mut b.gain_db).range(-18.0..=18.0).speed(0.1).suffix(" dB")).changed() {
+                dirty = true;
+            }
+            if ui.add(egui::DragValue::new(&mut b.q).range(0.1..=12.0).speed(0.05).prefix("Q ")).changed() {
+                dirty = true;
+            }
+            if ui.small_button("×").clicked() {
+                remove_idx = Some(idx);
+            }
+        });
+    }
+    if let Some(i) = remove_idx {
+        app.rechord.peq_cfg.bands.remove(i);
+        dirty = true;
+    }
+    if dirty {
+        app.audio.set_parametric_eq(app.rechord.peq_cfg.clone());
+    }
+}

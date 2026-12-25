@@ -1,0 +1,17 @@
+/target
+
+# Release executables are never synced into the repo.
+*.exe
+ReChord-Desktop-*.zip
+
+installer/Output/
+.claude/
+
+server/target/
+server/smoke/target/
+server/build/
+server/.wrangler/
+server/node_modules/
+.playwright-cli/
+target-bisect/
+result

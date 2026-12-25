@@ -1,0 +1,45 @@
+### App interface.
+
+ui-off = Off
+ui-none = None
+ui-loud = Loud
+ui-normal = Normal
+ui-quiet = Quiet
+ui-mode-light = Light
+ui-mode-dark = Dark
+ui-system = System
+ui-automatic = Automatic
+window-system-titlebar = System's
+window-minimize = Minimize
+# macOS menu bar: the Window menu's Close.
+window-mac-close = Close
+window-maximize = Maximize
+window-restore = Restore
+window-tray-show = Open ReChord
+window-tray-click-plays = Click the tray icon to play or pause
+window-quit = Quit ReChord
+window-startup-error-title = ReChord couldn't open
+window-startup-error-log = Details were written to { $path }.
+window-update-available = Update available
+window-release-notes-github = Full release notes on GitHub
+window-current-version = The version you're running.
+window-loading-notes = Loading release notes…
+window-later = Later
+window-what-changed = Here's what changed.
+window-dismiss = Dismiss
+window-all-notes = See all notes
+window-got-it = Got it
+window-package-download = Download the new .deb and open it to install it over this one.
+window-package-rpm = Download the new .rpm and install it over this one, with sudo dnf install on Fedora or sudo zypper install --oldpackage --allow-unsigned-rpm on openSUSE.
+window-package-appimage = Download the new AppImage and use it in place of this one.
+widget-pin-playlist = Pin playlist
+widget-unpin-playlist = Unpin playlist
+widget-pin-speed-dial = Pin to Listen again
+widget-unpin-speed-dial = Unpin from Listen again
+widget-hide-from-sidebar = Hide from sidebar
+widget-show-in-folder = Show in folder
+widget-delete-download = Delete from downloads folder
+palette-pages = Pages
+palette-actions = Actions
+palette-title = Command palette
+palette-search = Search pages, settings, playlists and actions
