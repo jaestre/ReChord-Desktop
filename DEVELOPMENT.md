@@ -33,6 +33,13 @@
 - **Version 1.19:** unchanged (`Cargo.toml` `version = "1.19.0"`).
 - **Release artifact:** `ReChord-PC-v1.19.exe` (70,859,264 bytes, SHA-256 `e0997ac6fdc2d6556edd89b034f1bbcccb303312c3eac9ee7ae70b923bbfa0fb`; not committed, `*.exe` gitignored).
 
+## ReChord-Desktop-main folder merge (wave 6) (2026-12-25, v1.19 rebuild)
+
+- Sixth full-tree adoption of the `ReChord-Desktop-main/` folder (wave 6). Per the merge policy the sub's differing files were adopted wholesale: 12 tracked files updated (`src/backend.rs`, `src/downloads.rs`, `src/main.rs`, `src/ui/mod.rs`, `src/ui/nowplaying.rs`, `src/ui/pages.rs`, `src/ui/presence.rs`, `src/ui/rechord_faces.rs`, `src/ui/rechord_replay.rs`, `src/ui/rechord_ui.rs`, `src/ui/transition.rs`, `src/video_clip.rs`), 2 new files added (`RECHORD_WAVE6_NOTES.md`, `src/rechord_servers.rs`), the sub folder deleted and the local `ReChord-PC-v1.16.exe` ... `v1.19.exe` retained (not committed, `*.exe` gitignored).
+- **Wave 6 fixes:** 8-button vertical glass side rail across all 4 faces (Poster, Vinyl, Tape Reel, Speaker) with proportional 1440p/4K scaling (`ui_scale = (content.height() / 760.0).clamp(0.88, 1.65)`) alongside the proportionally scaled 5-icon lower utility dock; linear track status/seek bar exclusive to Poster mode (Speaker uses inner-bezel 280° circular seek ring with elapsed/total time in bottom gap); Android `SpeakerDriver.kt` 2.5D speaker upgrade with inside-out ripple animation, center glass screen, moving cone, and 3-pin hole roller tilt; Karaoke Stage toggle + `paint_karaoke_stage()` rendering for v2/v3 harmony agents; Settings overlap fixes + `!filtering()` guards on notices; Crossfade opt-out toggle + renamed "Off (I hate having fun)"; Silent downloads (no `explorer.exe` auto-launch, use `crate::downloads::show_file()` with `winsafe` path construction); Native Jellyfin & Plex media server integration (auth, library scanning, streaming, Library/Search/Settings wiring); WASAPI Exclusive → Shared immediate idle switch; Error-log cleanup (auto-dismissing toasts, cleared transient notices); High-Density Vinyl center label without cross-gloss bleed; Windows Explorer Reveal path fix; Studio-quality 1080×1920 15s share clips with actual player faces + ReChord logo.
+- **Version 1.19:** unchanged (`Cargo.toml` `version = "1.19.0"`).
+- **Release artifact:** `ReChord-PC-v1.19.exe` (70,859,264 bytes, SHA-256 `e0997ac6fdc2d6556edd89b034f1bbcccb303312c3eac9ee7ae70b923bbfa0fb`; not committed, `*.exe` gitignored).
+
 ### End task
 
 - `cargo build --release --locked`: success (9m 28s). Pruned `target/debug` and `target/tmp`; `target/release` retained (live build generation only); `target` now holds `release`, `.rustc_info.json`, `CACHEDIR.TAG`.
