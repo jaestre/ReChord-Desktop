@@ -18,8 +18,8 @@
 
 ## Releases
 
-**v1.14 is the current release.** Download it from the
-[Releases page](https://github.com/jaestre/ReChord-Desktop/releases/tag/v1.14), and read the
+**v1.18 is the latest build.** Download it from the
+[Releases page](https://github.com/jaestre/ReChord-Desktop/releases/tag/v1.18), and read the
 [full release notes](RELEASE_NOTES.md). Older builds are retired.
 
 ## What it is
@@ -56,7 +56,7 @@ two UI shells (Windows and Android) you can switch between in Settings.
 
 ## Install
 
-Download `ReChord-PC-v1.14.exe` from the [v1.14 release](https://github.com/jaestre/ReChord-Desktop/releases/tag/v1.14) and run it on Windows 10/11. No installer is required.
+Download `ReChord-PC-v1.18.exe` from the [v1.18 release](https://github.com/jaestre/ReChord-Desktop/releases/tag/v1.18) and run it on Windows 10/11. No installer is required.
 
 ## Build from source
 
