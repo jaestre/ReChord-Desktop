@@ -446,7 +446,9 @@ fn body(app: &mut App, ui: &mut Ui, now: f64, flight: Option<Flight>) {
     let (panel_vis, art_vis) = (motion.panel_vis, motion.art_vis);
     // The cover gliding between its two places (wide layouts): a gentle S-curve.
     let glide = p * p * (3.0 - 2.0 * p);
-    let lyrics_only = narrow || cs.layout == Layout::LyricsOnly;
+    // Side-by-side Karaoke Stage (#5): keeps the active player face visible on the left
+    // alongside large word-by-word synced karaoke lyrics on wide screens.
+    let lyrics_only = narrow || (cs.layout == Layout::LyricsOnly && !app.rechord.karaoke_stage_mode);
     // reCover: the backdrop cover sits on the left, so the lyrics take the right side.
     // The backdrop override counts: the layout follows the mode actually showing.
     let beside_cover = !narrow && cs.layout == Layout::LyricsOnly
@@ -533,9 +535,48 @@ fn body(app: &mut App, ui: &mut Ui, now: f64, flight: Option<Flight>) {
         let resp = ui.interact(r, egui::Id::unique(("np-corner", key)), Sense::click());
         named(resp, name).on_hover_text(name).on_hover_cursor(egui::CursorIcon::PointingHand)
     };
-    // Quick 4-layout face cycler (Poster -> Vinyl -> Tape Reel -> Speaker); right-click customizes.
-    let face_tip = format!("Player Face: {} (Click to cycle · Right-click to customize)", app.rechord.active_face.label());
-    let fr = corner(ui, pos2(area.right() - 108.0, area.bottom() - 20.0), "face-cycle", &face_tip);
+    // Render v1.18's 8-button vertical glass action rail on wide Now Playing stages (#10).
+    if !narrow && !app.rechord.show_customize_modal && !app.rechord.show_share_clip_modal {
+        let rail_x = if panel_vis > 0.15 {
+            // Tuck cleanly between cover column and right panel, or along far right edge
+            area.right() - 22.0
+        } else {
+            (col_art.right() + 34.0).min(area.right() - 28.0)
+        };
+        super::rechord_faces::paint_now_playing_side_rail(app, ui, rail_x, content.center().y - 12.0, &heard, playing(app));
+    }
+
+    // Side-by-side Karaoke Stage toggle (#5) beside the face button
+    let kr_tip = if app.rechord.karaoke_stage_mode {
+        "Karaoke Stage: ON (Click to restore standard lyrics layout)"
+    } else {
+        "Karaoke Stage: Show active player face beside synced lyrics"
+    };
+    let kr = corner(ui, pos2(area.right() - 152.0, area.bottom() - 20.0), "karaoke-stage", kr_tip);
+    let kh = theme::anim_bool(ui.ctx(), kr.id.with("h"), kr.hovered(), 0.15);
+    let k_on = app.rechord.karaoke_stage_mode;
+    ui.painter().circle_filled(kr.rect.center(), 17.0, theme::glass(0.09 + 0.07 * kh));
+    ui.painter().text(
+        kr.rect.center(),
+        egui::Align2::CENTER_CENTER,
+        theme::icon::MIC_VOCAL.to_string(),
+        theme::icon_font(15.5),
+        if k_on { accent } else { ink(kh) },
+    );
+    if kr.clicked() {
+        app.rechord.karaoke_stage_mode = !app.rechord.karaoke_stage_mode;
+        if app.rechord.karaoke_stage_mode && !no_lyrics {
+            app.np_tab = NpTab::Lyrics;
+        }
+    }
+
+    // Reliable 4-layout face cycler (Left-click cycles; Right-click opens Appearance modal directly) (#9).
+    let face_rect = Rect::from_center_size(pos2(area.right() - 108.0, area.bottom() - 20.0), Vec2::splat(34.0));
+    let fr = ui.interact(face_rect, egui::Id::new("np-face-cycle-btn"), Sense::click());
+    let fr_right = fr.clicked_by(egui::PointerButton::Secondary) || fr.secondary_clicked();
+    let fr_left = fr.clicked_by(egui::PointerButton::Primary);
+    let face_tip = format!("Player Face: {} (Left-click: cycle · Right-click: customize)", app.rechord.active_face.label());
+    let fr = named(fr, &face_tip).on_hover_text(face_tip).on_hover_cursor(egui::CursorIcon::PointingHand);
     let fh = theme::anim_bool(ui.ctx(), fr.id.with("h"), fr.hovered(), 0.15);
     let face_on = app.rechord.active_face != crate::rechord_phase1::PlaybackFace::Poster;
     ui.painter().circle_filled(fr.rect.center(), 17.0, theme::glass(0.09 + 0.07 * fh));
@@ -546,10 +587,10 @@ fn body(app: &mut App, ui: &mut Ui, now: f64, flight: Option<Flight>) {
         theme::icon_font(16.0),
         if face_on { accent } else { ink(fh) },
     );
-    if fr.clicked() {
+    if fr_right {
+        super::rechord_faces::open_appearance_for_active_face(app);
+    } else if fr_left {
         app.rechord.active_face = app.rechord.active_face.cycle_next();
-    } else if fr.secondary_clicked() {
-        app.rechord.show_customize_modal = true;
     }
     let r = corner(ui, pos2(area.right() - 64.0, area.bottom() - 20.0), "lyrics", tr!("settings-lyrics"));
     let h = theme::anim_bool(ui.ctx(), r.id.with("h"), r.hovered(), 0.15);
@@ -1265,17 +1306,34 @@ fn cover_column(app: &mut App, ui: &mut Ui, col: Rect, track: &crate::model::Tra
     if flying {
         ui.set_opacity(1.0);
     }
-    // Settings › Appearance: the sleeve's shadow and glow can be left out entirely,
-    // and stand down while the sleeve flies rather than travelling before it.
-    if !flying && app.cover_fx && cs.glow > 0.0 {
+    let custom_face = app.rechord.active_face != crate::rechord_phase1::PlaybackFace::Poster;
+    // Never paint BitChord's rectangular cover shadow/glow behind circular Vinyl/Speaker or Tape Reel!
+    if !custom_face && !flying && app.cover_fx && cs.glow > 0.0 {
         let s = egui::epaint::Shadow { offset: [0, 16], blur: 90, spread: 6, color: theme::with_alpha(app.accent_color(), cs.glow.min(1.0) * 0.7) };
         ui.painter().add(s.as_shape(art, cr));
     }
-    if !flying && app.cover_fx && cs.shadow > 0.0 {
+    if !custom_face && !flying && app.cover_fx && cs.shadow > 0.0 {
         widgets::soft_shadow(ui, art, radius.min(255.0), 60.0, cs.shadow.min(1.0));
     }
     let tint = Color32::from_gray((cs.brightness.clamp(0.1, 1.0) * 255.0) as u8);
-    let face_drawn = !flying && super::rechord_ui::paint_now_playing_face(app, ui, drawn, track, playing(app), px);
+    let stage_total = app
+        .audio
+        .status
+        .duration()
+        .map(|d| d.as_secs_f32())
+        .or(track.duration.map(|d| d as f32))
+        .unwrap_or(0.0);
+    let stage_pos = app.seek_drag.unwrap_or_else(|| app.audio.status.position_smooth().as_secs_f32());
+    let stage_frac = if stage_total > 0.0 { (stage_pos / stage_total).clamp(0.0, 1.0) } else { 0.0 };
+    // Viewport-scaled hero stage for Vinyl, Tape Reel, and Speaker (wider than Poster's square box)
+    let hero_stage = if custom_face {
+        let stage_w = (col.width() * 0.94).max(art.width());
+        let stage_h = (art.height() * 1.08).min((col.height() - 172.0).max(art.height()));
+        Rect::from_center_size(art.center(), vec2(stage_w, stage_h))
+    } else {
+        drawn
+    };
+    let face_drawn = !flying && super::rechord_faces::paint_now_playing_face(app, ui, hero_stage, track, playing(app), stage_frac, px);
     if face_drawn {
         // ReChord Vinyl / Tape Reel / Speaker face rendered directly over the glass stage.
     } else if round {
@@ -1913,7 +1971,7 @@ fn options_menu(app: &mut App, ui: &mut Ui, rect: Rect, track: &crate::model::Tr
             app.rechord.active_face = app.rechord.active_face.cycle_next();
         }
         if widgets::menu_action(ui, Some(icon::SPARKLES), "Customize Vinyl / Tape / Speaker…") {
-            app.rechord.show_customize_modal = true;
+            super::rechord_faces::open_appearance_for_active_face(app);
         }
         if widgets::menu_action(ui, Some(icon::MUSIC), "Share 15s Clip (Current Face)…") {
             app.rechord.show_share_clip_modal = true;

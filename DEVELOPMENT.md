@@ -1,4 +1,4 @@
-﻿- `cargo build --release --locked`: success (8m 22s). Release artifact: `ReChord-PC-v1.19.exe` (70,022,656 bytes, SHA-256 `a6b73eef748181f5a0ccb2a9ff6b724dfb313547bbe6592510cf14b2b4cd8b7e`; not committed, `*.exe` gitignored). `ReChord-PC-v1.18.exe` (28,885,504 bytes), `ReChord-PC-v1.17.exe` and `ReChord-PC-v1.16.exe` retained.
+﻿- `cargo build --release --locked`: success (8m 37s). Release artifact: `ReChord-PC-v1.19.exe` (70,210,048 bytes, SHA-256 `56e67e57183675c74177e7d76c8d836f25a97ca89f97ee7e24c25f79fe0eb9c0`; not committed, `*.exe` gitignored). `ReChord-PC-v1.18.exe` (28,885,504 bytes), `ReChord-PC-v1.17.exe` and `ReChord-PC-v1.16.exe` retained.
 - **End task:** pruned `target/debug` and `target/tmp`; `target/release` retained (live build generation only); `target` now holds `release`, `.rustc_info.json`, `CACHEDIR.TAG`.
 
 ## ReChord-Desktop-main folder merge (2026-12-25, v1.19 rebuild)
@@ -12,6 +12,18 @@
 ### End task
 
 - `cargo build --release --locked`: success (8m 22s). Pruned `target/debug` and `target/tmp`; `target/release` retained (live build generation only); `target` now holds `release`, `.rustc_info.json`, `CACHEDIR.TAG`.
+- `DEVELOPMENT.md` updated with the merge notes.
+
+## ReChord-Desktop-main folder merge (wave 2) (2026-12-25, v1.19 rebuild)
+
+- Second full-tree adoption of the `ReChord-Desktop-main/` folder (wave 2). Per the merge policy the sub's differing files were adopted wholesale: 4 tracked files updated (`src/ui/mod.rs`, `src/ui/nowplaying.rs`, `src/ui/pages.rs`, `src/ui/rechord_ui.rs`), 2 files added (`RECHORD_WAVE2_NOTES.md`, `src/ui/rechord_faces.rs`), the sub folder deleted, and the local `ReChord-PC-v1.16.exe` ... `v1.19.exe` retained (not committed, `*.exe` gitignored).
+- **Wave 2 fixes (#3, #5, #9, #10, #11, #14, #19):** true 1:1 Vinyl/Tape Reel/Speaker renderers in the new `src/ui/rechord_faces.rs` (16 finishes, tonearm, flanges, speaker, side-by-side karaoke stage); suppressed BitChord's rectangular shadow/glow behind custom faces in `src/ui/nowplaying.rs`; 3 dedicated appearance modals; 8-button vertical glass side rail + reliable face cycler in Now Playing; settings pill order/width fixes in `src/ui/pages.rs`.
+- **Version 1.19:** unchanged (`Cargo.toml` `version = "1.19.0"`).
+- **Release artifact:** `ReChord-PC-v1.19.exe` (70,210,048 bytes, SHA-256 `56e67e57183675c74177e7d76c8d836f25a97ca89f97ee7e24c25f79fe0eb9c0`; not committed, `*.exe` gitignored).
+
+### End task
+
+- `cargo build --release --locked`: success (8m 37s). Pruned `target/debug` and `target/tmp`; `target/release` retained (live build generation only); `target` now holds `release`, `.rustc_info.json`, `CACHEDIR.TAG`.
 - `DEVELOPMENT.md` updated with the merge notes.
 
 ## ReChord Desktop v4.0.0 FullPort merge (2026-12-25, v1.19 rebuild)

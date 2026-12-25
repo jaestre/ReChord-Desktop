@@ -5748,8 +5748,8 @@ mod album_artist_tests {
 
 fn settings_player_faces(app: &mut App, ui: &mut Ui) {
     settings_section(ui, "Player Faces", Some(app.rechord.active_face.label()), Some("Switch between BitChord's native Poster view, Vinyl (16 finishes), Tape Reel, and Speaker faces — with optional Photorealistic rendering."), |ui| {
-            setting_row(ui, "Default player face", Some("Also quickly cycle between all four layouts from the disc button in Now Playing."), |ui| {
-                for face in crate::rechord_phase1::PlaybackFace::ALL {
+            setting_row_wide(ui, "Default player face", Some("Quickly cycle all four layouts from the side rail or disc button in Now Playing."), 340.0, |ui| {
+                for face in crate::rechord_phase1::PlaybackFace::ALL.into_iter().rev() {
                     if pill(ui, face.label(), None, app.rechord.active_face == face).clicked() {
                         app.rechord.active_face = face;
                     }
@@ -5765,9 +5765,17 @@ fn settings_player_faces(app: &mut App, ui: &mut Ui) {
                 toggle(ui, &mut app.rechord.face_config.unfolding_vinyl_sleeves, "Sleeved vinyl albums");
             });
             divider(ui);
-            setting_row(ui, "Customize faces", Some("Configure 16 vinyl surface finishes, colors, tape reel appearance, and speaker cone materials."), |ui| {
-                if pill(ui, "Customize Vinyl / Tape / Speaker…", Some(icon::SPARKLES), false).clicked() {
-                    app.rechord.show_customize_modal = true;
+            setting_row_wide(ui, "Customize faces", Some("Open live-preview Appearance modals for Vinyl (16 styles), Tape Reel, or Speaker."), 295.0, |ui| {
+                for (face, lbl) in [
+                    (crate::rechord_phase1::PlaybackFace::Speaker, "Speaker…"),
+                    (crate::rechord_phase1::PlaybackFace::TapeReel, "Tape Reel…"),
+                    (crate::rechord_phase1::PlaybackFace::Vinyl, "Vinyl…"),
+                ] {
+                    if pill(ui, lbl, Some(icon::SPARKLES), false).clicked() {
+                        app.rechord.customize_tab = face;
+                        app.rechord.show_customize_modal = true;
+                    }
+                    ui.add_space(4.0);
                 }
             });
         },
@@ -5776,18 +5784,18 @@ fn settings_player_faces(app: &mut App, ui: &mut Ui) {
 
 fn settings_dsd_playback(app: &mut App, ui: &mut Ui) {
     settings_section(ui, "DSD Playback", None, Some("Native DSD64–DSD1024 (.dsf / .dff) playback through BitChord's Shared, WASAPI Exclusive, and ASIO Bit-Perfect pipeline."), |ui| {
-            setting_row(ui, "DSD mode", Some("Native DoP v1.1 on bit-perfect Exclusive/ASIO USB DACs or high-precision FIR DSD→PCM decimation."), |ui| {
-                if pill(ui, "DSD→PCM (FIR)", None, app.rechord.dsd_mode == crate::rechord_phase3::DsdPlaybackMode::PcmFir).clicked() {
-                    app.rechord.dsd_mode = crate::rechord_phase3::DsdPlaybackMode::PcmFir;
-                }
-                ui.add_space(4.0);
+            setting_row_wide(ui, "DSD mode", Some("Native DoP v1.1 on bit-perfect Exclusive/ASIO USB DACs or high-precision FIR DSD→PCM decimation."), 280.0, |ui| {
                 if pill(ui, "Native DoP", None, app.rechord.dsd_mode == crate::rechord_phase3::DsdPlaybackMode::NativeDoP).clicked() {
                     app.rechord.dsd_mode = crate::rechord_phase3::DsdPlaybackMode::NativeDoP;
                 }
+                ui.add_space(4.0);
+                if pill(ui, "DSD→PCM (FIR)", None, app.rechord.dsd_mode == crate::rechord_phase3::DsdPlaybackMode::PcmFir).clicked() {
+                    app.rechord.dsd_mode = crate::rechord_phase3::DsdPlaybackMode::PcmFir;
+                }
             });
             divider(ui);
-            setting_row(ui, "DSD→PCM Low-Pass Filter", Some("Ultrasonic noise cutoff (30 kHz recommended for most DACs)."), |ui| {
-                for khz in [24u32, 30, 40, 50] {
+            setting_row_wide(ui, "DSD→PCM Low-Pass Filter", Some("Ultrasonic noise cutoff (30 kHz recommended for most DACs)."), 300.0, |ui| {
+                for khz in [50u32, 40, 30, 24] {
                     if pill(ui, &format!("{khz} kHz"), None, app.rechord.dsd_lpf_khz == khz).clicked() {
                         app.rechord.dsd_lpf_khz = khz;
                         let cutoff = if khz >= 40 { crate::audio::dsd::DsdLowPassCutoff::Hz50k } else { crate::audio::dsd::DsdLowPassCutoff::Hz30k };
@@ -5798,8 +5806,8 @@ fn settings_dsd_playback(app: &mut App, ui: &mut Ui) {
                 }
             });
             divider(ui);
-            setting_row(ui, "DSD→PCM Gain", Some("Headroom boost for DSD tracks (SACD is typically recorded 6 dB lower than PCM)."), |ui| {
-                for db in [0i32, 3, 6] {
+            setting_row_wide(ui, "DSD→PCM Gain", Some("Headroom boost for DSD tracks (SACD is typically recorded 6 dB lower than PCM)."), 240.0, |ui| {
+                for db in [6i32, 3, 0] {
                     if pill(ui, &format!("+{db} dB"), None, app.rechord.dsd_gain_db == db).clicked() {
                         app.rechord.dsd_gain_db = db;
                         let cutoff = if app.rechord.dsd_lpf_khz >= 40 { crate::audio::dsd::DsdLowPassCutoff::Hz50k } else { crate::audio::dsd::DsdLowPassCutoff::Hz30k };
@@ -5815,8 +5823,8 @@ fn settings_dsd_playback(app: &mut App, ui: &mut Ui) {
 
 fn settings_queue_autofill(app: &mut App, ui: &mut Ui) {
     settings_section(ui, "Play Queue Auto-Fill", Some(app.rechord.queue_autofill.label()), Some("Choose whether Play Queue auto-fill pulls upcoming tracks from your Local Media Library or from Streaming."), |ui| {
-            setting_row(ui, "Auto-fill source", Some("Also switchable directly above the Up Next queue."), |ui| {
-                for src in crate::rechord_phase3::QueueAutofillSource::ALL {
+            setting_row_wide(ui, "Auto-fill source", Some("Also switchable directly above the Up Next queue."), 360.0, |ui| {
+                for src in crate::rechord_phase3::QueueAutofillSource::ALL.into_iter().rev() {
                     if pill(ui, src.label(), None, app.rechord.queue_autofill == src).clicked() {
                         app.rechord.queue_autofill = src;
                     }

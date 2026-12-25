@@ -86,6 +86,17 @@ pub struct ReChordState {
     pub cassette_full_art: bool,
     pub cassette_brown_tape: bool,
     pub speaker_dual_output: bool,
+    pub speaker_color_mode: usize,
+    pub speaker_custom_rgb: [u8; 3],
+    pub speaker_whole_view: bool,
+    pub speaker_move_with_music: bool,
+    pub speaker_bass_env: f32,
+    pub speaker_cap_env: f32,
+    pub speaker_rings: [(f32, f32); 3],
+    pub speaker_listening: Option<crate::audio::spectrum::Listening>,
+    pub vinyl_tonearm_deg: f32,
+    pub customize_tab: PlaybackFace,
+    pub karaoke_stage_mode: bool,
     pub show_customize_modal: bool,
     pub show_share_clip_modal: bool,
     pub share_start_secs: f32,
@@ -124,6 +135,17 @@ impl Default for ReChordState {
             cassette_full_art: true,
             cassette_brown_tape: false,
             speaker_dual_output: false,
+            speaker_color_mode: 1,
+            speaker_custom_rgb: [122, 134, 180],
+            speaker_whole_view: true,
+            speaker_move_with_music: true,
+            speaker_bass_env: 0.0,
+            speaker_cap_env: 0.0,
+            speaker_rings: [(-1.0, 0.0); 3],
+            speaker_listening: None,
+            vinyl_tonearm_deg: 83.0,
+            customize_tab: PlaybackFace::Vinyl,
+            karaoke_stage_mode: false,
             show_customize_modal: false,
             show_share_clip_modal: false,
             share_start_secs: 30.0,
@@ -189,6 +211,18 @@ impl ReChordState {
         if let Some(v) = get("rechord_speaker_dual") {
             s.speaker_dual_output = v == "1";
         }
+        if let Some(v) = get("rechord_speaker_color_mode").and_then(|x| x.parse::<usize>().ok()) {
+            s.speaker_color_mode = v.min(2);
+        }
+        if let Some(v) = get("rechord_speaker_whole") {
+            s.speaker_whole_view = v == "1";
+        }
+        if let Some(v) = get("rechord_speaker_move") {
+            s.speaker_move_with_music = v == "1";
+        }
+        if let Some(v) = get("rechord_karaoke_stage") {
+            s.karaoke_stage_mode = v == "1";
+        }
         if let Some(v) = get("rechord_queue_autofill") {
             s.queue_autofill = match v.as_str() {
                 "local" => QueueAutofillSource::LocalLibrary,
@@ -225,6 +259,10 @@ impl ReChordState {
         storage.set_string("rechord_cassette_full_art", b(self.cassette_full_art));
         storage.set_string("rechord_cassette_brown", b(self.cassette_brown_tape));
         storage.set_string("rechord_speaker_dual", b(self.speaker_dual_output));
+        storage.set_string("rechord_speaker_color_mode", self.speaker_color_mode.to_string());
+        storage.set_string("rechord_speaker_whole", b(self.speaker_whole_view));
+        storage.set_string("rechord_speaker_move", b(self.speaker_move_with_music));
+        storage.set_string("rechord_karaoke_stage", b(self.karaoke_stage_mode));
         let af = match self.queue_autofill {
             QueueAutofillSource::Streaming => "streaming",
             QueueAutofillSource::LocalLibrary => "local",
@@ -1034,66 +1072,7 @@ pub fn modals(app: &mut App, ctx: &egui::Context) {
         }
     }
 
-    if app.rechord.show_customize_modal {
-        let mut open = true;
-        egui::Window::new("Customize Player Faces")
-            .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
-            .collapsible(false)
-            .resizable(false)
-            .open(&mut open)
-            .show(ctx, |ui| {
-                ui.set_min_width(420.0);
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new("Active Face:").strong());
-                    for face in PlaybackFace::ALL {
-                        if widgets::pill(ui, face.label(), None, app.rechord.active_face == face).clicked() {
-                            app.rechord.active_face = face;
-                        }
-                    }
-                });
-                ui.add_space(8.0);
-                ui.checkbox(&mut app.rechord.face_config.enabled, "Photorealistic playback (Vinyl tonearm · Tape deck · Speaker cones)");
-                ui.checkbox(&mut app.rechord.face_config.unfolding_vinyl_sleeves, "Sleeved vinyl record option in Albums view");
-                ui.separator();
-
-                ui.label(RichText::new("Vinyl Appearance (16 finishes)").strong());
-                ui.horizontal(|ui| {
-                    for (idx, lbl) in ["Black", "Match album art", "Custom"].iter().enumerate() {
-                        if widgets::pill(ui, lbl, None, app.rechord.vinyl_color_mode == idx).clicked() {
-                            app.rechord.vinyl_color_mode = idx;
-                        }
-                    }
-                });
-                ui.horizontal_wrapped(|ui| {
-                    for (idx, name) in VINYL_FINISH_NAMES.iter().enumerate() {
-                        if ui.selectable_label(app.rechord.face_config.vinyl_finish_index == idx, *name).clicked() {
-                            app.rechord.face_config.vinyl_finish_index = idx;
-                        }
-                    }
-                });
-                ui.separator();
-
-                ui.label(RichText::new("Tape Reel").strong());
-                ui.horizontal(|ui| {
-                    ui.checkbox(&mut app.rechord.cassette_full_art, "Full album art deck");
-                    ui.checkbox(&mut app.rechord.cassette_brown_tape, "Brown magnetic tape");
-                });
-                ui.separator();
-
-                ui.label(RichText::new("Speaker Cone").strong());
-                ui.horizontal(|ui| {
-                    for (idx, name) in SPEAKER_FINISH_NAMES.iter().enumerate() {
-                        if widgets::pill(ui, name, None, app.rechord.face_config.speaker_cone_finish_index == idx).clicked() {
-                            app.rechord.face_config.speaker_cone_finish_index = idx;
-                        }
-                    }
-                    ui.checkbox(&mut app.rechord.speaker_dual_output, "Dual speakers");
-                });
-            });
-        if !open {
-            app.rechord.show_customize_modal = false;
-        }
-    }
+    super::rechord_faces::show_appearance_modal(app, ctx);
 
     if app.rechord.show_share_clip_modal {
         let mut open = true;

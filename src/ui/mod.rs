@@ -52,6 +52,7 @@ pub use macos_menu::init as init_macos_menu;
 pub use titlebar::set_view as set_titlebar_view;
 mod transfer;
 mod transition;
+mod rechord_faces;
 mod rechord_ui;
 mod recognize;
 mod undo;
