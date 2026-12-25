@@ -1,9 +1,5 @@
 /target
 
-# Release executables are never synced into the repo.
-*.exe
-ReChord-Desktop-*.zip
-
 installer/Output/
 .claude/
 

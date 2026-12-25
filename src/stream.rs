@@ -39,7 +39,7 @@ const HEAD_BLOCKS: usize = 2;
 /// one video) aren't kept whole. Each reader keeps a window around where it reads,
 /// `AHEAD` blocks forward (about 5 minutes at 256 kbps) and `BEHIND` back; the rest is dropped and
 /// fetched again if a seek goes back to it.
-pub(crate) const WINDOWED_FROM: u64 = 40 * 1024 * 1024;
+const WINDOWED_FROM: u64 = 40 * 1024 * 1024;
 const AHEAD: usize = 40;
 const BEHIND: usize = 8;
 const DASH_AHEAD: usize = 6;
@@ -61,7 +61,6 @@ fn block_count(total: u64) -> usize {
 }
 
 /// What a download fetches.
-#[derive(Clone)]
 pub enum Media {
     /// One file, in ranges: `FIRST` bytes, then `BLOCK`s.
     File(String),
@@ -298,14 +297,8 @@ impl Shared {
 
     /// A buffer that already holds the whole file (a downloaded song).
     pub fn from_bytes(data: Vec<u8>, duration_ms: u64, loudness_db: Option<f32>) -> Arc<Self> {
-        // Saved songs are AAC (downloads take that stream), or the MP3 a converted one
-        // is: the decoder tells MP3 from AAC by the file's start.
-        let format = if crate::mp3::is_mp3(&data) {
-            Format::File { hint: "mp3", mime: Some("audio/mpeg".to_owned()) }
-        } else {
-            Format::Aac
-        };
-        Self::from_bytes_with_format(data, duration_ms, loudness_db, format, None)
+        // Saved songs are AAC (downloads take that stream).
+        Self::from_bytes_with_format(data, duration_ms, loudness_db, Format::Aac, None)
     }
 
     pub fn from_rendition(audio: crate::dash::Audio, loudness: Option<f32>, format: Format, info: Option<crate::hires::Info>) -> Arc<Self> {
@@ -462,11 +455,6 @@ impl Shared {
         inner.cancelled || inner.error.is_some()
     }
 
-    /// Stopped with `cancel`: skipped, or a prefetch that was superseded.
-    pub fn cancelled(&self) -> bool {
-        self.inner.lock().unwrap().cancelled
-    }
-
     fn claim(&self) -> Claim {
         let mut inner = self.inner.lock().unwrap();
         if inner.cancelled || inner.error.is_some() {
@@ -526,12 +514,6 @@ impl Shared {
         inner.refused = refused;
         drop(inner);
         self.ready.notify_all();
-    }
-
-    /// A failure handed in by a test, which never ran a download to fail.
-    #[cfg(test)]
-    pub(crate) fn fail_for_test(&self, err: &str, refused: bool) {
-        self.fail(err.into(), refused);
     }
 
     fn range(&self, idx: usize) -> (u64, u64) {
@@ -754,14 +736,9 @@ pub async fn download_behind(http: reqwest::Client, media: Media, ua: String, sh
                         let changed = shared.changed.notified();
                         tokio::pin!(changed);
                         changed.as_mut().enable();
-                        {
-                            // A cancel or an error drops every stream's in-flight
-                            // request at once: a cut download must not keep its
-                            // current block competing for bandwidth with whatever
-                            // installs over it. The window is DASH's own — a plain
-                            // file has no reader-driven reshuffle to honor.
+                        if dash {
                             let mut inner = shared.inner.lock().unwrap();
-                            if inner.cancelled || inner.error.is_some() || (dash && !inner.in_window(idx)) {
+                            if inner.cancelled || inner.error.is_some() || !inner.in_window(idx) {
                                 inner.in_flight[idx] = false;
                                 drop(inner);
                                 shared.changed.notify_waiters();
@@ -770,7 +747,7 @@ pub async fn download_behind(http: reqwest::Client, media: Media, ua: String, sh
                         }
                         tokio::select! {
                             result = &mut request => break Some(result),
-                            _ = &mut changed => {}
+                            _ = &mut changed, if dash => {}
                         }
                     };
                     let Some(res) = res else { break };

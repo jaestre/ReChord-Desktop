@@ -259,12 +259,22 @@ pub struct EqParams {
     fit_rate: AtomicU32,
     /// Bumped after the rest is written, for the device's thread to notice.
     version: AtomicU32,
+    /// ReChord 64-bit Parametric EQ (Peace / AutoEQ) shared state + version counter.
+    peq_cfg: std::sync::RwLock<crate::rechord_phase3::ParametricEqConfig>,
+    peq_version: AtomicU32,
 }
 
 impl EqParams {
+    pub fn set_parametric(&self, cfg: crate::rechord_phase3::ParametricEqConfig) {
+        if let Ok(mut g) = self.peq_cfg.write() {
+            *g = cfg;
+        }
+        self.peq_version.fetch_add(1, Ordering::Release);
+    }
+
     #[cfg(target_os = "macos")]
     pub fn enabled(&self) -> bool {
-        self.on.load(Ordering::Relaxed)
+        self.on.load(Ordering::Relaxed) || self.peq_cfg.read().map(|g| g.enabled).unwrap_or(false)
     }
 
     pub fn set(&self, on: bool, gains: &Gains, no_clip: bool) {
@@ -345,6 +355,11 @@ pub struct Eq {
     frame: u32,
     /// False while every gain is 0 dB and the filters have rung out: samples pass as they are.
     active: bool,
+    peq_seen: u32,
+    peq_active: bool,
+    peq_pre_gain: f64,
+    peq_coefs: Vec<Coefs>,
+    peq_state: Vec<Vec<[f64; 2]>>,
 }
 
 impl Eq {
@@ -371,6 +386,11 @@ impl Eq {
             state: vec![[[0.0; 2]; 10]; channels.max(1) as usize],
             frame: 0,
             active: false,
+            peq_seen: 0,
+            peq_active: false,
+            peq_pre_gain: 1.0,
+            peq_coefs: Vec::new(),
+            peq_state: vec![Vec::new(); channels.max(1) as usize],
         };
         // The setter fits the curve at the device's rate; this is where it's told.
         eq.params.rate.store(rate.max(1), Ordering::Relaxed);
@@ -505,9 +525,30 @@ impl Eq {
             self.frame = self.frame.wrapping_add(1);
             self.pre_gain += self.pre_ramp;
         }
-        if !self.active {
-            return s;
+        let pver = self.params.peq_version.load(Ordering::Acquire);
+        if pver != self.peq_seen {
+            self.peq_seen = pver;
+            self.sync_parametric();
         }
+        let mut sample = s;
+        if self.peq_active
+            && let Some(pstate) = self.peq_state.get_mut(channel)
+        {
+            let mut x = sample as f64 * self.peq_pre_gain;
+            for (c, d) in self.peq_coefs.iter().zip(pstate.iter_mut()) {
+                let y = c.b0 * x + d[0];
+                d[0] = c.b1 * x - c.a1 * y + d[1];
+                d[1] = c.b2 * x - c.a2 * y;
+                x = y;
+            }
+            if x.is_finite() {
+                sample = x as f32;
+            }
+        }
+        if !self.active {
+            return sample;
+        }
+        let s = sample;
         let Some(state) = self.state.get_mut(channel) else { return s };
         let mut x = s as f64 * self.pre_gain;
         for ((c, d), g) in self.coefs.iter().zip(state.iter_mut()).zip(&self.gains) {
@@ -744,6 +785,84 @@ mod tests {
         for k in 0..4_800 {
             e.process((k as f32 * 0.05).sin(), 0);
             assert_eq!(e.process(0.0, 1), 0.0, "{k}");
+        }
+    }
+}
+
+fn design_peq_band(b: &crate::rechord_phase3::ParametricEqBand, rate: f64) -> Coefs {
+    use crate::rechord_phase3::ParametricFilterType;
+    if !b.enabled || b.frequency_hz <= 5.0 || b.frequency_hz >= rate * 0.48 {
+        return IDENTITY;
+    }
+    let w0 = 2.0 * PI * b.frequency_hz / rate;
+    let (sin, cos) = w0.sin_cos();
+    let q = b.q.max(0.1);
+    let a = 10f64.powf(b.gain_db / 40.0);
+    let alpha = sin / (2.0 * q);
+    let (b0, b1, b2, a0, a1, a2) = match b.filter {
+        ParametricFilterType::Peaking => (
+            1.0 + alpha * a,
+            -2.0 * cos,
+            1.0 - alpha * a,
+            1.0 + alpha / a,
+            -2.0 * cos,
+            1.0 - alpha / a,
+        ),
+        ParametricFilterType::LowShelf => {
+            let s2 = 2.0 * a.sqrt() * alpha;
+            (
+                a * ((a + 1.0) - (a - 1.0) * cos + s2),
+                2.0 * a * ((a - 1.0) - (a + 1.0) * cos),
+                a * ((a + 1.0) - (a - 1.0) * cos - s2),
+                (a + 1.0) + (a - 1.0) * cos + s2,
+                -2.0 * ((a - 1.0) + (a + 1.0) * cos),
+                (a + 1.0) + (a - 1.0) * cos - s2,
+            )
+        }
+        ParametricFilterType::HighShelf => {
+            let s2 = 2.0 * a.sqrt() * alpha;
+            (
+                a * ((a + 1.0) + (a - 1.0) * cos + s2),
+                -2.0 * a * ((a - 1.0) + (a + 1.0) * cos),
+                a * ((a + 1.0) + (a - 1.0) * cos - s2),
+                (a + 1.0) - (a - 1.0) * cos + s2,
+                2.0 * ((a - 1.0) - (a + 1.0) * cos),
+                (a + 1.0) - (a - 1.0) * cos - s2,
+            )
+        }
+        ParametricFilterType::LowPass => (
+            (1.0 - cos) * 0.5,
+            1.0 - cos,
+            (1.0 - cos) * 0.5,
+            1.0 + alpha,
+            -2.0 * cos,
+            1.0 - alpha,
+        ),
+        ParametricFilterType::HighPass => (
+            (1.0 + cos) * 0.5,
+            -(1.0 + cos),
+            (1.0 + cos) * 0.5,
+            1.0 + alpha,
+            -2.0 * cos,
+            1.0 - alpha,
+        ),
+    };
+    if a0.abs() < 1e-12 {
+        return IDENTITY;
+    }
+    Coefs { b0: b0 / a0, b1: b1 / a0, b2: b2 / a0, a1: a1 / a0, a2: a2 / a0 }
+}
+
+impl Eq {
+    fn sync_parametric(&mut self) {
+        let Ok(cfg) = self.params.peq_cfg.read() else { return };
+        self.peq_active = cfg.enabled && cfg.bands.iter().any(|b| b.enabled);
+        let headroom = if cfg.intersample_headroom_3db { -3.0 } else { 0.0 };
+        self.peq_pre_gain = 10f64.powf((cfg.preamp_db + headroom) / 20.0);
+        self.peq_coefs = cfg.bands.iter().map(|b| design_peq_band(b, self.rate)).collect();
+        let nb = self.peq_coefs.len();
+        for ch_st in &mut self.peq_state {
+            ch_st.resize(nb, [0.0; 2]);
         }
     }
 }

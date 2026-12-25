@@ -13,17 +13,11 @@ mod canvas;
 mod fullscreen;
 mod hls;
 mod proxy;
-mod rechord_phase1;
-mod rechord_phase2;
-mod rechord_phase3;
-mod rechord_phase4;
-mod rechord_phase5;
 mod renderer;
 mod recognize;
 mod airplay;
 mod art;
 mod audio;
-mod audio_cache;
 mod backend;
 mod bidi;
 mod cache;
@@ -39,7 +33,6 @@ mod dash;
 mod native_atmos;
 mod downloads;
 mod hires;
-mod heatmap;
 mod images;
 mod jam;
 mod innertube;
@@ -56,16 +49,18 @@ mod lyrics;
 mod media;
 mod model;
 mod motion;
-mod mp3;
 mod node;
 mod notify;
-mod occluded;
 mod open;
 mod opus;
-mod playlist_export;
 mod preset;
 mod providers;
 mod recommend;
+mod rechord_phase1;
+mod rechord_phase2;
+mod rechord_phase3;
+mod rechord_phase4;
+mod rechord_phase5;
 mod shader;
 mod sources;
 mod sponsorblock;
@@ -74,7 +69,6 @@ mod theme;
 mod transfer;
 mod translate;
 mod transition;
-mod trim;
 mod tray;
 mod turnstile;
 mod ui;
@@ -85,9 +79,6 @@ mod webmusic;
 mod ytdlp;
 mod ytm;
 mod ytmapi;
-// The lock the store-touching tests share with the startup fixture (testlock.rs).
-#[cfg(test)]
-mod testlock;
 
 use std::sync::{Arc, OnceLock};
 
@@ -131,7 +122,11 @@ fn main() -> eframe::Result {
     if let (Some(flag), Some(dir)) = (args.next(), args.next()) {
         if flag == login::FLAG
             || flag == login::SPOTIFY_FLAG
+            || flag == login::DISCORD_FLAG
             || flag == login::LISTENBRAINZ_FLAG
+            || flag == login::QOBUZ_FLAG
+            || flag == login::TIDAL_FLAG
+            || flag == login::DEEZER_FLAG
             || flag == turnstile::FLAG
         {
             // The parent hands its language as the argument after the profile dir, so
@@ -154,9 +149,29 @@ fn main() -> eframe::Result {
             login::child_main(login::Site::Spotify, dir.into());
             return Ok(());
         }
+        if flag == login::DISCORD_FLAG {
+            logging::init_child(&data_dir(), "discord");
+            login::child_main(login::Site::Discord, dir.into());
+            return Ok(());
+        }
         if flag == login::LISTENBRAINZ_FLAG {
             logging::init_child(&data_dir(), "listenbrainz");
             login::child_main(login::Site::ListenBrainz, dir.into());
+            return Ok(());
+        }
+        if flag == login::QOBUZ_FLAG {
+            logging::init_child(&data_dir(), "qobuz");
+            login::child_main(login::Site::Qobuz, dir.into());
+            return Ok(());
+        }
+        if flag == login::TIDAL_FLAG {
+            logging::init_child(&data_dir(), "tidal");
+            login::child_main(login::Site::Tidal, dir.into());
+            return Ok(());
+        }
+        if flag == login::DEEZER_FLAG {
+            logging::init_child(&data_dir(), "deezer");
+            login::child_main(login::Site::Deezer, dir.into());
             return Ok(());
         }
         if flag == turnstile::FLAG {
@@ -214,7 +229,7 @@ fn main() -> eframe::Result {
     let background = std::env::var_os("YTM_BACKGROUND").is_some();
     ui::init_titlebar(&data_dir());
     let mut viewport = egui::ViewportBuilder::default()
-        .with_title("BitChord")
+        .with_title("ReChord")
         .with_app_id("bitchord")
         .with_inner_size(DEFAULT_SIZE)
         .with_min_inner_size(MIN_SIZE)
@@ -226,7 +241,7 @@ fn main() -> eframe::Result {
         .with_fullsize_content_view(ui::titlebar_inset())
         .with_titlebar_shown(!ui::titlebar_inset())
         .with_title_shown(!ui::titlebar_inset())
-        .with_icon(appicon::get(appicon::load(&data_dir())).icon_data().expect("bundled icons decode"));
+        .with_icon(appicon::get(appicon::load(&data_dir())).icon_data().expect("bundled icons are valid PNGs"));
     if background {
         viewport = viewport.with_position([-4000.0, 0.0]).with_inner_size([1920.0, 1057.0]).with_active(false).with_taskbar(false);
     }
@@ -263,13 +278,13 @@ fn main() -> eframe::Result {
     // `swap_buffers` an hour in) isn't one at start-up and shouldn't switch renderers.
     let started = std::cell::Cell::new(false);
     let run = eframe::run_native(
-        "BitChord",
+        "ReChord",
         options,
         Box::new(|cc| {
             started.set(true);
             // The fallback drew: keep it, as a wgpu failure keeps OpenGL, so later launches
             // don't fail on OpenGL first and Settings shows what's in use.
-            if renderer::retry() == Some(renderer::Renderer::Wgpu) && cc.wgpu_render_state.is_some() {
+            if renderer::retrying() && cc.wgpu_render_state.is_some() {
                 log::info!("renderer: {} works where OpenGL didn't; keeping it", renderer::api_name());
                 let _ = renderer::save(&data_dir(), renderer::Renderer::Wgpu);
             }
@@ -355,14 +370,13 @@ fn main() -> eframe::Result {
             ctx.add_bytes_loader(Arc::new(images::HttpImages::new(backend.clone())));
 
             // Which GL driver this is, for reports of drawing problems (Windows on ARM runs
-            // GL through Mesa's D3D12 layer), and for the title bar's driver workaround, which
-            // has to tell one Intel chip's driver from another's.
+            // GL through Mesa's D3D12 layer), and for the title bar's driver workaround.
             let gl_vendor = cc.gl.as_ref().map(|gl| {
                 use eframe::glow::HasContext;
                 // SAFETY: plain string queries on the current context.
                 let (vendor, renderer, version) = unsafe { (gl.get_parameter_string(eframe::glow::VENDOR), gl.get_parameter_string(eframe::glow::RENDERER), gl.get_parameter_string(eframe::glow::VERSION)) };
                 log::info!("gl: {renderer} ({version}, {vendor})");
-                format!("{renderer} ({vendor})")
+                vendor
             });
 
             let (media_tx, media_rx) = unbounded();
@@ -383,7 +397,7 @@ fn main() -> eframe::Result {
             }
             #[cfg(target_os = "macos")]
             ui::init_macos_menu(wake);
-            let media = Some(media::Media::new(hwnd(cc), media_tx, media::Direct::new(audio.clone()), wake));
+            let media = media::Media::new(hwnd(cc), media_tx, media::Direct::new(audio.clone()), wake);
 
             if let Some(rs) = &cc.wgpu_render_state {
                 let info = rs.adapter.get_info();
@@ -416,53 +430,33 @@ fn main() -> eframe::Result {
             )))
         }),
     );
-    // Start a fresh process on the other renderer: eframe's event loop and GPU state
-    // cannot be reset after a failed start. Pass on this launch's arguments, such as a
-    // jam link waiting to be joined.
-    let relaunch_on = |on| {
-        let args = renderer::retry_args(std::env::args_os().skip(1), on);
-        match update::relaunch(&args) {
-            Ok(()) => true,
-            Err(e) => {
-                log::error!("renderer: could not launch the fallback: {e:#}");
-                false
-            }
-        }
-    };
     if let Err(error) = &run {
         match renderer {
-            renderer::Renderer::Wgpu if renderer::retry().is_some() => {
+            renderer::Renderer::Wgpu if renderer::retrying() => {
                 log::error!("renderer: {} fallback failed: {error}", renderer::api_name());
             }
-            // A wgpu window that won't open (no adapter, say) would fail the same way at
-            // every launch: go back to OpenGL for this one and the next.
-            renderer::Renderer::Wgpu if !started.get() && matches!(error, eframe::Error::Wgpu(_)) => {
-                log::error!("renderer: {} failed to start ({error}); switching back to OpenGL", renderer::api_name());
+            // A wgpu window that won't open would fail the same way at every launch: go
+            // back to OpenGL for the next one.
+            renderer::Renderer::Wgpu => {
+                log::error!("renderer: {} failed to start; switching back to OpenGL", renderer::api_name());
                 let _ = renderer::save(&data_dir(), renderer::Renderer::OpenGl);
-                if relaunch_on(renderer::Renderer::OpenGl) {
-                    return Ok(());
-                }
             }
-            renderer::Renderer::OpenGl if renderer::retry().is_some() => {
-                log::error!("renderer: OpenGL fallback failed: {error}");
-            }
+            // Start a fresh process: eframe's event loop and GPU state cannot be reset
+            // after a failed OpenGL startup.
             renderer::Renderer::OpenGl if !started.get()
-                && renderer::retry().is_none()
+                && !renderer::retrying()
                 && matches!(error, eframe::Error::Glutin(_) | eframe::Error::NoGlutinConfigs(..) | eframe::Error::OpenGL(_))
                 && renderer::available() =>
             {
                 log::warn!("renderer: OpenGL failed to start ({error}); trying {}", renderer::api_name());
-                if relaunch_on(renderer::Renderer::Wgpu) {
-                    return Ok(());
+                // Pass on this launch's arguments, such as a jam link waiting to be joined.
+                let args = renderer::retry_args(std::env::args_os().skip(1));
+                match update::relaunch(&args) {
+                    Ok(()) => return Ok(()),
+                    Err(e) => log::error!("renderer: could not launch the fallback: {e:#}"),
                 }
             }
-            _ => log::error!("failed to start: {error}"),
-        }
-        log::logger().flush();
-        // Only when the window never came up: an error later on (a failed `swap_buffers`
-        // an hour in) isn't a start that failed.
-        if !started.get() {
-            show_startup_error(&error.to_string(), background);
+            _ => {}
         }
     }
     if run.is_ok() && RESTART.load(std::sync::atomic::Ordering::Relaxed) {
@@ -473,55 +467,6 @@ fn main() -> eframe::Result {
         }
     }
     run
-}
-
-fn should_show_startup_dialog(background: bool, display: bool) -> bool {
-    !background && display
-}
-
-fn has_display() -> bool {
-    #[cfg(target_os = "linux")]
-    {
-        ["WAYLAND_DISPLAY", "WAYLAND_SOCKET", "DISPLAY", "YTM_WAYLAND_DISPLAY"]
-            .iter()
-            .any(|k| std::env::var_os(k).is_some_and(|v| !v.is_empty()))
-    }
-    #[cfg(not(target_os = "linux"))]
-    {
-        true
-    }
-}
-
-fn startup_error_description(error: &str, log: Option<&std::path::Path>) -> String {
-    match log {
-        Some(path) => format!("{error}\n\n{}", tr!("window-startup-error-log", path = path.display().to_string())),
-        None => error.to_owned(),
-    }
-}
-
-fn show_startup_error(error: &str, background: bool) {
-    if !should_show_startup_dialog(background, has_display()) {
-        return;
-    }
-    // `run_native` may fail before its creation callback initializes localization.
-    i18n::init(None);
-    let log = log_file_path().filter(|path| path.exists());
-    rfd::MessageDialog::new()
-        .set_level(rfd::MessageLevel::Error)
-        .set_title(tr!("window-startup-error-title"))
-        .set_description(startup_error_description(error, log.as_deref()))
-        .set_buttons(rfd::MessageButtons::Ok)
-        .show();
-}
-
-/// The file this run logs to, to point a failed start at: a `YTM_LOG` override, else the
-/// main log beside the settings. The fork writes that file in dev builds too, so there
-/// is one to point at whatever the build.
-fn log_file_path() -> Option<std::path::PathBuf> {
-    if let Some(path) = std::env::var_os("YTM_LOG").filter(|p| !p.is_empty()) {
-        return Some(path.into());
-    }
-    Some(data_dir().join("bitchord.log"))
 }
 
 #[cfg(windows)]
@@ -670,8 +615,7 @@ pub(crate) fn guard_settings(dir: &std::path::Path) {
 
 #[cfg(test)]
 mod tests {
-    use super::{saved_on, should_show_startup_dialog, startup_error_description, use_x11};
-    use std::path::Path;
+    use super::{saved_on, use_x11};
 
     #[test]
     fn an_x11_window_on_wayland_only_when_wanted() {
@@ -690,20 +634,5 @@ mod tests {
         assert!(!saved_on(ron, "mini_x11"));
         assert!(saved_on("{\n    \"mini_x11\": \"1\",\n}", "mini_x11"));
         assert!(!saved_on("", "close_to_tray"));
-    }
-
-    #[test]
-    fn startup_dialog_skips_background_and_headless_launches() {
-        assert!(should_show_startup_dialog(false, true));
-        assert!(!should_show_startup_dialog(true, true));
-        assert!(!should_show_startup_dialog(false, false));
-    }
-
-    #[test]
-    fn startup_error_description_includes_log_path_only_when_present() {
-        assert_eq!(startup_error_description("OpenGL 2.0 required", None), "OpenGL 2.0 required");
-        let with_log = startup_error_description("OpenGL 2.0 required", Some(Path::new("/tmp/bitchord.log")));
-        assert!(with_log.contains("OpenGL 2.0 required"));
-        assert!(with_log.contains("/tmp/bitchord.log"));
     }
 }

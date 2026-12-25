@@ -368,7 +368,7 @@ pub fn paint_now_playing_face(
             p.circle_stroke(center, radius, Stroke::new(2.0, Color32::from_white_alpha(46)));
             // Spinning album art label (larger in Picture Disc finish #8)
             let label_r = if finish == 8 { radius * 0.88 } else { radius * 0.36 };
-            widgets::paint_disc(ui, egui::Id::unique("rechord-vinyl-lbl"), center, label_r, track, angle, Color32::WHITE, px);
+            widgets::paint_disc(ui, egui::Id::unique("rechord-vinyl-lbl"), center, label_r, &track.thumbs, angle, Color32::WHITE, px);
             p.circle_filled(center, radius * 0.045, Color32::from_rgb(14, 14, 18));
             p.circle_stroke(center, radius * 0.045, Stroke::new(1.2, Color32::from_white_alpha(90)));
 
@@ -401,7 +401,7 @@ pub fn paint_now_playing_face(
 
             if app.rechord.cassette_full_art {
                 let art_r = deck.shrink(8.0);
-                widgets::paint_song_cover_xfade_px(ui, egui::Id::unique("rechord-tape-art"), art_r, track, 10.0, 0.38, px);
+                widgets::paint_cover_xfade_px(ui, egui::Id::unique("rechord-tape-art"), art_r, &track.thumbs, 10.0, 0.38, px);
             }
             if photo {
                 if let Some(tex) = embedded_tex(ui.ctx(), "flanges_mechanism", FLANGES_PNG) {
@@ -849,12 +849,13 @@ pub fn recap_page(app: &mut App, ui: &mut Ui) {
 /// Floating Liquid Glass modals for Face Customization (#10, #14) & 15s Share Clip (#12).
 pub fn modals(app: &mut App, ctx: &egui::Context) {
     // Poll completed WebView2 sign-ins for Qobuz / TIDAL / Deezer
-    if let Some((prov, outcome)) = app.rechord.addon_login_result.lock().unwrap().take() {
+    let login_res = app.rechord.addon_login_result.lock().unwrap().take();
+    if let Some((prov, outcome)) = login_res {
         app.rechord.addon_login_busy = None;
         match outcome {
             crate::login::Outcome::Cookie(val) | crate::login::Outcome::Token(val) if !val.trim().is_empty() => {
                 let key = format!("rechord_{}", prov.id());
-                let _ = crate::vault::set(&key, &app.data_dir, val.as_bytes());
+                let _ = crate::vault::set(&key, app.backend.data_dir(), val.as_bytes());
                 match prov {
                     StreamingAddonProvider::Qobuz => app.rechord.qobuz_enabled = true,
                     StreamingAddonProvider::Tidal => app.rechord.tidal_enabled = true,
@@ -877,7 +878,8 @@ pub fn modals(app: &mut App, ctx: &egui::Context) {
     }
 
     // Poll completed 15s Share Clip export
-    if let Some(res) = app.rechord.share_status.lock().unwrap().take() {
+    let share_res = app.rechord.share_status.lock().unwrap().take();
+    if let Some(res) = share_res {
         app.rechord.share_busy = false;
         match res {
             Ok(path) => {
@@ -991,7 +993,7 @@ pub fn modals(app: &mut App, ctx: &egui::Context) {
                     let src_audio = crate::local::path(&track.id)
                         .or_else(|| crate::downloads::file_for(&track));
                     if let Some(src_path) = src_audio {
-                        if let Some(ffmpeg) = resolve_bundled_tool("ffmpeg", &app.data_dir) {
+                        if let Some(ffmpeg) = resolve_bundled_tool("ffmpeg", app.backend.data_dir()) {
                             let req = SnippetExportRequest::new_15s(
                                 src_path,
                                 &crate::downloads::folder(),
@@ -1037,12 +1039,7 @@ pub fn modals(app: &mut App, ctx: &egui::Context) {
 
 /// Native Qobuz, TIDAL (PKCE), and Deezer sign-in rows rendered inside Settings › Music sources (#6).
 pub fn native_addons_settings(app: &mut App, ui: &mut Ui) {
-    pages::settings_section(
-        ui,
-        "Native Hi-Res Add-ons",
-        None,
-        Some("Sign in directly to Qobuz, TIDAL (PKCE), or Deezer via WebView2 to unlock lossless/24-bit streaming and standardized FFmpeg FLAC downloads ({artist} - {title}{explicit}.flac)."),
-        |ui| {
+    pages::settings_section(ui, "Native Hi-Res Add-ons", None, Some("Sign in directly to Qobuz, TIDAL (PKCE), or Deezer via WebView2 to unlock lossless/24-bit streaming and standardized FFmpeg FLAC downloads ({artist} - {title}{explicit}.flac)."), |ui| {
             pages::setting_row(
                 ui,
                 "Strict Lossless / 24-bit Hi-Res Only",
@@ -1054,7 +1051,7 @@ pub fn native_addons_settings(app: &mut App, ui: &mut Ui) {
             for prov in StreamingAddonProvider::ALL {
                 pages::divider(ui);
                 let key = format!("rechord_{}", prov.id());
-                let signed = crate::vault::get(&key, &app.data_dir).is_some();
+                let signed = crate::vault::get(&key, app.backend.data_dir()).is_some();
                 let busy = app.rechord.addon_login_busy == Some(prov);
                 let sub = if signed {
                     format!("Signed in · {} · Streaming + FLAC Downloads", if prov.supports_24bit_hires() { "Up to 24-bit/192 kHz" } else { "16-bit/44.1 kHz FLAC" })
@@ -1071,7 +1068,7 @@ pub fn native_addons_settings(app: &mut App, ui: &mut Ui) {
                         pages::toggle(ui, on_ref, prov.label());
                         ui.add_space(6.0);
                         if widgets::pill(ui, "Sign out", None, false).clicked() {
-                            crate::vault::delete(&key, &app.data_dir);
+                            crate::vault::delete(&key, app.backend.data_dir());
                             *on_ref = false;
                             app.rechord.addon_notice = format!("{} signed out.", prov.label());
                         }
@@ -1084,7 +1081,7 @@ pub fn native_addons_settings(app: &mut App, ui: &mut Ui) {
                             StreamingAddonProvider::Tidal => crate::login::Site::Tidal,
                             StreamingAddonProvider::Deezer => crate::login::Site::Deezer,
                         };
-                        let prof = app.data_dir.join("login-profiles").join(prov.id());
+                        let prof = app.backend.data_dir().join("login-profiles").join(prov.id());
                         let slot = app.rechord.addon_login_result.clone();
                         let ctx = ui.ctx().clone();
                         crate::login::spawn(site, prof, move |outcome| {

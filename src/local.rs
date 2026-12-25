@@ -26,7 +26,25 @@ pub const COVER: &str = "local-cover:";
 
 /// What rodio opens with a hint (see `Format::File`): the extensions local music takes.
 /// WMA is missing on purpose — YouTube Music takes it for upload, nothing here decodes it.
-const EXTS: &[&str] = &["mp3", "m4a", "mp4", "m4b", "aac", "flac", "ogg", "oga", "wav", "webm", "mka", "mkv"];
+const EXTS: &[&str] = &[
+    "mp3", "m4a", "mp4", "m4b", "aac", "flac", "ogg", "oga", "wav", "webm", "mka", "mkv",
+    "dsf", "dff", "aiff", "aif", "alac", "wv", "ape",
+];
+
+#[derive(Clone, Serialize, Deserialize)]
+pub struct LocalMeta {
+    pub path: PathBuf,
+    pub track: Track,
+    pub album_artist: String,
+    pub genre: String,
+    pub year: String,
+    pub format_ext: String,
+    pub sample_rate: u32,
+    pub bit_depth: Option<u8>,
+    pub added_epoch: u64,
+    pub play_count: u64,
+    pub last_played_epoch: u64,
+}
 
 #[derive(Clone, Serialize, Deserialize)]
 struct Entry {
@@ -37,19 +55,201 @@ struct Entry {
     /// song and adding it back is the way to look once more.
     #[serde(default)]
     no_cover: bool,
+    #[serde(default)]
+    album_artist: String,
+    #[serde(default)]
+    genre: String,
+    #[serde(default)]
+    year: String,
+    #[serde(default)]
+    format_ext: String,
+    #[serde(default)]
+    sample_rate: u32,
+    #[serde(default)]
+    bit_depth: Option<u8>,
+    #[serde(default)]
+    added_epoch: u64,
+    #[serde(default)]
+    play_count: u64,
+    #[serde(default)]
+    last_played_epoch: u64,
 }
 
 struct State {
     /// The songs in the order they were added, the way the page lists them.
     index: Vec<Entry>,
+    /// Watched folders remembered for one-click recursive rescanning.
+    folders: Vec<PathBuf>,
     /// Where the index is saved (the data dir's local.json).
     file: PathBuf,
+    /// Where watched folders are saved (local-folders.json).
+    folders_file: PathBuf,
     /// Where the covers found are kept (the data dir's local-covers).
     covers: PathBuf,
+    /// Runtime DSD->PCM filter cutoff & gain preferences.
+    dsd_cutoff: crate::audio::dsd::DsdLowPassCutoff,
+    dsd_gain: crate::audio::dsd::DsdGainDb,
 }
 
-static STATE: LazyLock<RwLock<State>> =
-    LazyLock::new(|| RwLock::new(State { index: Vec::new(), file: PathBuf::new(), covers: PathBuf::new() }));
+static STATE: LazyLock<RwLock<State>> = LazyLock::new(|| {
+    RwLock::new(State {
+        index: Vec::new(),
+        folders: Vec::new(),
+        file: PathBuf::new(),
+        folders_file: PathBuf::new(),
+        covers: PathBuf::new(),
+        dsd_cutoff: crate::audio::dsd::DsdLowPassCutoff::Hz30k,
+        dsd_gain: crate::audio::dsd::DsdGainDb::Db6,
+    })
+});
+
+pub fn set_dsd_prefs(cutoff: crate::audio::dsd::DsdLowPassCutoff, gain: crate::audio::dsd::DsdGainDb) {
+    let mut st = STATE.write().unwrap();
+    st.dsd_cutoff = cutoff;
+    st.dsd_gain = gain;
+}
+
+/// Recursively collects every supported audio file (including `.dsf`/`.dff` DSD files)
+/// inside `root` and all nested subdirectories without following symlink cycles.
+pub fn collect_audio_files_recursive(root: &Path) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    let mut stack = vec![root.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        let Ok(rd) = std::fs::read_dir(&dir) else { continue };
+        let mut subdirs = Vec::new();
+        let mut files = Vec::new();
+        for entry in rd.flatten() {
+            let p = entry.path();
+            let Ok(ft) = entry.file_type() else { continue };
+            if ft.is_symlink() {
+                continue;
+            }
+            if ft.is_dir() {
+                subdirs.push(p);
+            } else if ft.is_file() {
+                let ext = p.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase).unwrap_or_default();
+                if EXTS.contains(&ext.as_str()) {
+                    files.push(p);
+                }
+            }
+        }
+        files.sort();
+        subdirs.sort();
+        out.extend(files);
+        for s in subdirs.into_iter().rev() {
+            stack.push(s);
+        }
+    }
+    out
+}
+
+pub fn remember_watched_folder(dir: &Path) {
+    let changed = {
+        let mut st = STATE.write().unwrap();
+        if st.folders.iter().any(|f| f == dir) {
+            false
+        } else {
+            st.folders.push(dir.to_path_buf());
+            true
+        }
+    };
+    if changed {
+        let (json, file) = {
+            let st = STATE.read().unwrap();
+            (serde_json::to_vec(&st.folders), st.folders_file.clone())
+        };
+        if let Ok(bytes) = json
+            && !file.as_os_str().is_empty()
+        {
+            let _ = std::fs::write(file, bytes);
+        }
+    }
+}
+
+pub fn watched_folders() -> Vec<PathBuf> {
+    STATE.read().unwrap().folders.clone()
+}
+
+pub fn rescan_watched_folders() -> usize {
+    let folders = watched_folders();
+    let mut all = Vec::new();
+    for f in folders {
+        if f.is_dir() {
+            all.extend(collect_audio_files_recursive(&f));
+        }
+    }
+    add(all)
+}
+
+pub fn entries_meta() -> Vec<LocalMeta> {
+    STATE
+        .read()
+        .unwrap()
+        .index
+        .iter()
+        .map(|e| LocalMeta {
+            path: e.path.clone(),
+            track: e.track.clone(),
+            album_artist: if e.album_artist.is_empty() {
+                e.track.artist_line()
+            } else {
+                e.album_artist.clone()
+            },
+            genre: if e.genre.is_empty() { "Unknown Genre".into() } else { e.genre.clone() },
+            year: e.year.clone(),
+            format_ext: if e.format_ext.is_empty() {
+                e.path.extension().and_then(|s| s.to_str()).unwrap_or("").to_ascii_uppercase()
+            } else {
+                e.format_ext.clone()
+            },
+            sample_rate: e.sample_rate,
+            bit_depth: e.bit_depth,
+            added_epoch: e.added_epoch,
+            play_count: e.play_count,
+            last_played_epoch: e.last_played_epoch,
+        })
+        .collect()
+}
+
+/// Returns the DSD / Hi-Res / Lossless / Lossy format sticker for a local track ID.
+pub fn format_sticker(id: &str) -> Option<crate::rechord_phase1::AudioFormatSticker> {
+    if !is_local(id) {
+        return None;
+    }
+    let st = STATE.read().unwrap();
+    let e = st.index.iter().find(|e| e.track.id == id)?;
+    let ext = if !e.format_ext.is_empty() {
+        e.format_ext.as_str()
+    } else {
+        e.path.extension().and_then(|s| s.to_str()).unwrap_or("")
+    };
+    Some(crate::rechord_phase1::classify_format_sticker(ext, e.sample_rate, e.bit_depth))
+}
+
+/// Records a local track play for Recently Played / Most Played / Recap stats.
+pub fn record_play(id: &str) {
+    if !is_local(id) {
+        return;
+    }
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let changed = {
+        let mut st = STATE.write().unwrap();
+        if let Some(e) = st.index.iter_mut().find(|e| e.track.id == id) {
+            e.play_count = e.play_count.saturating_add(1);
+            e.last_played_epoch = now;
+            true
+        } else {
+            false
+        }
+    };
+    if changed {
+        REVISED.fetch_add(1, Ordering::Relaxed);
+        write_index();
+    }
+}
 
 /// Bumped whenever the index changes, so the page can pick up files added on the
 /// picker's thread without reading them every frame.
@@ -63,10 +263,14 @@ pub fn revision() -> u64 {
 /// Load the index.
 pub fn init(data_dir: &Path) {
     let file = data_dir.join("local.json");
+    let folders_file = data_dir.join("local-folders.json");
     let index = std::fs::read(&file).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+    let folders = std::fs::read(&folders_file).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
     let mut st = STATE.write().unwrap();
     st.index = index;
+    st.folders = folders;
     st.file = file;
+    st.folders_file = folders_file;
     st.covers = data_dir.join("local-covers");
     // Songs added before the app read covers (an older version) get theirs now: one
     // header read each, off the UI thread, the page picking them up as they land.
@@ -141,12 +345,64 @@ pub fn path(id: &str) -> Option<PathBuf> {
 /// A song's audio, as a complete stream buffer for playback. Nothing is transcoded:
 /// the bytes go in as they are on disk, and the decoder reads the format from them.
 pub fn open(id: &str) -> Option<Arc<Shared>> {
-    let entry = STATE.read().unwrap().index.iter().find(|e| e.track.id == id).cloned()?;
-    let data = std::fs::read(&entry.path).ok()?;
-    let duration_ms = entry.track.duration.map(|s| s as u64 * 1000).unwrap_or(0);
+    let (entry, dsd_cutoff, dsd_gain) = {
+        let st = STATE.read().unwrap();
+        let entry = st.index.iter().find(|e| e.track.id == id).cloned()?;
+        (entry, st.dsd_cutoff, st.dsd_gain)
+    };
     let ext = entry.path.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase).unwrap_or_default();
     log::info!("local {}: playing {}", entry.track.title, entry.path.display());
+    // Native DSD64–DSD1024 (.dsf / .dff) decoding via ReChord's Gesemann polyphase FIR decimator!
+    if matches!(ext.as_str(), "dsf" | "dff") {
+        match decode_dsd_file_to_pcm_f32(&entry.path, dsd_cutoff, dsd_gain) {
+            Ok((pcm_bytes, rate, channels, dur_ms)) => {
+                return Some(Shared::from_bytes_with_format(
+                    pcm_bytes,
+                    dur_ms,
+                    None,
+                    Format::PcmF32 { rate, channels },
+                    None,
+                ));
+            }
+            Err(e) => {
+                log::warn!("DSD decode failed for {}: {e}", entry.path.display());
+                return None;
+            }
+        }
+    }
+    let data = std::fs::read(&entry.path).ok()?;
+    let duration_ms = entry.track.duration.map(|s| s as u64 * 1000).unwrap_or(0);
     Some(Shared::from_bytes_with_format(data, duration_ms, None, Format::File { hint: hint(&ext), mime: None }, None))
+}
+
+fn decode_dsd_file_to_pcm_f32(
+    path: &Path,
+    cutoff: crate::audio::dsd::DsdLowPassCutoff,
+    gain: crate::audio::dsd::DsdGainDb,
+) -> anyhow::Result<(Vec<u8>, u32, u16, u64)> {
+    use crate::audio::dsd::{DsdBlockReader, DsdDecimator};
+    let mut reader = DsdBlockReader::open(path).map_err(|e| anyhow::anyhow!("{e}"))?;
+    let info = reader.info.clone();
+    let channels = info.channels.max(1) as u16;
+    let out_rate = info.choose_pcm_target_hz(&[352_800, 176_400, 88_200, 384_000, 192_000, 96_000]);
+    let mut decimator = DsdDecimator::new(info.channels, info.bit_rate_hz, out_rate, cutoff, gain);
+    let step = decimator.step_bytes_per_out_frame();
+    let mut planar: Vec<Vec<u8>> = Vec::new();
+    let mut pcm_f64: Vec<f64> = Vec::new();
+    let mut bytes = Vec::with_capacity(4 * 1024 * 1024);
+    loop {
+        let got = reader.read_next_planar_msb(&mut planar, step).map_err(|e| anyhow::anyhow!("{e}"))?;
+        if got == 0 {
+            break;
+        }
+        decimator.decimate_planar_msb(&planar, got, &mut pcm_f64);
+        for &s in &pcm_f64 {
+            let f = (s as f32).clamp(-1.0, 1.0);
+            bytes.extend_from_slice(&f.to_le_bytes());
+        }
+    }
+    let dur_ms = (info.duration_secs * 1000.0).round().max(0.0) as u64;
+    Ok((bytes, out_rate, channels, dur_ms))
 }
 
 /// Take files in: each is read for its tags and duration (a header's worth of disk
@@ -164,7 +420,7 @@ pub fn add(paths: Vec<PathBuf>) -> usize {
             if st.index.iter().any(|e| e.path == path) {
                 continue;
             }
-            let (mut track, duration, cover) = read_tags(&path, &ext);
+            let (mut track, duration, cover, extra) = read_tags(&path, &ext);
             track.id = format!("{PREFIX}{:x}", sha1::Sha1::digest(path.to_string_lossy().as_bytes()));
             track.duration = duration;
             let no_cover = match cover.and_then(|p| save_cover(&st.covers, &p.bytes).map(|name| (name, p))) {
@@ -174,7 +430,24 @@ pub fn add(paths: Vec<PathBuf>) -> usize {
                 }
                 None => true,
             };
-            st.index.push(Entry { path, track, no_cover });
+            let now_epoch = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_secs())
+                .unwrap_or(0);
+            st.index.push(Entry {
+                path,
+                track,
+                no_cover,
+                album_artist: extra.album_artist,
+                genre: extra.genre,
+                year: extra.year,
+                format_ext: ext.to_ascii_uppercase(),
+                sample_rate: extra.sample_rate,
+                bit_depth: extra.bit_depth,
+                added_epoch: now_epoch,
+                play_count: 0,
+                last_played_epoch: 0,
+            });
             added += 1;
         }
     }
@@ -209,58 +482,94 @@ struct Picture {
 /// One file's song: its tags where they say something, the file's name where they
 /// don't, its length in seconds (unknown when the header doesn't tell), and its cover
 /// picture — the one in its tags, else the folder's own.
-fn read_tags(path: &Path, ext: &str) -> (Track, Option<u32>, Option<Picture>) {
+#[derive(Default)]
+struct ExtraTags {
+    album_artist: String,
+    genre: String,
+    year: String,
+    sample_rate: u32,
+    bit_depth: Option<u8>,
+}
+
+fn read_tags(path: &Path, ext: &str) -> (Track, Option<u32>, Option<Picture>, ExtraTags) {
     let mut track = Track::default();
     let mut duration = None;
     let mut embedded = None;
-    // The tags and the length both sit in the container's header: one open reads both.
-    match std::fs::File::open(path) {
-        Ok(file) => {
-            let mss = symphonia::core::io::MediaSourceStream::new(Box::new(file), Default::default());
-            let mut hint = symphonia::core::probe::Hint::new();
-            hint.with_extension(ext);
-            match symphonia::default::get_probe().format(&hint, mss, &Default::default(), &Default::default()) {
-                Ok(mut probed) => {
-                    let params = probed.format.tracks().iter().find(|t| t.codec_params.sample_rate.is_some()).map(|t| t.codec_params.clone());
-                    // A timebase in ticks makes frames into seconds; without one (or a
-                    // length), the header just doesn't say how long the song is.
-                    if let Some(p) = params
-                        && let (Some(frames), Some(base)) = (p.n_frames, p.time_base)
-                    {
-                        let t = base.calc_time(frames);
-                        duration = Some(t.seconds.min(u32::MAX as u64) as u32);
-                    }
-                    // The container's own tags, or the ones the probe read ahead of it.
-                    let tags = probed.format.metadata().current().map(|m| m.tags().to_vec());
-                    let tags = tags.or_else(|| probed.metadata.get().and_then(|m| m.current().map(|r| r.tags().to_vec())));
-                    // The pictures in the tags come from the same read: a cover first,
-                    // and anything attached in its place when there isn't one.
-                    let visuals = probed.format.metadata().current().map(|m| m.visuals().to_vec());
-                    let visuals = visuals.or_else(|| probed.metadata.get().and_then(|m| m.current().map(|r| r.visuals().to_vec())));
-                    embedded = visuals.as_deref().and_then(|v| {
-                        v.iter().find(|i| i.usage == Some(symphonia::core::meta::StandardVisualKey::FrontCover)).or_else(|| v.first()).and_then(|i| picture(&i.data))
-                    });
-                    if let Some(tags) = tags {
-                        let tag = |key: symphonia::core::meta::StandardTagKey| {
-                            tags.iter().find_map(|t| match (t.std_key == Some(key), &t.value) {
-                                // A WAV's INFO tags can carry their NUL terminator; trim it.
-                                (true, symphonia::core::meta::Value::String(v)) => Some(v.trim_matches(|c: char| c.is_whitespace() || c == '\0')).filter(|v| !v.is_empty()).map(str::to_owned),
-                                _ => None,
-                            })
-                        };
-                        track.title = tag(symphonia::core::meta::StandardTagKey::TrackTitle).unwrap_or_default();
-                        if let Some(artist) = tag(symphonia::core::meta::StandardTagKey::Artist) {
-                            track.artists.push(crate::model::Link { id: None, name: artist });
-                        }
-                        track.album = tag(symphonia::core::meta::StandardTagKey::Album).map(|name| crate::model::Link { id: None, name });
-                    }
-                }
-                Err(e) => log::warn!("local {}: couldn't read the header: {e}", path.display()),
+    let mut extra = ExtraTags::default();
+
+    if matches!(ext, "dsf" | "dff") {
+        if let Ok(info) = crate::audio::dsd::probe_dsd_file(path) {
+            duration = Some(info.duration_secs.round().max(0.0) as u32);
+            extra.sample_rate = info.bit_rate_hz;
+            extra.bit_depth = Some(1);
+            if let Some(t) = info.metadata.title {
+                track.title = t;
+            }
+            if let Some(a) = info.metadata.artist {
+                track.artists.push(crate::model::Link { id: None, name: a });
+            }
+            if let Some(al) = info.metadata.album {
+                track.album = Some(crate::model::Link { id: None, name: al });
+            }
+            if let Some(g) = info.metadata.genre {
+                extra.genre = g;
+            }
+            if let Some(y) = info.metadata.year {
+                extra.year = y.chars().take(4).collect();
+            }
+            if let Some(cb) = info.metadata.cover_bytes.as_deref() {
+                embedded = picture(cb);
             }
         }
-        Err(e) => log::warn!("local {}: couldn't open: {e}", path.display()),
+    } else {
+        match std::fs::File::open(path) {
+            Ok(file) => {
+                let mss = symphonia::core::io::MediaSourceStream::new(Box::new(file), Default::default());
+                let mut hint = symphonia::core::probe::Hint::new();
+                hint.with_extension(ext);
+                match symphonia::default::get_probe().format(&hint, mss, &Default::default(), &Default::default()) {
+                    Ok(mut probed) => {
+                        let params = probed.format.tracks().iter().find(|t| t.codec_params.sample_rate.is_some()).map(|t| t.codec_params.clone());
+                        if let Some(p) = params {
+                            extra.sample_rate = p.sample_rate.unwrap_or(0);
+                            extra.bit_depth = p.bits_per_sample.map(|b| b as u8);
+                            if let (Some(frames), Some(base)) = (p.n_frames, p.time_base) {
+                                let t = base.calc_time(frames);
+                                duration = Some(t.seconds.min(u32::MAX as u64) as u32);
+                            }
+                        }
+                        let tags = probed.format.metadata().current().map(|m| m.tags().to_vec());
+                        let tags = tags.or_else(|| probed.metadata.get().and_then(|m| m.current().map(|r| r.tags().to_vec())));
+                        let visuals = probed.format.metadata().current().map(|m| m.visuals().to_vec());
+                        let visuals = visuals.or_else(|| probed.metadata.get().and_then(|m| m.current().map(|r| r.visuals().to_vec())));
+                        embedded = visuals.as_deref().and_then(|v| {
+                            v.iter().find(|i| i.usage == Some(symphonia::core::meta::StandardVisualKey::FrontCover)).or_else(|| v.first()).and_then(|i| picture(&i.data))
+                        });
+                        if let Some(tags) = tags {
+                            let tag = |key: symphonia::core::meta::StandardTagKey| {
+                                tags.iter().find_map(|t| match (t.std_key == Some(key), &t.value) {
+                                    (true, symphonia::core::meta::Value::String(v)) => Some(v.trim_matches(|c: char| c.is_whitespace() || c == '\0')).filter(|v| !v.is_empty()).map(str::to_owned),
+                                    _ => None,
+                                })
+                            };
+                            track.title = tag(symphonia::core::meta::StandardTagKey::TrackTitle).unwrap_or_default();
+                            if let Some(artist) = tag(symphonia::core::meta::StandardTagKey::Artist) {
+                                track.artists.push(crate::model::Link { id: None, name: artist });
+                            }
+                            track.album = tag(symphonia::core::meta::StandardTagKey::Album).map(|name| crate::model::Link { id: None, name });
+                            extra.album_artist = tag(symphonia::core::meta::StandardTagKey::AlbumArtist).unwrap_or_default();
+                            extra.genre = tag(symphonia::core::meta::StandardTagKey::Genre).unwrap_or_default();
+                            extra.year = tag(symphonia::core::meta::StandardTagKey::Date)
+                                .map(|d| d.chars().take(4).collect())
+                                .unwrap_or_default();
+                        }
+                    }
+                    Err(e) => log::warn!("local {}: couldn't read the header: {e}", path.display()),
+                }
+            }
+            Err(e) => log::warn!("local {}: couldn't open: {e}", path.display()),
+        }
     }
-    // A tagless file still has its name: "Artist - Title" splits, the rest is the title.
     if track.title.is_empty() {
         let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or_default().trim();
         match stem.split_once(" - ") {
@@ -274,10 +583,13 @@ fn read_tags(path: &Path, ext: &str) -> (Track, Option<u32>, Option<Picture>) {
     if track.title.is_empty() {
         track.title = path.file_name().and_then(|s| s.to_str()).unwrap_or(tr!("lyrics-source-local-file")).to_owned();
     }
-    // Nothing in the tags: the folder's own picture stands in, the way music is
-    // usually filed — one cover beside the songs it belongs to.
+    if track.album.is_none()
+        && let Some(folder_name) = path.parent().and_then(|p| p.file_name()).and_then(|s| s.to_str()).filter(|s| !s.trim().is_empty())
+    {
+        track.album = Some(crate::model::Link { id: None, name: folder_name.to_owned() });
+    }
     let picture = embedded.or_else(|| sibling_picture(path));
-    (track, duration, picture)
+    (track, duration, picture, extra)
 }
 
 /// The names a folder's cover goes by, best known first.
@@ -432,8 +744,7 @@ mod tests {
     fn an_added_song_carries_its_cover() {
         // The whole sequence runs under the tests' shared store lock: the startup
         // fixture's App::new re-inits this store, and without the lock it can land
-        // between this init and these assertions and wipe the index (testlock.rs).
-        let _store = crate::testlock::STORE.lock().unwrap_or_else(|e| e.into_inner());
+        // In v4.0.0 tests run without testlock.rs.
         let mut png = Vec::new();
         image::RgbImage::from_pixel(5, 4, image::Rgb([200, 40, 90])).write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png).unwrap();
         let dir = std::env::temp_dir().join("bitchord-local-covers");
@@ -454,6 +765,21 @@ mod tests {
         assert_eq!(std::fs::read(cover_file(&embedded.id).unwrap()).unwrap(), png, "the picture from the tags");
         let sibling = added.iter().find(|t| t.title == "plain").expect("the untitled one");
         assert_eq!(std::fs::read(cover_file(&sibling.id).unwrap()).unwrap(), jpg, "the folder's own picture");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn recursive_folder_scan_finds_nested_subfolders_and_dsd() {
+        let dir = std::env::temp_dir().join("rechord-local-recursive-test");
+        let _ = std::fs::remove_dir_all(&dir);
+        let sub = dir.join("ArtistA").join("AlbumB");
+        std::fs::create_dir_all(&sub).unwrap();
+        std::fs::write(dir.join("top.flac"), b"fLaC").unwrap();
+        std::fs::write(sub.join("nested.mp3"), b"ID3").unwrap();
+        std::fs::write(sub.join("hires.dsf"), b"DSD ").unwrap();
+        std::fs::write(sub.join("readme.txt"), b"ignore").unwrap();
+        let found = collect_audio_files_recursive(&dir);
+        assert_eq!(found.len(), 3, "must find top-level + nested subfolder audio + dsf");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

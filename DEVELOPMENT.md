@@ -46,3 +46,25 @@
 - Release artifact: ReChord-PC-v1.19.exe (69,011,456 bytes, SHA-256 18BC85C977D71F209851E8964D17711B7B17A8B4BC2657C79BF2F0444CFE44D9; not committed, *.exe gitignored). ReChord-PC-v1.18.exe (28,885,504 bytes), ReChord-PC-v1.17.exe and ReChord-PC-v1.16.exe retained.
 - Pruned 	arget/debug and 	arget/tmp; 	arget holds elease, .rustc_info.json, CACHEDIR.TAG.
 - DEVELOPMENT.md updated with merge notes (FullPort 17 features + Drop 1 + all prior phase merges).
+
+## ReChord v1.19 rebuild on upstream BitChord `v4.0.0` (2026-12-25)
+
+- **Base re-targeted:** upstream `LoserDenji/Bitchord-Desktop-Revived` tag `v4.0.0` (`5497e0738ad372809a52004812ea31349f5747e0`, `eframe` 0.37, `egui` 0.37, `egui-prismglass` 0.5.0 with `EdgeStyle::Beveled`, `rodio` 0.22.2), keeping `Cargo.toml` `version = "1.19.0"` and `description = "ReChord Desktop — Liquid Glass Audiophile Music Player"`. Removed the 15 nightly-only files not present in `v4.0.0` and skipped the stray `VID_20261109_100134_708_bsl.mp4` video.
+- **Wired FullPort integrations + Drop 1 fixes (replacing the prior no-op merges):**
+  - `src/audio.rs` (`pub mod dsd;` typo fixed from `pub pub mod dsd;`, `AudioHandle::set_parametric_eq`), `src/audio/eq.rs` (64-bit Parametric EQ with Peace `.txt` import & headroom).
+  - `src/local.rs` (Drop 1 upgraded copy: `LocalMeta`, `dsf/dff/aiff/aif/alac/wv/ape` extensions, recursive scanning, watched folders, `rescan_watched_folders`, `format_sticker`, `record_play`, `set_dsd_prefs`, DSD->PCM FIR decoding).
+  - `src/downloads.rs` (`FileFormat::{Aac, Flac}`, `{artist} - {title}{explicit}.flac` stem, FFmpeg FLAC muxing with raw fallback).
+  - `src/login.rs` & `src/main.rs` (`mod rechord_phase1..5;`, `Qobuz`, `Tidal`, `Deezer` WebView2 sign-in flags/sites, window title `"ReChord"`).
+  - `src/translate.rs` (CJK romanization guard) & `src/ui/karaoke.rs` (2nd/3rd backing voice vanishing).
+  - `src/ui/rechord_ui.rs` (full 1,182-line FullPort module, adapted for `v4.0.0` APIs: `app.backend.data_dir()`, `&track.thumbs`, MutexGuard drop before `app.toast`), `src/ui/mod.rs` (`Page::LocalMusic`, `Page::Recap`, `App::rechord`, `rechord_ui::modals`, `rechord_unfolding_sleeves` flag).
+  - `src/ui/nowplaying.rs` (quick 4-layout face cycler, `paint_now_playing_face`, options menu entries including 15s share clip), `src/ui/account.rs` (recursive folder scan, recursive drop, expanded `LOCAL_EXTS`), `src/ui/playback.rs` (`record_play` + `QueueAutofillSource::LocalLibrary` auto-fill), `src/ui/shell.rs` (`Local Music` / `Recap` sidebar links + queue auto-fill pills), `src/ui/widgets.rs` (unfolding vinyl sleeve on `card()` + format sticker badge on `track_row()` using embedded `assets/dsd_audio.png` & `assets/hires_audio.png`).
+  - `src/ui/pages.rs` (`LocalMusic`/`Recap` dispatch, `Player Faces`, `DSD Playback` wired to `local::set_dsd_prefs` using `DsdLowPassCutoff::{Hz30k, Hz50k}`, `Play Queue Auto-Fill`, `Bundled Tools`, `parametric_eq_settings_inner`, `native_addons_settings`) & `src/ui/palette.rs` (command-palette `LocalMusic`/`Recap` entries + Settings sections).
+  - Branding & assets: `assets/icon/{icon.ico,icon.png,logomark.png}` replaced with ReChord icons (`assets/rechord_icon.ico` matches uploaded `rechord_icon.ico`, SHA-256 `203868BB…FE43D`); `assets/hires_audio.png` (`41CB1F13…2D03`) & `assets/dsd_audio.png` (`951F601D…4226`) match uploaded stickers; `assets/quality/vinyl_record.png` restored from FullPort; `locales/en-US/window.ftl` updated (`Open ReChord`, `Quit ReChord`); `installer/bitchord.iss` (`AppName "ReChord"` + optional `bin\ffmpeg.exe`/`ffprobe.exe`); `.github/workflows/release.yml` (FFmpeg fetch + zip inclusion).
+- **Known parity gap vs. ReChord v1.18 (not yet deep-ported):** FullPort's `rechord_phase5::SnippetExportRequest::build_ffmpeg_clip_args` writes an FFmpeg audio-to-MP4 clip rather than v1.18's full 1080x1920 animated 9:16 `video/snippet_exporter.rs` renderer, and Qobuz/TIDAL/Deezer use WebView2 auth + vault storage rather than v1.18's full API/Blowfish-CBC clients (`6b64e18`).
+- **Verification & deliverable:**
+  - `cargo check --locked --all-targets`: pass.
+  - `cargo clippy --locked --all-targets -- -D warnings`: pass (0 warnings).
+  - Tests: `994 passed, 1 failed, 37 ignored` on full run; fixed the single failure (`ui::palette::tests::sections_are_in_settings`) and re-verified `ui::palette::tests` (`7 passed, 0 failed`).
+  - `cargo build --release --locked`: pass (9m 31s).
+  - `ReChord-PC-v1.19.exe`: **69,947,392 bytes**, `25/12/2026 12:21:03`, FileVersion `1.19.0`, SHA-256 `A4B54980C3C592612C494A4878405C9AF51F0788D248F825BA6F87E2F93C6CCD`. `ReChord-PC-v1.16.exe`, `v1.17.exe`, and `v1.18.exe` retained untouched.
+  - Cleaned up untracked `ReChord-Desktop-main/`, deleted `refs/tmp/up-v400`, and pruned `target/debug` and `target/tmp` (`target/release` kept).
