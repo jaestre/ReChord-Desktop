@@ -3249,6 +3249,11 @@ impl Backend {
                 return Ok((Found::Saved(shared), None));
             }
         }
+        if crate::rechord_servers::is_server_id(video_id)
+            && let Some(shared) = crate::rechord_servers::open_server_stream(&self.http(), &self.data_dir, video_id, track).await?
+        {
+            return Ok((Found::Saved(shared), None));
+        }
         // With "play YouTube first" on, the addons are left to the background upgrade
         // instead of the play path — unless YouTube itself is turned off, in which case
         // pre-YouTube sources are the only way to play the track.

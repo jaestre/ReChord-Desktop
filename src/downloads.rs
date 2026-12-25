@@ -191,7 +191,20 @@ pub fn show_file(path: &Path) {
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
-        let _ = std::process::Command::new("explorer").raw_arg(format!("/select,\"{}\"", path.display())).spawn();
+        let abs = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+        let raw = abs.to_string_lossy();
+        let clean = raw.strip_prefix(r"\\?\").unwrap_or(&raw).replace('/', "\\");
+        let mut cmd = std::process::Command::new("explorer.exe");
+        if abs.is_file() {
+            cmd.raw_arg(format!("/select,\"{clean}\""));
+        } else if let Some(parent) = abs.parent().filter(|p| p.is_dir()) {
+            let pr = parent.to_string_lossy();
+            let pclean = pr.strip_prefix(r"\\?\").unwrap_or(&pr).replace('/', "\\");
+            cmd.raw_arg(format!("\"{pclean}\""));
+        } else {
+            cmd.raw_arg(format!("\"{clean}\""));
+        }
+        let _ = cmd.spawn();
     }
     // macOS: Finder reveals it.
     #[cfg(target_os = "macos")]

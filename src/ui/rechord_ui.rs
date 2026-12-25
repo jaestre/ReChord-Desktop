@@ -36,6 +36,8 @@ pub enum LibrarySourceTab {
     #[default]
     YouTube,
     Local,
+    Jellyfin,
+    Plex,
 }
 const TONEARM_PNG: &[u8] = include_bytes!("../../assets/quality/tonearm_flat.png");
 const FLANGES_PNG: &[u8] = include_bytes!("../../assets/quality/flanges_mechanism.png");
@@ -113,6 +115,8 @@ pub struct ReChordState {
     pub dsd_mode: DsdPlaybackMode,
     pub dsd_lpf_khz: u32,
     pub dsd_gain_db: i32,
+    pub wasapi_auto_shared_idle: bool,
+    pub wasapi_idle_released: bool,
     pub strict_lossless: bool,
     pub peq_mode: bool,
     pub peq_cfg: ParametricEqConfig,
@@ -138,6 +142,29 @@ pub struct ReChordState {
     pub addon_search_rx: Arc<Mutex<Option<(String, crate::rechord_addons::AddonSearchReport)>>>,
     pub addon_dl_busy: Option<String>,
     pub addon_dl_rx: Arc<Mutex<Option<Result<PathBuf, String>>>>,
+    // Wave 5: Native Jellyfin & Plex Media Server state
+    pub jf_url_input: String,
+    pub jf_user_input: String,
+    pub jf_pass_input: String,
+    pub jf_busy: bool,
+    pub jf_notice: String,
+    pub jf_auth_rx: Arc<Mutex<Option<Result<crate::rechord_servers::JellyfinVaultSession, String>>>>,
+    pub jf_tracks: Vec<crate::rechord_servers::ServerTrack>,
+    pub jf_loaded: bool,
+    pub jf_tracks_rx: Arc<Mutex<Option<Result<Vec<crate::rechord_servers::ServerTrack>, String>>>>,
+    pub plex_url_input: String,
+    pub plex_token_input: String,
+    pub plex_busy: bool,
+    pub plex_notice: String,
+    pub plex_auth_rx: Arc<Mutex<Option<Result<crate::rechord_servers::PlexVaultSession, String>>>>,
+    pub plex_tracks: Vec<crate::rechord_servers::ServerTrack>,
+    pub plex_loaded: bool,
+    pub plex_tracks_rx: Arc<Mutex<Option<Result<Vec<crate::rechord_servers::ServerTrack>, String>>>>,
+    pub server_filter: String,
+    pub server_search_last_q: String,
+    pub server_search_busy: bool,
+    pub server_search_results: Vec<crate::rechord_servers::ServerTrack>,
+    pub server_search_rx: Arc<Mutex<Option<(String, Vec<crate::rechord_servers::ServerTrack>)>>>,
 }
 
 impl Default for ReChordState {
@@ -177,6 +204,8 @@ impl Default for ReChordState {
             dsd_mode: DsdPlaybackMode::PcmFir,
             dsd_lpf_khz: 30,
             dsd_gain_db: 6,
+            wasapi_auto_shared_idle: false,
+            wasapi_idle_released: false,
             strict_lossless: false,
             peq_mode: false,
             peq_cfg: ParametricEqConfig::default(),
@@ -201,6 +230,28 @@ impl Default for ReChordState {
             addon_search_rx: Arc::new(Mutex::new(None)),
             addon_dl_busy: None,
             addon_dl_rx: Arc::new(Mutex::new(None)),
+            jf_url_input: String::new(),
+            jf_user_input: String::new(),
+            jf_pass_input: String::new(),
+            jf_busy: false,
+            jf_notice: String::new(),
+            jf_auth_rx: Arc::new(Mutex::new(None)),
+            jf_tracks: Vec::new(),
+            jf_loaded: false,
+            jf_tracks_rx: Arc::new(Mutex::new(None)),
+            plex_url_input: String::new(),
+            plex_token_input: String::new(),
+            plex_busy: false,
+            plex_notice: String::new(),
+            plex_auth_rx: Arc::new(Mutex::new(None)),
+            plex_tracks: Vec::new(),
+            plex_loaded: false,
+            plex_tracks_rx: Arc::new(Mutex::new(None)),
+            server_filter: String::new(),
+            server_search_last_q: String::new(),
+            server_search_busy: false,
+            server_search_results: Vec::new(),
+            server_search_rx: Arc::new(Mutex::new(None)),
         }
     }
 }
@@ -266,6 +317,9 @@ impl ReChordState {
         if let Some(v) = get("rechord_peq_mode") {
             s.peq_mode = v == "1";
         }
+        if let Some(v) = get("rechord_wasapi_auto_shared_idle") {
+            s.wasapi_auto_shared_idle = v == "1";
+        }
         let q_signed = crate::vault::get("rechord_qobuz", data_dir).is_some();
         let t_signed = crate::vault::get("rechord_tidal", data_dir).is_some();
         let d_signed = crate::vault::get("rechord_deezer", data_dir).is_some();
@@ -307,6 +361,7 @@ impl ReChordState {
         storage.set_string("rechord_queue_autofill", af.to_owned());
         storage.set_string("rechord_strict_lossless", b(self.strict_lossless));
         storage.set_string("rechord_peq_mode", b(self.peq_mode));
+        storage.set_string("rechord_wasapi_auto_shared_idle", b(self.wasapi_auto_shared_idle));
         storage.set_string("rechord_qobuz_enabled", b(self.qobuz_enabled));
         storage.set_string("rechord_tidal_enabled", b(self.tidal_enabled));
         storage.set_string("rechord_deezer_enabled", b(self.deezer_enabled));
@@ -1115,12 +1170,7 @@ pub fn modals(app: &mut App, ctx: &egui::Context) {
         match res {
             Ok(path) => {
                 app.toast(format!("Exported 15s clip: {}", path.file_name().and_then(|s| s.to_str()).unwrap_or("clip.mp4")));
-                #[cfg(windows)]
-                {
-                    let _ = std::process::Command::new("explorer.exe")
-                        .arg(format!("/select,{}", path.display()))
-                        .spawn();
-                }
+                crate::downloads::show_file(&path);
             }
             Err(e) => app.toast(format!("15s clip export failed: {e}")),
         }
@@ -1179,9 +1229,21 @@ pub fn modals(app: &mut App, ctx: &egui::Context) {
                                 accent,
                                 app.rechord.speaker_custom_rgb,
                             );
+                            let badge_txt = if photo && face.supports_photorealistic() {
+                                format!("{} · Photorealistic", face.label())
+                            } else {
+                                face.label().to_owned()
+                            };
+                            let text_sprites = crate::video_clip::PreRenderedTextSprites {
+                                badge_img: crate::video_clip::rasterize_text_sprite(ui.ctx(), &badge_txt, theme::semibold(28.0), 420.0, Color32::WHITE),
+                                title_img: crate::video_clip::rasterize_text_sprite(ui.ctx(), &track.title, theme::bold(52.0), 920.0, Color32::WHITE),
+                                artist_img: crate::video_clip::rasterize_text_sprite(ui.ctx(), &track.artist_line(), theme::regular(34.0), 920.0, Color32::from_white_alpha(220)),
+                                brand_img: crate::video_clip::rasterize_text_sprite(ui.ctx(), "ReChord", theme::bold(34.0), 260.0, Color32::from_white_alpha(230)),
+                            };
                             let spec = crate::video_clip::StoryClipSpec {
                                 source_audio: src_path,
                                 cover_path: crate::local::cover_file(&track.id),
+                                cover_url: track.thumbs.last().map(|t| t.url.clone()),
                                 output_dir: crate::downloads::folder(),
                                 start_secs: app.rechord.share_start_secs as f64,
                                 face,
@@ -1192,9 +1254,11 @@ pub fn modals(app: &mut App, ctx: &egui::Context) {
                                 cassette_brown_tape: app.rechord.cassette_brown_tape,
                                 speaker_finish: app.rechord.face_config.speaker_cone_finish_index,
                                 speaker_base_rgb: speaker_base,
+                                speaker_color_mode: app.rechord.speaker_color_mode,
                                 title: track.title.clone(),
                                 artist: track.artist_line(),
                                 accent_rgb: [accent.r(), accent.g(), accent.b()],
+                                text_sprites,
                             };
                             app.rechord.share_busy = true;
                             let slot = app.rechord.share_status.clone();
@@ -1284,12 +1348,322 @@ pub fn native_addons_settings(app: &mut App, ui: &mut Ui) {
                     }
                 });
             }
-            if !app.rechord.addon_notice.is_empty() {
+            // Sign-in/out notifications are delivered via auto-dismissing toasts (never lingering in Settings!).
+        },
+    );
+}
+
+/// Settings › Music sources: Native Jellyfin (ReChord Android parity) & Plex Media Server setup.
+pub fn media_servers_settings(app: &mut App, ui: &mut Ui) {
+    if let Some(res) = app.rechord.jf_auth_rx.lock().unwrap().take() {
+        app.rechord.jf_busy = false;
+        match res {
+            Ok(sess) => {
+                crate::rechord_servers::save_jellyfin_session(app.backend.data_dir(), &sess);
+                app.rechord.jf_pass_input.clear();
+                app.rechord.jf_loaded = false;
+                app.rechord.jf_notice = format!("Connected to {} as {}.", sess.server_name, sess.username);
+                app.toast(app.rechord.jf_notice.clone());
+            }
+            Err(e) => app.rechord.jf_notice = e,
+        }
+    }
+    if let Some(res) = app.rechord.plex_auth_rx.lock().unwrap().take() {
+        app.rechord.plex_busy = false;
+        match res {
+            Ok(sess) => {
+                crate::rechord_servers::save_plex_session(app.backend.data_dir(), &sess);
+                app.rechord.plex_token_input.clear();
+                app.rechord.plex_loaded = false;
+                app.rechord.plex_notice = format!("Connected to Plex server {}.", sess.server_name);
+                app.toast(app.rechord.plex_notice.clone());
+            }
+            Err(e) => app.rechord.plex_notice = e,
+        }
+    }
+
+    pages::settings_section(
+        ui,
+        "Media Servers (Jellyfin & Plex)",
+        None,
+        Some("Stream your self-hosted Jellyfin or Plex lossless/Hi-Res music libraries directly through ReChord's Shared, WASAPI Exclusive, and ASIO Bit-Perfect pipeline."),
+        |ui| {
+            let jf_sess = crate::rechord_servers::load_jellyfin_session(app.backend.data_dir());
+            let jf_sub = jf_sess
+                .as_ref()
+                .map(|s| format!("Connected to {} ({}) as {}", s.server_name, s.server_url, s.username))
+                .unwrap_or_else(|| "Not connected · Enter server URL, username & password below".to_owned());
+            pages::setting_row(ui, "Jellyfin", Some(&jf_sub), |ui| {
+                if jf_sess.is_some() {
+                    if widgets::pill(ui, "Disconnect", None, false).clicked() {
+                        crate::rechord_servers::delete_jellyfin_session(app.backend.data_dir());
+                        app.rechord.jf_tracks.clear();
+                        app.rechord.jf_loaded = false;
+                        app.rechord.jf_notice = "Jellyfin disconnected.".into();
+                    }
+                } else if app.rechord.jf_busy {
+                    ui.spinner();
+                } else if widgets::pill(ui, "Connect", None, true).clicked() {
+                    app.rechord.jf_busy = true;
+                    app.rechord.jf_notice.clear();
+                    let http = app.backend.http();
+                    let url = app.rechord.jf_url_input.clone();
+                    let user = app.rechord.jf_user_input.clone();
+                    let pass = app.rechord.jf_pass_input.clone();
+                    let slot = app.rechord.jf_auth_rx.clone();
+                    let ctx = ui.ctx().clone();
+                    app.backend.spawn(async move {
+                        let res = crate::rechord_servers::jellyfin_sign_in(&http, &url, &user, &pass).await;
+                        *slot.lock().unwrap() = Some(res);
+                        ctx.request_repaint();
+                    });
+                }
+            });
+            if jf_sess.is_none() && !pages::filtering() {
+                ui.add_space(4.0);
+                ui.horizontal_wrapped(|ui| {
+                    ui.add(egui::TextEdit::singleline(&mut app.rechord.jf_url_input).hint_text("http://192.168.1.10:8096").desired_width(220.0));
+                    ui.add(egui::TextEdit::singleline(&mut app.rechord.jf_user_input).hint_text("Username").desired_width(130.0));
+                    ui.add(egui::TextEdit::singleline(&mut app.rechord.jf_pass_input).password(true).hint_text("Password").desired_width(130.0));
+                });
                 ui.add_space(6.0);
-                ui.label(RichText::new(&app.rechord.addon_notice).size(12.0).color(app.accent_color()));
+            }
+            if !pages::filtering() && !app.rechord.jf_notice.is_empty() {
+                ui.label(RichText::new(&app.rechord.jf_notice).size(12.0).color(app.accent_color()));
+                ui.add_space(4.0);
+            }
+
+            pages::divider(ui);
+
+            let plex_sess = crate::rechord_servers::load_plex_session(app.backend.data_dir());
+            let plex_sub = plex_sess
+                .as_ref()
+                .map(|s| format!("Connected to {} ({})", s.server_name, s.server_url))
+                .unwrap_or_else(|| "Not connected · Enter Plex server URL & X-Plex-Token below".to_owned());
+            pages::setting_row(ui, "Plex Media Server", Some(&plex_sub), |ui| {
+                if plex_sess.is_some() {
+                    if widgets::pill(ui, "Disconnect", None, false).clicked() {
+                        crate::rechord_servers::delete_plex_session(app.backend.data_dir());
+                        app.rechord.plex_tracks.clear();
+                        app.rechord.plex_loaded = false;
+                        app.rechord.plex_notice = "Plex disconnected.".into();
+                    }
+                } else if app.rechord.plex_busy {
+                    ui.spinner();
+                } else if widgets::pill(ui, "Connect", None, true).clicked() {
+                    app.rechord.plex_busy = true;
+                    app.rechord.plex_notice.clear();
+                    let http = app.backend.http();
+                    let url = app.rechord.plex_url_input.clone();
+                    let tok = app.rechord.plex_token_input.clone();
+                    let slot = app.rechord.plex_auth_rx.clone();
+                    let ctx = ui.ctx().clone();
+                    app.backend.spawn(async move {
+                        let res = crate::rechord_servers::plex_connect(&http, &url, &tok).await;
+                        *slot.lock().unwrap() = Some(res);
+                        ctx.request_repaint();
+                    });
+                }
+            });
+            if plex_sess.is_none() && !pages::filtering() {
+                ui.add_space(4.0);
+                ui.horizontal_wrapped(|ui| {
+                    ui.add(egui::TextEdit::singleline(&mut app.rechord.plex_url_input).hint_text("http://192.168.1.10:32400").desired_width(240.0));
+                    ui.add(egui::TextEdit::singleline(&mut app.rechord.plex_token_input).password(true).hint_text("X-Plex-Token").desired_width(220.0));
+                });
+                ui.add_space(6.0);
+            }
+            if !pages::filtering() && !app.rechord.plex_notice.is_empty() {
+                ui.label(RichText::new(&app.rechord.plex_notice).size(12.0).color(app.accent_color()));
+                ui.add_space(4.0);
             }
         },
     );
+}
+
+/// Renders the Jellyfin or Plex track library browser directly inside Library!
+pub fn server_library_body(app: &mut App, ui: &mut Ui, is_jellyfin: bool) {
+    if let Some(res) = app.rechord.jf_tracks_rx.lock().unwrap().take() {
+        app.rechord.jf_busy = false;
+        app.rechord.jf_loaded = true;
+        match res {
+            Ok(v) => app.rechord.jf_tracks = v,
+            Err(e) => app.rechord.jf_notice = e,
+        }
+    }
+    if let Some(res) = app.rechord.plex_tracks_rx.lock().unwrap().take() {
+        app.rechord.plex_busy = false;
+        app.rechord.plex_loaded = true;
+        match res {
+            Ok(v) => app.rechord.plex_tracks = v,
+            Err(e) => app.rechord.plex_notice = e,
+        }
+    }
+
+    let name = if is_jellyfin { "Jellyfin" } else { "Plex" };
+    let connected = if is_jellyfin {
+        crate::rechord_servers::load_jellyfin_session(app.backend.data_dir()).is_some()
+    } else {
+        crate::rechord_servers::load_plex_session(app.backend.data_dir()).is_some()
+    };
+
+    if !connected {
+        ui.label(RichText::new(format!("{name} is not connected yet.")).font(theme::semibold(15.0)).color(theme::text()));
+        ui.add_space(6.0);
+        ui.label(RichText::new(format!("Connect your {name} server under Settings › Music sources to browse and stream your personal music library.")).color(theme::text_dim()));
+        ui.add_space(10.0);
+        if widgets::pill(ui, &format!("Configure {name} in Settings"), Some(theme::icon::SETTINGS), true).clicked() {
+            app.settings_open = true;
+            pages::settings_open(app, pages::SettingsTab::Sources);
+        }
+        return;
+    }
+
+    let need_load = if is_jellyfin {
+        !app.rechord.jf_loaded && !app.rechord.jf_busy
+    } else {
+        !app.rechord.plex_loaded && !app.rechord.plex_busy
+    };
+    if need_load {
+        trigger_server_library_refresh(app, ui.ctx(), is_jellyfin);
+    }
+
+    let busy = if is_jellyfin { app.rechord.jf_busy } else { app.rechord.plex_busy };
+    let count = if is_jellyfin { app.rechord.jf_tracks.len() } else { app.rechord.plex_tracks.len() };
+    ui.horizontal(|ui| {
+        ui.label(RichText::new(format!("{name} Library ({count} tracks)")).font(theme::bold(16.0)).color(theme::text()));
+        if busy {
+            ui.add_space(8.0);
+            ui.spinner();
+        } else if widgets::pill(ui, "Refresh", None, false).clicked() {
+            trigger_server_library_refresh(app, ui.ctx(), is_jellyfin);
+        }
+    });
+    ui.add_space(8.0);
+    ui.horizontal(|ui| {
+        ui.label(RichText::new("Filter:").color(theme::text_dim()));
+        ui.add(egui::TextEdit::singleline(&mut app.rechord.server_filter).hint_text("Filter tracks, artists, albums…").desired_width(280.0));
+    });
+    ui.add_space(8.0);
+
+    let fl = app.rechord.server_filter.trim().to_ascii_lowercase();
+    let list: Vec<crate::rechord_servers::ServerTrack> = if is_jellyfin { &app.rechord.jf_tracks } else { &app.rechord.plex_tracks }
+        .iter()
+        .filter(|st| {
+            fl.is_empty()
+                || st.track.title.to_ascii_lowercase().contains(&fl)
+                || st.track.artist_line().to_ascii_lowercase().contains(&fl)
+                || st.track.album.as_ref().is_some_and(|a| a.name.to_ascii_lowercase().contains(&fl))
+        })
+        .cloned()
+        .collect();
+    render_server_track_rows(app, ui, &list);
+}
+
+fn trigger_server_library_refresh(app: &mut App, ctx: &egui::Context, is_jellyfin: bool) {
+    let http = app.backend.http();
+    let data_dir = app.backend.data_dir().to_path_buf();
+    let ctx_c = ctx.clone();
+    if is_jellyfin {
+        app.rechord.jf_busy = true;
+        let slot = app.rechord.jf_tracks_rx.clone();
+        app.backend.spawn(async move {
+            let res = match crate::rechord_servers::load_jellyfin_session(&data_dir) {
+                Some(s) => crate::rechord_servers::jellyfin_list_tracks(&http, &s, None).await,
+                None => Err("Jellyfin not connected.".into()),
+            };
+            *slot.lock().unwrap() = Some(res);
+            ctx_c.request_repaint();
+        });
+    } else {
+        app.rechord.plex_busy = true;
+        let slot = app.rechord.plex_tracks_rx.clone();
+        app.backend.spawn(async move {
+            let res = match crate::rechord_servers::load_plex_session(&data_dir) {
+                Some(s) => crate::rechord_servers::plex_list_tracks(&http, &s, None).await,
+                None => Err("Plex not connected.".into()),
+            };
+            *slot.lock().unwrap() = Some(res);
+            ctx_c.request_repaint();
+        });
+    }
+}
+
+/// Renders Jellyfin & Plex Search tab results inside `pages::search()`.
+pub fn server_search_body(app: &mut App, ui: &mut Ui, query: &str) {
+    if let Some((sq, items)) = app.rechord.server_search_rx.lock().unwrap().take() {
+        app.rechord.server_search_busy = false;
+        app.rechord.server_search_last_q = sq;
+        app.rechord.server_search_results = items;
+    }
+    let jf = crate::rechord_servers::load_jellyfin_session(app.backend.data_dir());
+    let pl = crate::rechord_servers::load_plex_session(app.backend.data_dir());
+    if jf.is_none() && pl.is_none() {
+        ui.add_space(12.0);
+        ui.label(RichText::new("Connect Jellyfin or Plex under Settings › Music sources to search your personal media servers.").color(theme::text_dim()));
+        return;
+    }
+    if app.rechord.server_search_last_q != query && !app.rechord.server_search_busy {
+        app.rechord.server_search_busy = true;
+        app.rechord.server_search_last_q = query.to_owned();
+        let http = app.backend.http();
+        let q_owned = query.to_owned();
+        let slot = app.rechord.server_search_rx.clone();
+        let ctx = ui.ctx().clone();
+        app.backend.spawn(async move {
+            let mut all = Vec::new();
+            if let Some(s) = jf
+                && let Ok(v) = crate::rechord_servers::jellyfin_list_tracks(&http, &s, Some(&q_owned)).await
+            {
+                all.extend(v);
+            }
+            if let Some(s) = pl
+                && let Ok(v) = crate::rechord_servers::plex_list_tracks(&http, &s, Some(&q_owned)).await
+            {
+                all.extend(v);
+            }
+            *slot.lock().unwrap() = Some((q_owned, all));
+            ctx.request_repaint();
+        });
+    }
+    ui.add_space(12.0);
+    ui.horizontal(|ui| {
+        ui.label(RichText::new(format!("Media Servers ({} matches)", app.rechord.server_search_results.len())).font(theme::bold(16.0)).color(theme::text()));
+        if app.rechord.server_search_busy {
+            ui.add_space(8.0);
+            ui.spinner();
+        }
+    });
+    ui.add_space(8.0);
+    let results = app.rechord.server_search_results.clone();
+    render_server_track_rows(app, ui, &results);
+}
+
+fn render_server_track_rows(app: &mut App, ui: &mut Ui, list: &[crate::rechord_servers::ServerTrack]) {
+    if list.is_empty() {
+        ui.label(RichText::new("No matching tracks found.").color(theme::text_dim()));
+        return;
+    }
+    let all_tracks: Vec<Track> = list.iter().map(|s| s.track.clone()).collect();
+    for (idx, st) in list.iter().enumerate().take(400) {
+        let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 52.0), Sense::click());
+        ui.painter().rect_filled(rect, CornerRadius::same(8), if resp.hovered() { theme::glass(0.11) } else { theme::glass(0.03) });
+        let art = Rect::from_min_size(pos2(rect.left() + 8.0, rect.top() + 6.0), vec2(40.0, 40.0));
+        widgets::paint_cover(ui, art, &st.track.thumbs, 6.0, 1.0);
+        ui.painter().text(pos2(art.right() + 12.0, rect.top() + 10.0), Align2::LEFT_TOP, &st.track.title, theme::semibold(13.5), theme::text());
+        let src_tag = if st.track.id.starts_with(crate::rechord_servers::JELLYFIN_PREFIX) { "Jellyfin" } else { "Plex" };
+        let sub = format!("{} · {} · {}", st.track.artist_line(), src_tag, st.codec);
+        ui.painter().text(pos2(art.right() + 12.0, rect.top() + 29.0), Align2::LEFT_TOP, sub, theme::regular(11.5), theme::text_dim());
+        let stkr = crate::rechord_phase1::classify_format_sticker(&st.codec, st.sample_rate_hz, st.bit_depth);
+        paint_format_sticker(ui, Rect::from_center_size(pos2(rect.right() - 82.0, rect.center().y), vec2(36.0, 24.0)), stkr);
+        if let Some(d) = st.track.duration {
+            ui.painter().text(pos2(rect.right() - 14.0, rect.center().y), Align2::RIGHT_CENTER, format!("{}:{:02}", d / 60, d % 60), theme::regular(12.0), theme::text_dim());
+        }
+        if resp.clicked() {
+            app.actions.push(Action::Play(all_tracks.clone(), idx));
+        }
+        ui.add_space(3.0);
+    }
 }
 
 /// Parametric EQ UI rendered inside Settings › Playback › Equalizer (preserves BitChord's 10-band EQ!).

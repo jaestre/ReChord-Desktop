@@ -457,8 +457,9 @@ fn body(app: &mut App, ui: &mut Ui, now: f64, flight: Option<Flight>) {
     // Artwork alone: centered.
     let col_art = Rect::from_center_size(content.center(), vec2(content.width().min(content.height() * 0.9), content.height()));
     let slide = 72.0;
-    let custom_face_active = app.rechord.active_face != crate::rechord_phase1::PlaybackFace::Poster;
-    let mut rail_anchor_x = (col_art.right() + 30.0).min(area.right() - 32.0);
+    // Proportional UI scaling so buttons look balanced at 1080p, 1440p, and 4K!
+    let ui_scale = (content.height() / 760.0).clamp(0.88, 1.65);
+    let mut rail_anchor_x = (col_art.right() + 34.0 * ui_scale).min(area.right() - 36.0 * ui_scale);
     let right = if lyrics_only {
         // No cover column next to the panel: the artwork fades in from the left as the panel leaves.
         let px = (art_side(cs, col_art) * ppp) as u32;
@@ -472,14 +473,13 @@ fn body(app: &mut App, ui: &mut Ui, now: f64, flight: Option<Flight>) {
         }
         if beside_cover { Rect::from_min_max(pos2(content.left() + content.width() * 0.46, content.top()), content.max) } else { content }
     } else {
-        // Cap Play Queue drawer to <=34% width (320..420 pt) so Vinyl/Tape/Speaker stay full-sized
-        // and reserve an explicit 60 pt slot for the vertical side rail strictly LEFT of the panel (W4-11)!
-        let rail_reserve = if custom_face_active { 60.0 } else { 0.0 };
+        // Reserve a proportionally scaled vertical side-rail slot beside ALL 4 faces (Poster, Vinyl, Tape, Speaker)!
+        let rail_reserve = (64.0 * ui_scale).round();
         let col_w = if panel_tab == NpTab::UpNext {
             let queue_w = (content.width() * 0.34).clamp(320.0, 420.0);
             (content.width() - queue_w - 28.0 - rail_reserve).max(content.width() * 0.56)
         } else {
-            let frac = if cs.layout == Layout::CoverHero || custom_face_active { 0.50 } else { 0.42 };
+            let frac = if cs.layout == Layout::CoverHero { 0.50 } else { 0.48 };
             (content.width() * frac - rail_reserve * 0.5).max(320.0)
         };
         let col_panel = if cs.side == Side::Right {
@@ -489,9 +489,9 @@ fn body(app: &mut App, ui: &mut Ui, now: f64, flight: Option<Flight>) {
         };
         let col = Rect::from_min_max(col_art.min.lerp(col_panel.min, glide), col_art.max.lerp(col_panel.max, glide));
         rail_anchor_x = if cs.side == Side::Right {
-            (col.left() - 28.0).max(area.left() + 28.0)
+            (col.left() - 32.0 * ui_scale).max(area.left() + 32.0 * ui_scale)
         } else {
-            (col.right() + 28.0).min(area.right() - 28.0)
+            (col.right() + 32.0 * ui_scale).min(area.right() - 32.0 * ui_scale)
         };
         let px = (art_side(cs, col_art).max(art_side(cs, col_panel)) * ppp) as u32;
         cover_column(app, ui, col, &track, &heard, no_lyrics, now, px, flight);
@@ -522,8 +522,8 @@ fn body(app: &mut App, ui: &mut Ui, now: f64, flight: Option<Flight>) {
             }
             let rise = if panel_tab == tab { 18.0 * (1.0 - vis) } else { 0.0 };
             let mut r = rect.translate(vec2(0.0, rise));
-            // Reserve 54 pt at bottom so the corner buttons never cover the last Play Queue row or lyric line (W4-11, W4-15).
-            r.max.y = (r.max.y - 54.0).max(r.min.y + 80.0);
+            // Keep a clean bottom margin inside the side panel.
+            r.max.y = (r.max.y - 16.0).max(r.min.y + 80.0);
             if tab == NpTab::UpNext && r.right() >= content.right() - 0.5 {
                 r.max.x = full.right() - super::titlebar::edge_inset();
             }
@@ -538,89 +538,16 @@ fn body(app: &mut App, ui: &mut Ui, now: f64, flight: Option<Flight>) {
         }
     }
 
-    // Corner toggles, both bottom-right: up next in the corner, lyrics beside it. Each
-    // lights up while its panel is the one showing; clicking the lit one returns to the
-    // artwork alone — the same trip the ⋯ menu's rows and the L/Q keys make.
-    let accent = app.accent_color();
-    let ink = |h: f32| theme::lerp_color(theme::text_dim(), theme::text(), h);
-    let corner = |ui: &mut Ui, center: Pos2, key: &str, name: &str| -> egui::Response {
-        let r = Rect::from_center_size(center, Vec2::splat(34.0));
-        let resp = ui.interact(r, egui::Id::unique(("np-corner", key)), Sense::click());
-        named(resp, name).on_hover_text(name).on_hover_cursor(egui::CursorIcon::PointingHand)
-    };
-    // Render v1.18's 8-button vertical glass side rail ONLY on custom faces (Vinyl, Tape Reel, Speaker)
-    // and strictly beside the player face — never overlapping Play Queue or Lyrics (W4-3, W4-10, W4-11).
-    let show_rail = !narrow && custom_face_active && !app.rechord.show_customize_modal && !app.rechord.show_share_clip_modal && !lyrics_only;
+    // Render v1.18's proportionally scaled 8-button vertical glass side rail across ALL 4 faces
+    // (Poster, Vinyl, Tape Reel, Speaker) — strictly beside the hero stage, with ZERO redundant
+    // lower-right corner buttons in fullscreen Now Playing!
+    let show_rail = !narrow && !app.rechord.show_customize_modal && !app.rechord.show_share_clip_modal && !lyrics_only;
     if show_rail {
-        let rail_y = (content.top() + (content.height() - 180.0) * 0.5).clamp(content.top() + 190.0, content.bottom() - 220.0);
-        let rail_bounds = super::rechord_faces::paint_now_playing_side_rail(app, ui, rail_anchor_x, rail_y, &heard, playing(app));
+        let rail_y = (content.top() + (content.height() - 180.0) * 0.5).clamp(content.top() + 190.0 * ui_scale, content.bottom() - 220.0);
+        let rail_bounds = super::rechord_faces::paint_now_playing_side_rail(app, ui, rail_anchor_x, rail_y, &heard, playing(app), ui_scale);
         ui.ctx().data_mut(|d| d.insert_temp(egui::Id::new("np_rail_bounds"), rail_bounds));
     } else {
         ui.ctx().data_mut(|d| d.insert_temp(egui::Id::new("np_rail_bounds"), Rect::NOTHING));
-    }
-
-    // Side-by-side Karaoke Stage toggle (#5) beside the face button
-    let kr_tip = if app.rechord.karaoke_stage_mode {
-        "Karaoke Stage: ON (Click to restore standard lyrics layout)"
-    } else {
-        "Karaoke Stage: Show active player face beside synced lyrics"
-    };
-    let kr = corner(ui, pos2(area.right() - 152.0, area.bottom() - 20.0), "karaoke-stage", kr_tip);
-    let kh = theme::anim_bool(ui.ctx(), kr.id.with("h"), kr.hovered(), 0.15);
-    let k_on = app.rechord.karaoke_stage_mode;
-    ui.painter().circle_filled(kr.rect.center(), 17.0, theme::glass(0.09 + 0.07 * kh));
-    ui.painter().text(
-        kr.rect.center(),
-        egui::Align2::CENTER_CENTER,
-        theme::icon::MIC_VOCAL.to_string(),
-        theme::icon_font(15.5),
-        if k_on { accent } else { ink(kh) },
-    );
-    if kr.clicked() {
-        app.rechord.karaoke_stage_mode = !app.rechord.karaoke_stage_mode;
-        if app.rechord.karaoke_stage_mode && !no_lyrics {
-            app.np_tab = NpTab::Lyrics;
-        }
-    }
-
-    // Reliable 4-layout face cycler (Left-click cycles; Right-click opens Appearance modal directly) (#9).
-    let face_rect = Rect::from_center_size(pos2(area.right() - 108.0, area.bottom() - 20.0), Vec2::splat(34.0));
-    let fr = ui.interact(face_rect, egui::Id::new("np-face-cycle-btn"), Sense::click());
-    let fr_right = fr.clicked_by(egui::PointerButton::Secondary) || fr.secondary_clicked();
-    let fr_left = fr.clicked_by(egui::PointerButton::Primary);
-    let face_tip = format!("Player Face: {} (Left-click: cycle · Right-click: customize)", app.rechord.active_face.label());
-    let fr = named(fr, &face_tip).on_hover_text(face_tip).on_hover_cursor(egui::CursorIcon::PointingHand);
-    let fh = theme::anim_bool(ui.ctx(), fr.id.with("h"), fr.hovered(), 0.15);
-    let face_on = app.rechord.active_face != crate::rechord_phase1::PlaybackFace::Poster;
-    ui.painter().circle_filled(fr.rect.center(), 17.0, theme::glass(0.09 + 0.07 * fh));
-    ui.painter().text(
-        fr.rect.center(),
-        egui::Align2::CENTER_CENTER,
-        theme::icon::DISC_3.to_string(),
-        theme::icon_font(16.0),
-        if face_on { accent } else { ink(fh) },
-    );
-    if fr_right {
-        egui::Popup::close_all(ui.ctx());
-        super::rechord_faces::open_appearance_for_active_face(app);
-    } else if fr_left {
-        app.rechord.active_face = app.rechord.active_face.cycle_next();
-    }
-    let r = corner(ui, pos2(area.right() - 64.0, area.bottom() - 20.0), "lyrics", tr!("settings-lyrics"));
-    let h = theme::anim_bool(ui.ctx(), r.id.with("h"), r.hovered(), 0.15);
-    let on = app.np_tab == NpTab::Lyrics && !no_lyrics;
-    ui.painter().circle_filled(r.rect.center(), 17.0, theme::glass(0.09 + 0.07 * h));
-    glyphs::draw(ui, r.rect.center(), 18.0, if on { glyphs::LYRICS } else { glyphs::LYRICS_OFF }, if on { accent } else { ink(h) });
-    if r.clicked() {
-        app.np_tab = if on { NpTab::Art } else { NpTab::Lyrics };
-    }
-    let r = corner(ui, pos2(area.right() - 20.0, area.bottom() - 20.0), "queue", tr!("ui-up-next"));
-    let h = theme::anim_bool(ui.ctx(), r.id.with("h"), r.hovered(), 0.15);
-    let on = app.np_tab == NpTab::UpNext;
-    ui.painter().circle_filled(r.rect.center(), 17.0, theme::glass(0.09 + 0.07 * h));
-    glyphs::draw(ui, r.rect.center(), 18.0, glyphs::QUEUE, if on { accent } else { ink(h) });
-    if r.clicked() {
-        app.np_tab = if on { NpTab::Art } else { NpTab::UpNext };
     }
 
     edge_volume(app, ui, full, content);
@@ -1351,7 +1278,7 @@ fn cover_column(app: &mut App, ui: &mut Ui, col: Rect, track: &crate::model::Tra
         drawn
     };
     let (face_drawn, speaker_seek) = if !flying {
-        super::rechord_faces::paint_now_playing_face(app, ui, hero_stage, track, playing(app), stage_frac, px)
+        super::rechord_faces::paint_now_playing_face(app, ui, hero_stage, track, playing(app), stage_frac, stage_pos, stage_total, px)
     } else {
         (false, None)
     };
@@ -1498,48 +1425,63 @@ fn cover_column(app: &mut App, ui: &mut Ui, col: Rect, track: &crate::model::Tra
         None => status.position_smooth().as_secs_f32(),
     };
     let pos = app.seek_drag.unwrap_or(smooth).min(total.max(0.0));
-    let hit = Rect::from_min_size(pos2(x0, info_y + 55.0), vec2(w, 16.0));
-    // Held for the handoff's first half: its last stretch is where the pointer is,
-    // and seeking the queue's song from here would cut the mix.
-    let sresp = ui.interact(hit, ui.scope_id().with("np-seek"), if held { Sense::hover() } else { Sense::click_and_drag() });
-    let sresp = if total > 0.0 && !held { sresp.on_hover_cursor(egui::CursorIcon::PointingHand) } else { sresp };
-    sresp.widget_info(|| egui::WidgetInfo::slider(total > 0.0 && !held, pos as f64, tr!("ui-seek")));
-    app.seek_wheel.hover(&sresp);
-    let focus = theme::anim_bool(ui.ctx(), "np-seek-h", total > 0.0 && !held && (sresp.hovered() || sresp.dragged()), 0.18);
-    let thick = 4.0 + 4.0 * focus;
-    let bar = Rect::from_min_max(pos2(x0, hit.center().y - thick / 2.0), pos2(x0 + w, hit.center().y + thick / 2.0));
-    ui.painter().rect_filled(bar, thick / 2.0, Color32::from_white_alpha(38));
-    // Automix: the handoff window tints to the song's colour with its start ticked, so
-    // the blend has a place it visibly begins at.
-    if mix > 0.5 {
-        let edge = x0 + w * ((total - mix) / total);
-        let band = Rect::from_min_max(pos2(edge, bar.top()), bar.max);
-        ui.painter().rect_filled(band, thick / 2.0, theme::with_alpha(app.accent_color(), 0.32));
-        let tick = Rect::from_min_size(pos2(edge - 1.0, bar.top()), vec2(2.0, thick));
-        ui.painter().rect_filled(tick, 1.0, theme::with_alpha(app.accent_color(), 0.9));
-    }
-    let frac = if total > 0.0 { (pos / total).clamp(0.0, 1.0) } else { 0.0 };
-    if frac > 0.0 {
-        let fill = theme::lerp_color(Color32::from_white_alpha(163), Color32::from_white_alpha(240), focus);
-        ui.painter().rect_filled(Rect::from_min_size(bar.min, vec2(bar.width() * frac, thick)), thick / 2.0, fill);
-    }
-    let at = |p: egui::Pos2| (((p.x - x0) / w.max(1.0)).clamp(0.0, 1.0) * total).max(0.0);
-    let tc = theme::with_alpha(Color32::WHITE, 0.62);
-    let g = widgets::time_galley(ui, &super::fmt_time(pos as u32), theme::semibold(11.0), tc);
-    ui.painter().galley(pos2(x0, hit.bottom() + 2.0), g, tc);
-    let g = widgets::time_galley(ui, &super::fmt_end(pos, total, app.time_left), theme::semibold(11.0), tc);
-    let tat = pos2(x0 + w - g.size().x, hit.bottom() + 2.0);
-    if total > 0.0 {
-        // Wide as the time left gets (the whole song), so a second click lands on it too.
-        let tw = widgets::time_galley(ui, &super::fmt_end(0.0, total, true), theme::semibold(11.0), tc).size().x;
-        let hit_r = Rect::from_min_max(pos2(x0 + w - tw, tat.y), pos2(x0 + w, tat.y + g.size().y));
-        let mut left = app.time_left;
-        widgets::time_toggle(ui, hit_r, tat, g, [tc, Color32::WHITE], &mut left);
-        app.time_left = left;
+    // The linear track status/seek bar is EXCLUSIVE to Poster mode (Vinyl/Tape/Speaker use
+    // their own tactile controls and inner-bezel ring!).
+    let ui_scale = (col.height() / 760.0).clamp(0.88, 1.65);
+    let badge_y = if !custom_face {
+        let hit = Rect::from_min_size(pos2(x0, info_y + 52.0), vec2(w, 16.0));
+        let sresp = ui.interact(hit, ui.scope_id().with("np-seek"), if held { Sense::hover() } else { Sense::click_and_drag() });
+        let sresp = if total > 0.0 && !held { sresp.on_hover_cursor(egui::CursorIcon::PointingHand) } else { sresp };
+        sresp.widget_info(|| egui::WidgetInfo::slider(total > 0.0 && !held, pos as f64, tr!("ui-seek")));
+        app.seek_wheel.hover(&sresp);
+        let focus = theme::anim_bool(ui.ctx(), "np-seek-h", total > 0.0 && !held && (sresp.hovered() || sresp.dragged()), 0.18);
+        let thick = 4.0 + 4.0 * focus;
+        let bar = Rect::from_min_max(pos2(x0, hit.center().y - thick / 2.0), pos2(x0 + w, hit.center().y + thick / 2.0));
+        ui.painter().rect_filled(bar, thick / 2.0, Color32::from_white_alpha(38));
+        if mix > 0.5 {
+            let edge = x0 + w * ((total - mix) / total);
+            let band = Rect::from_min_max(pos2(edge, bar.top()), bar.max);
+            ui.painter().rect_filled(band, thick / 2.0, theme::with_alpha(app.accent_color(), 0.32));
+            let tick = Rect::from_min_size(pos2(edge - 1.0, bar.top()), vec2(2.0, thick));
+            ui.painter().rect_filled(tick, 1.0, theme::with_alpha(app.accent_color(), 0.9));
+        }
+        let frac = if total > 0.0 { (pos / total).clamp(0.0, 1.0) } else { 0.0 };
+        if frac > 0.0 {
+            let fill = theme::lerp_color(Color32::from_white_alpha(163), Color32::from_white_alpha(240), focus);
+            ui.painter().rect_filled(Rect::from_min_size(bar.min, vec2(bar.width() * frac, thick)), thick / 2.0, fill);
+        }
+        let at = |p: egui::Pos2| (((p.x - x0) / w.max(1.0)).clamp(0.0, 1.0) * total).max(0.0);
+        let tc = theme::with_alpha(Color32::WHITE, 0.62);
+        let g = widgets::time_galley(ui, &super::fmt_time(pos as u32), theme::semibold(11.0), tc);
+        ui.painter().galley(pos2(x0, hit.bottom() + 2.0), g, tc);
+        let g = widgets::time_galley(ui, &super::fmt_end(pos, total, app.time_left), theme::semibold(11.0), tc);
+        let tat = pos2(x0 + w - g.size().x, hit.bottom() + 2.0);
+        if total > 0.0 {
+            let tw = widgets::time_galley(ui, &super::fmt_end(0.0, total, true), theme::semibold(11.0), tc).size().x;
+            let hit_r = Rect::from_min_max(pos2(x0 + w - tw, tat.y), pos2(x0 + w, tat.y + g.size().y));
+            let mut left = app.time_left;
+            widgets::time_toggle(ui, hit_r, tat, g, [tc, Color32::WHITE], &mut left);
+            app.time_left = left;
+        } else {
+            ui.painter().galley(tat, g, tc);
+        }
+        if total > 0.0
+            && let Some(p) = sresp.interact_pointer_pos()
+        {
+            if sresp.dragged() {
+                app.seek_drag = Some(at(p));
+            }
+            if sresp.drag_stopped() || sresp.clicked() {
+                app.seek_drag = None;
+                app.actions.push(Action::Seek(at(p)));
+            }
+        }
+        hit.bottom() + 1.0
     } else {
-        ui.painter().galley(tat, g, tc);
-    }
-    // Quality mark + ReChord aspect-ratio-locked format sticker (DSD / Hi-Res / Lossless) (W4-7)!
+        info_y + 46.0
+    };
+
+    // Quality mark + ReChord aspect-ratio-locked format sticker (DSD / Hi-Res / Lossless)
     let badge_w = audio_badge_width(ui, app, false);
     let local_stkr = crate::local::format_sticker(&track.id);
     let stkr_w = if local_stkr.is_some() { 34.0 } else { 0.0 };
@@ -1547,179 +1489,79 @@ fn cover_column(app: &mut App, ui: &mut Ui, col: Rect, track: &crate::model::Tra
     if total_mid_w > 0.0 {
         let mut mx = x0 + (w - total_mid_w) / 2.0;
         if let Some(stkr) = local_stkr {
-            let sr = Rect::from_center_size(pos2(mx + 14.0, hit.bottom() + 10.0), vec2(26.0, 20.0));
+            let sr = Rect::from_center_size(pos2(mx + 14.0, badge_y + 9.0), vec2(26.0, 20.0));
             super::rechord_ui::paint_format_sticker(ui, sr, stkr);
             mx += stkr_w;
         }
         if badge_w > 0.0 {
-            audio_badge(app, ui, pos2(mx, hit.bottom() + 1.0), false);
-        }
-    }
-    if total > 0.0
-        && let Some(p) = sresp.interact_pointer_pos()
-    {
-        if sresp.dragged() {
-            app.seek_drag = Some(at(p));
-        }
-        if sresp.drag_stopped() || sresp.clicked() {
-            app.seek_drag = None;
-            app.actions.push(Action::Seek(at(p)));
+            audio_badge(app, ui, pos2(mx, badge_y), false);
         }
     }
 
-    // v1.18 Fullscreen button split (W4-3, W4-10):
-    // - Poster keeps BitChord's 5-button bottom transport bar (no duplicate side rail).
-    // - Vinyl, Tape Reel, and Speaker keep transport on the 8-button side rail and show
-    //   v1.18's clean lower dock: full-width volume slider + 5 utility toggles (Lyrics, Shuffle, Audio Device, Repeat, Queue).
-    if custom_face {
-        let accent = app.accent_color();
-        let vol_y = info_y + 92.0;
-        let vol_r = Rect::from_min_size(pos2(x0 + 24.0, vol_y), vec2((w - 48.0).max(80.0), 18.0));
-        let vol_step = super::glyphs::volume_step(super::shell::volume_now(app));
-        super::glyphs::draw(ui, pos2(x0 + 10.0, vol_r.center().y), 14.0, super::glyphs::VOLUME[vol_step.min(1)], Color32::from_white_alpha(180));
-        super::shell::volume_slider(app, ui, vol_r, "np-custom-vol");
-        super::glyphs::draw(ui, pos2(x0 + w - 10.0, vol_r.center().y), 15.0, super::glyphs::VOLUME[3], Color32::from_white_alpha(200));
+    // Unified v1.18 fullscreen lower dock for ALL 4 faces (transport lives on the proportionally
+    // scaled 8-button side rail beside Poster, Vinyl, Tape Reel, and Speaker!):
+    // Volume slider + 5 proportionally scaled utility toggles (Lyrics, Shuffle, Audio Device, Repeat, Queue).
+    let accent = app.accent_color();
+    let vol_y = if !custom_face { info_y + 92.0 } else { info_y + 72.0 };
+    let vol_r = Rect::from_min_size(pos2(x0 + 26.0 * ui_scale, vol_y), vec2((w - 52.0 * ui_scale).max(80.0), 18.0 * ui_scale.min(1.3)));
+    let vol_step = super::glyphs::volume_step(super::shell::volume_now(app));
+    super::glyphs::draw(ui, pos2(x0 + 11.0 * ui_scale, vol_r.center().y), 14.5 * ui_scale.min(1.35), super::glyphs::VOLUME[vol_step.min(1)], Color32::from_white_alpha(180));
+    super::shell::volume_slider(app, ui, vol_r, "np-unified-vol");
+    super::glyphs::draw(ui, pos2(x0 + w - 11.0 * ui_scale, vol_r.center().y), 15.5 * ui_scale.min(1.35), super::glyphs::VOLUME[3], Color32::from_white_alpha(200));
 
-        let dock_y = vol_y + 34.0;
-        let dock_w = w.min(340.0);
-        let dx0 = art.center().x - dock_w * 0.5;
-        let step_x = dock_w / 4.0;
-        let shuffled = app.steered().map(|r| r.shuffle).unwrap_or_else(|| app.queue.shuffled());
-        let lyr_on = app.np_tab == NpTab::Lyrics && !no_lyrics;
-        let q_on = app.np_tab == NpTab::UpNext;
-        let (rep_ic, rep_on) = match app.queue.repeat {
-            Repeat::Off => (super::rechord_faces::VecIcon::Repeat, false),
-            Repeat::All => (super::rechord_faces::VecIcon::Repeat, true),
-            Repeat::One => (super::rechord_faces::VecIcon::RepeatOne, true),
-        };
-        let dock_items = [
-            (0usize, "dock-lyrics", super::rechord_faces::VecIcon::LyricsBubble, "Lyrics", lyr_on),
-            (1, "dock-shuffle", super::rechord_faces::VecIcon::Shuffle, "Shuffle", shuffled),
-            (2, "dock-output", super::rechord_faces::VecIcon::Headphones, "Audio Output Device", app.destination.is_remote()),
-            (3, "dock-repeat", rep_ic, "Repeat", rep_on),
-            (4, "dock-queue", super::rechord_faces::VecIcon::QueueList, "Play Queue", q_on),
-        ];
-        for (i, key, ic, tip, on) in dock_items {
-            let cx = dx0 + step_x * i as f32;
-            let r = Rect::from_center_size(pos2(cx, dock_y), Vec2::splat(34.0));
-            let resp = ui.interact(r, ui.scope_id().with(("np-dock", key)), Sense::click()).on_hover_text(tip).on_hover_cursor(egui::CursorIcon::PointingHand);
-            let h = theme::anim_bool(ui.ctx(), resp.id.with("h"), resp.hovered(), 0.12);
-            if h > 0.01 || on {
-                ui.painter().circle_filled(r.center(), 16.0, theme::glass(0.08 * h + if on { 0.10 } else { 0.0 }));
-            }
-            let col = if on { accent } else { theme::lerp_color(Color32::from_white_alpha(175), Color32::WHITE, h) };
-            super::rechord_faces::draw_vec_icon(ui.painter(), ic, r.center(), 10.5, col);
-            match i {
-                0 if resp.clicked() => app.np_tab = if lyr_on { NpTab::Art } else { NpTab::Lyrics },
-                1 if resp.clicked() => app.shuffle_toggle(),
-                2 => super::pages::play_on_menu(app, &resp, 320.0),
-                3 if resp.clicked() => app.repeat_toggle(),
-                4 if resp.clicked() => app.np_tab = if q_on { NpTab::Art } else { NpTab::UpNext },
-                _ => {}
-            }
-        }
-        return;
-    }
-
-    // Transport (Poster face): the reference's row — shuffle, previous, play, next, repeat — 52 tall,
-    // no wider than 315, its buttons 36/48/56/48/36 with icons of 30/40/48/40/30.
-    let ty = info_y + 99.0 + 26.0;
-    let row_w = w.min(315.0);
-    let sizes = [36.0f32, 48.0, 56.0, 48.0, 36.0];
-    let icons = [30.0f32, 40.0, 48.0, 40.0, 30.0];
-    let gap = ((row_w - sizes.iter().sum::<f32>()) / 4.0).max(4.0);
-    let mut xs = [0.0f32; 5];
-    let mut cx = art.center().x - row_w / 2.0;
-    for (i, s) in sizes.iter().enumerate() {
-        xs[i] = cx + s / 2.0;
-        cx += s + gap;
-    }
-    // The marks are primary white, an off shuffle or repeat tertiary; a pressed button
-    // shrinks to 90%, as the reference's does.
-    let ink = |h: f32, base: f32, on: f32| theme::with_alpha(theme::lerp_color(theme::with_alpha(Color32::WHITE, base), Color32::WHITE, h), on);
-    let enabled = app.current().is_some();
-    let dim = if enabled { 1.0 } else { 0.4 };
-    let btn = |ui: &mut Ui, i: usize, key: &str, name: &str, live: bool| -> (egui::Response, f32, f32) {
-        let r = Rect::from_center_size(pos2(xs[i], ty), Vec2::splat(sizes[i]));
-        let resp = ui.interact(r, ui.scope_id().with(("np-t", key)), if live { Sense::click() } else { Sense::hover() });
-        let resp = named(resp, name);
-        let resp = if live { resp.on_hover_cursor(egui::CursorIcon::PointingHand) } else { resp };
-        let h = theme::anim_bool(ui.ctx(), resp.id.with("h"), live && resp.hovered(), 0.1);
-        let p = theme::anim_bool(ui.ctx(), resp.id.with("p"), live && resp.is_pointer_button_down_on(), 0.1);
-        if h > 0.0 {
-            ui.painter().circle_filled(pos2(xs[i], ty), sizes[i] / 2.0 * (1.0 - 0.1 * p), Color32::from_white_alpha((0.1 * h * 255.0) as u8));
-        }
-        (resp, h, p)
-    };
+    let dock_y = vol_y + (34.0 * ui_scale).min(48.0);
+    let dock_w = w.min(360.0 * ui_scale.min(1.35));
+    let dx0 = art.center().x - dock_w * 0.5;
+    let step_x = dock_w / 4.0;
     let shuffled = app.steered().map(|r| r.shuffle).unwrap_or_else(|| app.queue.shuffled());
-    let (r, h, p) = btn(ui, 0, "shuffle", if shuffled { "Restore original order" } else { "Shuffle up next" }, true);
-    // On while shuffled, like the repeat button's, so the toggle has a visible state.
-    super::glyphs::draw(ui, r.rect.center(), icons[0] * (1.0 - 0.1 * p), super::glyphs::SHUFFLE, if shuffled { app.accent_color() } else { ink(h, 0.55, 1.0) });
-    if r.clicked() {
-        app.shuffle_toggle();
-    }
-    let (r, h, p) = btn(ui, 1, "prev", tr!("ui-previous"), enabled);
-    super::glyphs::draw(ui, r.rect.center(), icons[1] * (1.0 - 0.1 * p), super::glyphs::PREVIOUS, ink(h, 1.0, dim));
-    if r.clicked() && enabled {
-        app.prev();
-    }
-    // The play state is the steered phone's own, as the video controls read it:
-    // local audio is paused under a phone, so app.playing() would show Play on
-    // a phone that's playing and pause it on the first press.
-    let steered_playing = playing(app) || app.buffering;
-    let (r, h, p) = btn(ui, 2, "play", if steered_playing { tr!("ui-pause") } else { tr!("ui-play") }, enabled);
-    let c = r.rect.center();
-    let size = icons[2] * (1.0 - 0.1 * p);
-    let mark = ink(h, 1.0, dim);
-    let morph = theme::anim_bool(ui.ctx(), "np-play-morph", steered_playing, 0.18);
-    if app.buffering {
-        let a = now as f32 * 6.0;
-        let pts: Vec<egui::Pos2> = (0..16).map(|i| c + vec2((a + i as f32 * 0.24).cos(), (a + i as f32 * 0.24).sin()) * 11.0).collect();
-        ui.painter().add(egui::Shape::Path(egui::epaint::PathShape::line(pts, egui::epaint::PathStroke::new(2.4, mark))));
-        ui.ctx().request_repaint_after(std::time::Duration::from_millis(33));
-    } else {
-        // The two marks cross-fade: the reference keeps its pause up through a buffer,
-        // and a hard cut between them flickers.
-        if morph < 1.0 {
-            super::glyphs::draw(ui, c, size, super::glyphs::PLAY, theme::with_alpha(mark, 1.0 - morph));
-        }
-        if morph > 0.0 {
-            super::glyphs::draw(ui, c, size, super::glyphs::PAUSE, theme::with_alpha(mark, morph));
-        }
-    }
-    if r.clicked() && enabled {
-        app.toggle();
-    }
-    let (r, h, p) = btn(ui, 3, "next", tr!("ui-next"), enabled);
-    super::glyphs::draw(ui, r.rect.center(), icons[3] * (1.0 - 0.1 * p), super::glyphs::NEXT, ink(h, 1.0, dim));
-    if r.clicked() && enabled {
-        app.next();
-    }
-    let (glyph, on) = match app.queue.repeat {
-        Repeat::Off => (super::glyphs::REPEAT, false),
-        Repeat::All => (super::glyphs::REPEAT, true),
-        Repeat::One => (super::glyphs::REPEAT_ONE, true),
+    let lyr_on = app.np_tab == NpTab::Lyrics && !no_lyrics;
+    let q_on = app.np_tab == NpTab::UpNext;
+    let (rep_ic, rep_on) = match app.queue.repeat {
+        Repeat::Off => (super::rechord_faces::VecIcon::Repeat, false),
+        Repeat::All => (super::rechord_faces::VecIcon::Repeat, true),
+        Repeat::One => (super::rechord_faces::VecIcon::RepeatOne, true),
     };
-    let (r, h, p) = btn(ui, 4, "repeat", tr!("ui-repeat"), true);
-    super::glyphs::draw(ui, r.rect.center(), icons[4] * (1.0 - 0.1 * p), glyph, if on { app.accent_color() } else { ink(h, 0.55, 1.0) });
-    if r.clicked() {
-        app.repeat_toggle();
+    let dock_btn_sz = (36.0 * ui_scale).clamp(32.0, 52.0);
+    let dock_icon_r = (11.0 * ui_scale).clamp(10.0, 16.0);
+    let dock_items = [
+        (0usize, "dock-lyrics", super::rechord_faces::VecIcon::LyricsBubble, "Lyrics", lyr_on),
+        (1, "dock-shuffle", super::rechord_faces::VecIcon::Shuffle, "Shuffle", shuffled),
+        (2, "dock-output", super::rechord_faces::VecIcon::Headphones, "Audio Output Device", app.destination.is_remote()),
+        (3, "dock-repeat", rep_ic, "Repeat", rep_on),
+        (4, "dock-queue", super::rechord_faces::VecIcon::QueueList, "Play Queue", q_on),
+    ];
+    for (i, key, ic, tip, on) in dock_items {
+        let cx = dx0 + step_x * i as f32;
+        let r = Rect::from_center_size(pos2(cx, dock_y), Vec2::splat(dock_btn_sz));
+        let resp = ui.interact(r, ui.scope_id().with(("np-dock", key)), Sense::click()).on_hover_text(tip).on_hover_cursor(egui::CursorIcon::PointingHand);
+        let h = theme::anim_bool(ui.ctx(), resp.id.with("h"), resp.hovered(), 0.12);
+        if h > 0.01 || on {
+            ui.painter().circle_filled(r.center(), dock_btn_sz * 0.48, theme::glass(0.08 * h + if on { 0.10 } else { 0.0 }));
+        }
+        let col = if on { accent } else { theme::lerp_color(Color32::from_white_alpha(180), Color32::WHITE, h) };
+        super::rechord_faces::draw_vec_icon(ui.painter(), ic, r.center(), dock_icon_r, col);
+        match i {
+            0 if resp.clicked() => app.np_tab = if lyr_on { NpTab::Art } else { NpTab::Lyrics },
+            1 if resp.clicked() => app.shuffle_toggle(),
+            2 => super::pages::play_on_menu(app, &resp, 320.0),
+            3 if resp.clicked() => app.repeat_toggle(),
+            4 if resp.clicked() => app.np_tab = if q_on { NpTab::Art } else { NpTab::UpNext },
+            _ => {}
+        }
     }
-
     if no_lyrics && app.np_tab == NpTab::Lyrics {
-        // A brief note, faded out after a few seconds.
         let since = ui.ctx().memory_mut(|m| *m.data.get_temp_mut_or_insert_with(egui::Id::unique(("no-lyrics", &track.id)), || now));
         let a = (1.0 - ((now - since - 3.0) / 1.0) as f32).clamp(0.0, 1.0);
         if a > 0.0 {
             let c = theme::with_alpha(theme::text_dim(), a * 0.8);
-            text_at(ui, pos2(x0, ty + 40.0), tr!("player-no-lyrics"), theme::regular(14.0), c, w);
-            // Frames only for the fade-out.
+            text_at(ui, pos2(x0, dock_y + 26.0), tr!("player-no-lyrics"), theme::regular(14.0), c, w);
             let wait = (since + 3.0 - now).max(0.0);
             ui.ctx().request_repaint_after(std::time::Duration::from_secs_f64(if wait > 0.0 { wait } else { 0.033 }));
         }
     }
-}
+    return;
 
+}
 
 /// The play state Now playing shows: the steered phone's when the player shows
 /// one, this computer's own otherwise.
@@ -1740,9 +1582,25 @@ fn lyrics_panel(app: &mut App, ui: &mut Ui, rect: Rect, now: f64, centered: bool
         return;
     };
     if let Some(lyrics) = app.lyric_prefs.choose(&id, &set).and_then(|p| set.get(p)) {
-        let panel = Rect::from_min_max(rect.min, pos2(rect.right(), rect.bottom() - 4.0));
+        // Working presentation mode toggle at the top of Lyrics: Standard scrolling vs Karaoke Stage!
+        let mut body_top = rect.top();
+        if lyrics.sync != Sync::None {
+            let bar_r = Rect::from_min_size(pos2(rect.left() + 8.0, rect.top() + 4.0), vec2((rect.width() - 16.0).max(120.0), 32.0));
+            let mut bui = ui.new_child(egui::UiBuilder::new().max_rect(bar_r).layout(egui::Layout::left_to_right(egui::Align::Center)));
+            bui.spacing_mut().item_spacing.x = 6.0;
+            if widgets::pill(&mut bui, "Standard", None, !app.rechord.karaoke_stage_mode).clicked() {
+                app.rechord.karaoke_stage_mode = false;
+            }
+            if widgets::pill(&mut bui, "Karaoke Stage", Some(theme::icon::MIC_VOCAL), app.rechord.karaoke_stage_mode).clicked() {
+                app.rechord.karaoke_stage_mode = true;
+            }
+            body_top = bar_r.bottom() + 8.0;
+        }
+        let panel = Rect::from_min_max(pos2(rect.left(), body_top), pos2(rect.right(), rect.bottom() - 4.0));
         if lyrics.sync == Sync::None {
             plain_lyrics(app, ui, panel, lyrics);
+        } else if app.rechord.karaoke_stage_mode {
+            paint_karaoke_stage(app, ui, panel, &id, lyrics, now);
         } else {
             synced(app, ui, panel, &id, lyrics, now, centered);
         }
@@ -1797,6 +1655,161 @@ pub(super) fn decorations<'a>(
         })
         .collect();
     (roman, trans)
+}
+
+/// True ReChord Karaoke Stage presentation: centered, large-type active lead line with
+/// smooth word-by-word highlight sweep, disappearing 2nd/3rd backing voices via
+/// `compute_voice_fade_alpha()`, soft preview of upcoming line, and fading previous line!
+fn paint_karaoke_stage(app: &mut App, ui: &mut Ui, rect: Rect, id: &str, lyrics: &Lyrics, _now: f64) {
+    let playing = if app.mix_hold().is_some() { app.audio.status.outgoing_playing() } else { playing(app) };
+    let pos = if app.steered().is_some() {
+        app.steer_position()
+    } else {
+        match app.mix_hold() {
+            Some(h) => app.mix_hold_pos(h) as f64 - app.audio.status.latency().as_secs_f64(),
+            None => {
+                let p = app.audio.status.position_smooth().as_secs_f64();
+                if playing { p - app.audio.status.latency().as_secs_f64() } else { p }
+            }
+        }
+    };
+    let offset = app.lyric_prefs.global_offset + if lyrics.sync == Sync::Word { app.lyric_prefs.word_trim } else { app.lyric_prefs.line_trim };
+    let t = (pos + offset).max(0.0);
+    if playing {
+        ui.ctx().request_repaint_after(std::time::Duration::from_millis(16));
+    }
+
+    let (roman, trans) = decorations(app.show_roman, app.show_trans, &app.lyric_prefs.target, app.lyric_extras.as_ref(), id, lyrics);
+    let accent = app.accent_color();
+    let max_w = (rect.width() - 40.0).max(200.0);
+    let scale = app.lyric_prefs.text_scale.clamp(0.75, 1.8);
+    let lead_sz = (36.0 * scale * (rect.width() / 680.0).clamp(0.78, 1.35)).clamp(24.0, 56.0);
+    let sub_sz = (lead_sz * 0.52).clamp(14.0, 28.0);
+    let cx = rect.center().x;
+    let cy = rect.center().y - 12.0;
+
+    let mut active_lead: Option<usize> = None;
+    for (i, l) in lyrics.lines.iter().enumerate() {
+        let is_backing = matches!(l.agent.as_deref(), Some("v2" | "v3"));
+        if is_backing || l.instrumental {
+            continue;
+        }
+        let s = l.start as f64 / 1000.0;
+        if t >= s - 0.12 {
+            active_lead = Some(i);
+        }
+    }
+
+    let p = ui.painter_at(rect);
+    let spec = crate::rechord_phase4::KaraokeVoiceFadeSpec::default();
+
+    // 1. Subtle previous lead line above center
+    if let Some(ai) = active_lead
+        && let Some(pi) = (0..ai).rev().find(|&k| !lyrics.lines[k].instrumental && !matches!(lyrics.lines[k].agent.as_deref(), Some("v2" | "v3")))
+    {
+        let prev_txt = crate::lyrics::line_words(&lyrics.lines[pi]);
+        let g = widgets::galley(ui, &prev_txt, theme::semibold(sub_sz), Color32::from_white_alpha(66), max_w);
+        p.galley(pos2(cx - g.size().x * 0.5, cy - lead_sz * 2.1 - g.size().y * 0.5), g, Color32::from_white_alpha(66));
+    }
+
+    // 2. Active lead line with word-by-word glow sweep + inline translation/romanization
+    if let Some(ai) = active_lead {
+        let line = &lyrics.lines[ai];
+        let full_txt = crate::lyrics::line_words(line);
+        let main_font = theme::bold(lead_sz);
+        let base_g = widgets::galley(ui, &full_txt, main_font.clone(), Color32::from_white_alpha(92), max_w);
+        let base_pos = pos2(cx - base_g.size().x * 0.5, cy - base_g.size().y * 0.5);
+        p.galley(base_pos, base_g.clone(), Color32::from_white_alpha(92));
+
+        let line_s = line.start as f64 / 1000.0;
+        let line_d = (line.dur.max(600) as f64) / 1000.0;
+        let prog = if !line.parts.is_empty() {
+            let main_parts: Vec<&crate::lyrics::Part> = line.parts.iter().filter(|pt| !pt.bg).collect();
+            let total_chars: usize = main_parts.iter().map(|pt| pt.text.chars().count().max(1)).sum();
+            let mut sung_chars = 0.0f64;
+            for pt in &main_parts {
+                let ps = pt.start as f64 / 1000.0;
+                let pd = (pt.dur.max(80) as f64) / 1000.0;
+                let c = pt.text.chars().count().max(1) as f64;
+                if t >= ps + pd {
+                    sung_chars += c;
+                } else if t > ps {
+                    sung_chars += c * ((t - ps) / pd).clamp(0.0, 1.0);
+                }
+            }
+            if total_chars > 0 { (sung_chars / total_chars as f64).clamp(0.0, 1.0) as f32 } else { ((t - line_s) / line_d).clamp(0.0, 1.0) as f32 }
+        } else {
+            ((t - line_s) / line_d).clamp(0.0, 1.0) as f32
+        };
+
+        let clip_r = Rect::from_min_size(base_pos, vec2(base_g.size().x * prog, base_g.size().y + 4.0));
+        let lit_p = ui.painter_at(clip_r.intersect(rect));
+        let lit_g = widgets::galley(ui, &full_txt, main_font, Color32::WHITE, max_w);
+        lit_p.galley(base_pos + vec2(0.0, 1.5), lit_g.clone(), theme::with_alpha(accent, 0.45));
+        lit_p.galley(base_pos, lit_g, Color32::WHITE);
+
+        let mut bg_y = base_pos.y + base_g.size().y + 10.0;
+        let bg_parts: Vec<&crate::lyrics::Part> = line.parts.iter().filter(|pt| pt.bg).collect();
+        if !bg_parts.is_empty() {
+            let bs = bg_parts.first().map(|pt| pt.start as f64 / 1000.0).unwrap_or(line_s);
+            let be = bg_parts.last().map(|pt| (pt.start + pt.dur.max(400)) as f64 / 1000.0).unwrap_or(line_s + line_d);
+            let a = crate::rechord_phase4::compute_voice_fade_alpha(
+                crate::rechord_phase4::VoiceTrackRole::BackingSecond,
+                t,
+                bs,
+                be,
+                spec,
+            );
+            if a > 0.01 {
+                let bg_txt: String = bg_parts.iter().map(|pt| pt.text.as_str()).collect();
+                let col = theme::with_alpha(accent, a);
+                let bg_g = widgets::galley(ui, &bg_txt, theme::semibold(sub_sz * 0.95), col, max_w);
+                p.galley(pos2(cx - bg_g.size().x * 0.5, bg_y), bg_g.clone(), col);
+                bg_y += bg_g.size().y + 6.0;
+            }
+        }
+
+        if let Some(tr_txt) = trans.get(ai).and_then(|x| *x) {
+            let g = widgets::galley(ui, tr_txt, theme::regular(sub_sz * 0.85), Color32::from_white_alpha(185), max_w);
+            p.galley(pos2(cx - g.size().x * 0.5, bg_y), g.clone(), Color32::from_white_alpha(185));
+            bg_y += g.size().y + 4.0;
+        } else if let Some(karaoke::Roman::Text(r_txt) | karaoke::Roman::Timed(_, r_txt)) = roman.get(ai).and_then(|x| *x) {
+            let g = widgets::galley(ui, r_txt, theme::regular(sub_sz * 0.82), Color32::from_white_alpha(165), max_w);
+            p.galley(pos2(cx - g.size().x * 0.5, bg_y), g.clone(), Color32::from_white_alpha(165));
+            bg_y += g.size().y + 4.0;
+        }
+
+        // 3. Disappearing 2nd & 3rd voice lines (`agent == v2 | v3`) rendered ONLY while active!
+        for l in &lyrics.lines {
+            let role = match l.agent.as_deref() {
+                Some("v2") => crate::rechord_phase4::VoiceTrackRole::BackingSecond,
+                Some("v3") => crate::rechord_phase4::VoiceTrackRole::BackingThird,
+                _ => continue,
+            };
+            let s = l.start as f64 / 1000.0;
+            let e = s + (l.dur.max(500) as f64) / 1000.0;
+            let a = crate::rechord_phase4::compute_voice_fade_alpha(role, t, s, e, spec);
+            if a > 0.01 {
+                let txt = crate::lyrics::line_words(l);
+                let col = theme::with_alpha(Color32::WHITE, a);
+                let g = widgets::galley(ui, &txt, theme::semibold(sub_sz * 0.92), col, max_w);
+                p.galley(pos2(cx - g.size().x * 0.5, bg_y), g.clone(), col);
+                bg_y += g.size().y + 6.0;
+            }
+        }
+
+        // 4. Upcoming next lead line preview below
+        if let Some(ni) = (ai + 1..lyrics.lines.len()).find(|&k| !lyrics.lines[k].instrumental && !matches!(lyrics.lines[k].agent.as_deref(), Some("v2" | "v3"))) {
+            let next_txt = crate::lyrics::line_words(&lyrics.lines[ni]);
+            let ny = (bg_y + 22.0).max(cy + lead_sz * 2.1);
+            let g = widgets::galley(ui, &next_txt, theme::semibold(sub_sz), Color32::from_white_alpha(105), max_w);
+            p.galley(pos2(cx - g.size().x * 0.5, ny), g, Color32::from_white_alpha(105));
+        }
+    } else if let Some(first) = lyrics.lines.iter().find(|l| !l.instrumental) {
+        let preview = crate::lyrics::line_words(first);
+        let g = widgets::galley(ui, &preview, theme::semibold(sub_sz), Color32::from_white_alpha(120), max_w);
+        p.galley(pos2(cx - g.size().x * 0.5, cy), g, Color32::from_white_alpha(120));
+    }
 }
 
 fn synced(app: &mut App, ui: &mut Ui, rect: Rect, id: &str, lyrics: &Lyrics, now: f64, narrow: bool) {

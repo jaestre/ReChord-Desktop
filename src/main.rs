@@ -62,6 +62,7 @@ mod rechord_phase3;
 mod rechord_phase4;
 mod rechord_addons;
 mod rechord_phase5;
+mod rechord_servers;
 mod video_clip;
 mod shader;
 mod sources;

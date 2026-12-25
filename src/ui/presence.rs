@@ -623,11 +623,17 @@ fn notes(p: &Presence, card: &Card, prefs: &Prefs) -> Vec<&'static str> {
 }
 
 fn note(ui: &mut Ui, text: &str) {
+    if filtering() {
+        return;
+    }
     ui.add_space(10.0);
     ui.label(RichText::new(text).font(theme::regular(12.5)).color(theme::text_dim()));
 }
 
 fn caption(ui: &mut Ui, text: &str) {
+    if filtering() {
+        return;
+    }
     ui.label(RichText::new(text).font(theme::semibold(12.5)).color(theme::text_dim()));
     ui.add_space(6.0);
 }

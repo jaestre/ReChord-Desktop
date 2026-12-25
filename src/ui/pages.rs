@@ -916,6 +916,9 @@ fn search(app: &mut App, ui: &mut Ui, q: &str, now: f64) {
         if widgets::chip(ui, "Add-ons (Qobuz · TIDAL · Deezer)", app.rechord.search_mode == super::rechord_replay::SearchModeTab::Addons).clicked() {
             app.rechord.search_mode = super::rechord_replay::SearchModeTab::Addons;
         }
+        if widgets::chip(ui, "Media Servers (Jellyfin · Plex)", app.rechord.search_mode == super::rechord_replay::SearchModeTab::Servers).clicked() {
+            app.rechord.search_mode = super::rechord_replay::SearchModeTab::Servers;
+        }
     });
     if app.rechord.search_mode != super::rechord_replay::SearchModeTab::YouTube {
         super::rechord_replay::search_extra_body(app, ui, q);
@@ -1972,22 +1975,41 @@ fn artist_shelf(app: &mut App, ui: &mut Ui, artist: &str, title: &str, now: f64)
 fn library(app: &mut App, ui: &mut Ui, tab: LibTab, now: f64) {
     page_title(ui, tr!("nav-library"));
     ui.add_space(10.0);
-    // Top-level Library split: YouTube Music vs Local Music (Local Music works even when signed out).
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 8.0;
-        let is_yt = app.rechord.library_source == super::rechord_ui::LibrarySourceTab::YouTube;
-        if pill(ui, "YouTube", Some(icon::PLAY), is_yt).clicked() {
+    // Top-level Library split: YouTube, Local Music, Jellyfin, and Plex!
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = vec2(8.0, 6.0);
+        let cur = app.rechord.library_source;
+        if pill(ui, "YouTube", Some(icon::PLAY), cur == super::rechord_ui::LibrarySourceTab::YouTube).clicked() {
             app.rechord.library_source = super::rechord_ui::LibrarySourceTab::YouTube;
         }
-        if pill(ui, "Local Music", Some(icon::FOLDER_OPEN), !is_yt).clicked() {
+        if pill(ui, "Local Music", Some(icon::FOLDER_OPEN), cur == super::rechord_ui::LibrarySourceTab::Local).clicked() {
             app.rechord.library_source = super::rechord_ui::LibrarySourceTab::Local;
             app.read_local();
         }
+        if pill(ui, "Jellyfin", Some(icon::MUSIC), cur == super::rechord_ui::LibrarySourceTab::Jellyfin).clicked() {
+            app.rechord.library_source = super::rechord_ui::LibrarySourceTab::Jellyfin;
+        }
+        if pill(ui, "Plex", Some(icon::DISC_3), cur == super::rechord_ui::LibrarySourceTab::Plex).clicked() {
+            app.rechord.library_source = super::rechord_ui::LibrarySourceTab::Plex;
+        }
     });
-    if app.rechord.library_source == super::rechord_ui::LibrarySourceTab::Local {
-        ui.add_space(10.0);
-        super::rechord_ui::local_music_body(app, ui);
-        return;
+    match app.rechord.library_source {
+        super::rechord_ui::LibrarySourceTab::Local => {
+            ui.add_space(10.0);
+            super::rechord_ui::local_music_body(app, ui);
+            return;
+        }
+        super::rechord_ui::LibrarySourceTab::Jellyfin => {
+            ui.add_space(10.0);
+            super::rechord_ui::server_library_body(app, ui, true);
+            return;
+        }
+        super::rechord_ui::LibrarySourceTab::Plex => {
+            ui.add_space(10.0);
+            super::rechord_ui::server_library_body(app, ui, false);
+            return;
+        }
+        super::rechord_ui::LibrarySourceTab::YouTube => {}
     }
     // The Uploads tab holds this computer's songs too, below the account's: it opens
     // signed out, with its upload half asking for a sign-in.
@@ -3237,6 +3259,22 @@ fn settings_audio_output(app: &mut App, ui: &mut Ui) {
             });
         }
         divider(ui);
+        if app.output_mode == OutputMode::WasapiExclusive {
+            divider(ui);
+            setting_row(
+                ui,
+                "Switch to WASAPI Shared when idle",
+                Some("Immediately release WASAPI Exclusive and switch to WASAPI Shared when no song is playing or playback is paused, then restore Exclusive automatically on Play."),
+                |ui| {
+                    if toggle(ui, &mut app.rechord.wasapi_auto_shared_idle, "Switch to WASAPI Shared when idle").changed() {
+                        if !app.rechord.wasapi_auto_shared_idle && app.rechord.wasapi_idle_released {
+                            app.rechord.wasapi_idle_released = false;
+                            app.apply_output_mode();
+                        }
+                    }
+                },
+            );
+        }
         ui.add_enabled_ui(app.output_mode.is_exclusive(), |ui| {
             let mut bp = app.output_mode.is_exclusive() && app.bit_perfect;
             setting_row(ui, "Bit-perfect mode", Some("Bypass equalizer, volume normalization, limiter, crossfade, Automix, and playback speed. Use Lock volume at 100% for unity gain; unaltered output also requires a hardware format compatible with the track."), |ui| {
@@ -3683,6 +3721,7 @@ fn live_sources(app: &App) -> String {
 /// servers themselves.
 fn settings_sources(app: &mut App, ui: &mut Ui) {
     super::rechord_ui::native_addons_settings(app, ui);
+    super::rechord_ui::media_servers_settings(app, ui);
     settings_section(ui, "How songs play", None, Some("Every source on this page plays by these, whichever one a song comes from."), |ui| {
         setting_row(ui, "Prefer Dolby Atmos", Some("Ask the addons for a Dolby Atmos copy when they offer one. Falls back to the best stereo copy when the stream's codec can't be decoded."), |ui| {
             if toggle(ui, &mut app.prefer_atmos, "Prefer Dolby Atmos").changed() {
@@ -4095,6 +4134,16 @@ fn settings_downloads(ui: &mut Ui) {
 /// Settings › Lyrics: the better-lyrics extension's options.
 fn settings_lyrics(app: &mut App, ui: &mut Ui) {
     settings_section(ui, tr!("settings-lyrics"), None, None, |ui| {
+        setting_row_wide(ui, "Lyrics presentation style", Some("Switch between standard scrolling lyrics and ReChord's focused Karaoke Stage with disappearing 2nd/3rd backing voices."), 270.0, |ui| {
+            if pill(ui, "Karaoke Stage", Some(icon::MIC_VOCAL), app.rechord.karaoke_stage_mode).clicked() {
+                app.rechord.karaoke_stage_mode = true;
+            }
+            ui.add_space(4.0);
+            if pill(ui, "Standard", None, !app.rechord.karaoke_stage_mode).clicked() {
+                app.rechord.karaoke_stage_mode = false;
+            }
+        });
+        divider(ui);
         setting_row(ui, tr!("settings-romanization"), Some("Japanese, Korean, Chinese, Cyrillic and other scripts in Latin letters. Timed with the lyrics when the source has it."), |ui| {
             toggle(ui, &mut app.show_roman, tr!("settings-romanization"));
         });
@@ -5514,6 +5563,7 @@ pub(super) fn settings_section(ui: &mut Ui, title: &str, value: Option<&str>, no
     const HEADING: f32 = 60.0;
     let area = ui.available_rect_before_wrap();
     let mut child = ui.new_child(egui::UiBuilder::new().id_salt(("settings-section", title)).max_rect(area).layout(egui::Layout::top_down(egui::Align::Min)));
+    let first_shape = child.painter().add(egui::Shape::Noop);
     child.add_space(HEADING);
     let mut card = settings_frame().begin(&mut child);
     let w = card.content_ui.available_width();
@@ -5527,6 +5577,15 @@ pub(super) fn settings_section(ui: &mut Ui, title: &str, value: Option<&str>, no
             ui.painter().text(pos2(heading.right() - 2.0, heading.center().y), Align2::RIGHT_CENTER, v, theme::semibold(13.0), theme::text_dim());
         }
         ui.advance_cursor_after_rect(child.min_rect());
+    } else {
+        // Erase any stray shapes emitted by unguarded helper labels so hidden sections NEVER bleed over later cards!
+        let layer = child.painter().layer_id();
+        ui.ctx().graphics_mut(|g| {
+            let list = g.entry(layer);
+            for i in first_shape.0..list.next_idx().0 {
+                list.mutate_shape(egui::layers::ShapeIdx(i), |c| c.shape = egui::Shape::Noop);
+            }
+        });
     }
 }
 
@@ -5762,14 +5821,21 @@ mod album_artist_tests {
 
 fn settings_player_faces(app: &mut App, ui: &mut Ui) {
     settings_section(ui, "Player Faces", Some(app.rechord.active_face.label()), Some("Switch between BitChord's native Poster view, Vinyl (16 finishes), Tape Reel, and Speaker faces — with optional Photorealistic rendering."), |ui| {
-            setting_row_wide(ui, "Default player face", Some("Quickly cycle all four layouts from the side rail or disc button in Now Playing."), 340.0, |ui| {
-                for face in crate::rechord_phase1::PlaybackFace::ALL.into_iter().rev() {
-                    if pill(ui, face.label(), None, app.rechord.active_face == face).clicked() {
-                        app.rechord.active_face = face;
+            if filter_show(ui, "Default player face Poster Vinyl Tape Reel Speaker layout") {
+                ui.add_space(10.0);
+                ui.label(RichText::new("Default player face").font(theme::semibold(14.5)).color(theme::text()));
+                ui.label(RichText::new("Quickly cycle all four layouts from the side rail in Now Playing.").font(theme::regular(12.5)).color(theme::text_dim()));
+                ui.add_space(10.0);
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing = vec2(8.0, 6.0);
+                    for face in crate::rechord_phase1::PlaybackFace::ALL {
+                        if pill(ui, face.label(), None, app.rechord.active_face == face).clicked() {
+                            app.rechord.active_face = face;
+                        }
                     }
-                    ui.add_space(4.0);
-                }
-            });
+                });
+                ui.add_space(10.0);
+            }
             divider(ui);
             setting_row(ui, "Photorealistic playback", Some("Uses photographic tonearm, cassette deck, and paper/woven/aluminum speaker cones across Vinyl, Tape Reel, Speaker, and 15s Share Clips (Poster remains native cover art)."), |ui| {
                 toggle(ui, &mut app.rechord.face_config.enabled, "Photorealistic playback");
@@ -5779,19 +5845,26 @@ fn settings_player_faces(app: &mut App, ui: &mut Ui) {
                 toggle(ui, &mut app.rechord.face_config.unfolding_vinyl_sleeves, "Sleeved vinyl albums");
             });
             divider(ui);
-            setting_row_wide(ui, "Customize faces", Some("Open live-preview Appearance modals for Vinyl (16 styles), Tape Reel, or Speaker."), 295.0, |ui| {
-                for (face, lbl) in [
-                    (crate::rechord_phase1::PlaybackFace::Speaker, "Speaker…"),
-                    (crate::rechord_phase1::PlaybackFace::TapeReel, "Tape Reel…"),
-                    (crate::rechord_phase1::PlaybackFace::Vinyl, "Vinyl…"),
-                ] {
-                    if pill(ui, lbl, Some(icon::SPARKLES), false).clicked() {
-                        app.rechord.customize_tab = face;
-                        app.rechord.show_customize_modal = true;
+            if filter_show(ui, "Customize faces Appearance modals Vinyl 16 styles Tape Reel Speaker") {
+                ui.add_space(10.0);
+                ui.label(RichText::new("Customize faces").font(theme::semibold(14.5)).color(theme::text()));
+                ui.label(RichText::new("Open live-preview Appearance modals for Vinyl (16 styles), Tape Reel, or Speaker.").font(theme::regular(12.5)).color(theme::text_dim()));
+                ui.add_space(10.0);
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing = vec2(8.0, 6.0);
+                    for (face, lbl) in [
+                        (crate::rechord_phase1::PlaybackFace::Vinyl, "Vinyl…"),
+                        (crate::rechord_phase1::PlaybackFace::TapeReel, "Tape Reel…"),
+                        (crate::rechord_phase1::PlaybackFace::Speaker, "Speaker…"),
+                    ] {
+                        if pill(ui, lbl, Some(icon::SPARKLES), false).clicked() {
+                            app.rechord.customize_tab = face;
+                            app.rechord.show_customize_modal = true;
+                        }
                     }
-                    ui.add_space(4.0);
-                }
-            });
+                });
+                ui.add_space(10.0);
+            }
         },
     );
 }
@@ -5837,14 +5910,21 @@ fn settings_dsd_playback(app: &mut App, ui: &mut Ui) {
 
 fn settings_queue_autofill(app: &mut App, ui: &mut Ui) {
     settings_section(ui, "Play Queue Auto-Fill", Some(app.rechord.queue_autofill.label()), Some("Choose whether Play Queue auto-fill pulls upcoming tracks from your Local Media Library or from Streaming."), |ui| {
-            setting_row_wide(ui, "Auto-fill source", Some("Also switchable directly above the Up Next queue."), 360.0, |ui| {
-                for src in crate::rechord_phase3::QueueAutofillSource::ALL.into_iter().rev() {
-                    if pill(ui, src.label(), None, app.rechord.queue_autofill == src).clicked() {
-                        app.rechord.queue_autofill = src;
+            if filter_show(ui, "Auto-fill source Play Queue Streaming Media Library Mixed") {
+                ui.add_space(10.0);
+                ui.label(RichText::new("Auto-fill source").font(theme::semibold(14.5)).color(theme::text()));
+                ui.label(RichText::new("Also switchable directly above the Up Next queue.").font(theme::regular(12.5)).color(theme::text_dim()));
+                ui.add_space(10.0);
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing = vec2(8.0, 6.0);
+                    for src in crate::rechord_phase3::QueueAutofillSource::ALL {
+                        if pill(ui, src.label(), None, app.rechord.queue_autofill == src).clicked() {
+                            app.rechord.queue_autofill = src;
+                        }
                     }
-                    ui.add_space(4.0);
-                }
-            });
+                });
+                ui.add_space(10.0);
+            }
         },
     );
 }

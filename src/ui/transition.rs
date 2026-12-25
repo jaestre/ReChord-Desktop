@@ -43,14 +43,21 @@ pub(super) fn settings(app: &mut App, ui: &mut Ui) {
     settings_section(ui, "Transition", None, bp.then_some(super::pages::BIT_PERFECT_BYPASS), |ui| {
         ui.add_enabled_ui(!bp, |ui| {
             heading(ui, "Music transitions");
-            setting_row(ui, "Off (I hate having fun)", None, |ui| {
-                // Turning "off" off brings back the everyday mix (Mochy's `DefaultTransitionMode`).
-                let mut off = app.transition.mode == Mode::Off;
-                if toggle(ui, &mut off, "Off (I hate having fun)").changed() {
-                    app.transition.mode = if off { Mode::Off } else { Mode::DEFAULT };
-                    app.set_transition();
-                }
-            });
+            setting_row(
+                ui,
+                "Enable crossfade & transitions",
+                Some("Turn off to play songs cleanly end-to-end with zero crossfading (also disables blended skips)."),
+                |ui| {
+                    let mut enabled = app.transition.mode != Mode::Off;
+                    if toggle(ui, &mut enabled, "Enable crossfade & transitions").changed() {
+                        app.transition.mode = if enabled { Mode::DEFAULT } else { Mode::Off };
+                        if !enabled {
+                            app.transition.blend_skips = false;
+                        }
+                        app.set_transition();
+                    }
+                },
+            );
             divider(ui);
             mode_grid(app, ui);
         });
@@ -146,8 +153,9 @@ fn mode_grid(app: &mut App, ui: &mut Ui) {
         let &(_, (x, wf, row, opened), fold, natural) = places.iter().find(|&&(m, ..)| m == wide).unwrap();
         let rect = card_rect(grid, x, wf, row, row_step, card_height(opened, fold, natural, small_stage), w);
         let resp = ui.interact(rect, scope.with(("card", wide)), Sense::click());
-        if wide != selected && resp.clicked() {
-            pick = Some(wide);
+        if resp.clicked() {
+            // Clicking the already-selected card turns crossfading Off cleanly!
+            pick = Some(if wide == selected { Mode::Off } else { wide });
         }
         card(ui, rect, wide, wide == selected, opened, level, manual_secs, animate, resp, app, match wide {
             Mode::Manual => manual_length,
@@ -380,6 +388,9 @@ fn card_row(ui: &mut Ui, label: &str, control: impl FnOnce(&mut Ui)) {
 
 /// One line of small print under a control: what it saves versus what it does yet.
 fn caption(ui: &mut Ui, text: &str) {
+    if super::pages::filtering() {
+        return;
+    }
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 14.0), Sense::hover());
     ui.painter().text(pos2(rect.left() + 6.0, rect.center().y), Align2::LEFT_CENTER, text, theme::regular(11.0), theme::text_dim());
 }

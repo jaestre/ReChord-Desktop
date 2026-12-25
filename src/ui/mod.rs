@@ -52,7 +52,7 @@ pub use macos_menu::init as init_macos_menu;
 pub use titlebar::set_view as set_titlebar_view;
 mod transfer;
 mod transition;
-mod rechord_faces;
+pub(crate) mod rechord_faces;
 mod rechord_replay;
 mod rechord_ui;
 mod recognize;
@@ -3160,6 +3160,31 @@ impl eframe::App for App {
         // opening over it closes it.
         if self.np_open {
             self.settings_open = false;
+        }
+        // Immediately release WASAPI Exclusive -> WASAPI Shared when idle / paused if enabled in Settings!
+        if self.output_mode == crate::audio::OutputMode::WasapiExclusive && self.rechord.wasapi_auto_shared_idle {
+            let active = self.playing() || self.buffering;
+            if !active && !self.rechord.wasapi_idle_released {
+                self.audio.set_output_mode(crate::audio::OutputMode::Shared, None);
+                self.rechord.wasapi_idle_released = true;
+            } else if active && self.rechord.wasapi_idle_released {
+                self.audio.set_output_mode(crate::audio::OutputMode::WasapiExclusive, None);
+                self.rechord.wasapi_idle_released = false;
+            }
+        } else if self.rechord.wasapi_idle_released {
+            self.rechord.wasapi_idle_released = false;
+        }
+        // Auto-clear transient add-on/server status notices when Settings is closed so no stale logs linger!
+        if !self.settings_open {
+            if !self.rechord.addon_notice.is_empty() {
+                self.rechord.addon_notice.clear();
+            }
+            if !self.rechord.jf_notice.is_empty() {
+                self.rechord.jf_notice.clear();
+            }
+            if !self.rechord.plex_notice.is_empty() {
+                self.rechord.plex_notice.clear();
+            }
         }
         let under_bar = if self.fullscreen { 0.0 } else { self.bar_height() };
         pages::settings_sheet(self, &ctx, screen.with_max_y(screen.bottom() - under_bar));

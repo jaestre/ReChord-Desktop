@@ -1,17 +1,25 @@
-//! 1080×1920 9:16 Story Share Exporters:
-//! 1. `export_story_snippet_mp4`: renders 450 animated RGBA frames (15s @ 30fps) of the active
-//!    player face (`Poster`, `Vinyl`, `TapeReel`, `Speaker` + Photorealistic mode) and pipes them
-//!    directly into bundled FFmpeg with the 15-second audio slice -> H.264/AAC `.mp4`.
-//! 2. `export_replay_story_png`: renders a 1080×1920 PNG Replay Summary Story Card.
+//! 1080×1920 9:16 Story Share Exporters (Wave 5 Studio Upgrade):
+//! 1. `export_story_snippet_mp4`: renders 450 animated RGBA frames (15s @ 30fps) using the
+//!    EXACT live player face generators (`Poster`, `Vinyl` 16 finishes + rotated `tonearm_flat.png`
+//!    or curved stylized arm, `TapeReel` stylized diagonal deck or `flanges_mechanism.png` with
+//!    `Full Art` covers, and 2.5D Android-matched `Speaker` with center glass cover screen &
+//!    inside-out cone ripples), smooth TrueType typography rasterized from `egui`'s font atlas,
+//!    and the ReChord logo watermark centered at the bottom!
+//! 2. `export_replay_story_png`: renders a crisp 1080×1920 PNG Replay Story Card with smooth
+//!    TrueType text and the ReChord logo at the bottom.
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
+use egui::{Color32, FontId};
 use image::{Rgba, RgbaImage};
 
 use crate::rechord_phase1::PlaybackFace;
 use crate::rechord_phase2::format_streaming_flac_stem;
+use crate::ui::rechord_faces::{
+    generate_speaker_cone_rgba, generate_speaker_frame_rgba, generate_vinyl_finish_rgba,
+};
 
 pub const STORY_W: u32 = 1080;
 pub const STORY_H: u32 = 1920;
@@ -23,11 +31,84 @@ const FLANGES_PNG: &[u8] = include_bytes!("../assets/quality/flanges_mechanism.p
 const SPEAKER_PAPER_PNG: &[u8] = include_bytes!("../assets/quality/speaker_photo_paper.png");
 const SPEAKER_WOVEN_PNG: &[u8] = include_bytes!("../assets/quality/speaker_photo_woven.png");
 const SPEAKER_ALU_PNG: &[u8] = include_bytes!("../assets/quality/speaker_photo_aluminum.png");
+const RECHORD_LOGO_PNG: &[u8] = include_bytes!("../assets/rechord_icon.png");
 
-#[derive(Debug, Clone)]
+/// Pre-rasterized smooth TrueType text sprites captured from `egui::Context` right before export.
+#[derive(Clone, Default)]
+pub struct PreRenderedTextSprites {
+    pub badge_img: Option<RgbaImage>,
+    pub title_img: Option<RgbaImage>,
+    pub artist_img: Option<RgbaImage>,
+    pub brand_img: Option<RgbaImage>,
+}
+
+/// Rasterizes crisp anti-aliased TrueType text (full Unicode: Latin, CJK, Hangul, Tagalog, etc.)
+/// directly from `egui`'s live font atlas into a tight `RgbaImage`!
+pub fn rasterize_text_sprite(
+    ctx: &egui::Context,
+    text: &str,
+    font: FontId,
+    max_width: f32,
+    color: Color32,
+) -> Option<RgbaImage> {
+    if text.trim().is_empty() {
+        return None;
+    }
+    let galley = ctx.fonts_mut(|fv| fv.layout(text.to_owned(), font, Color32::WHITE, max_width));
+    let atlas_img = ctx.fonts(|fv| fv.image());
+    let aw = atlas_img.size[0];
+    let ah = atlas_img.size[1];
+    if aw == 0 || ah == 0 {
+        return None;
+    }
+    let w = (galley.size().x.ceil() as u32).clamp(1, STORY_W);
+    let h = (galley.size().y.ceil() as u32 + 6).clamp(1, 320);
+    let mut out = RgbaImage::new(w, h);
+
+    for row in &galley.rows {
+        for gl in &row.row.glyphs {
+            let uv = gl.uv_rect;
+            if uv.is_nothing() {
+                continue;
+            }
+            let dst_x0 = (row.pos.x + gl.pos.x + uv.offset.x).round() as i32;
+            let dst_y0 = (row.pos.y + gl.pos.y + uv.offset.y).round() as i32;
+            let dst_w = uv.size.x.round().max(1.0) as i32;
+            let dst_h = uv.size.y.round().max(1.0) as i32;
+            let u0 = uv.min[0] as f32;
+            let v0 = uv.min[1] as f32;
+            let uw = (uv.max[0].saturating_sub(uv.min[0])) as f32;
+            let vh = (uv.max[1].saturating_sub(uv.min[1])) as f32;
+
+            for dy in 0..dst_h {
+                let py = dst_y0 + dy;
+                if py < 0 || py >= h as i32 {
+                    continue;
+                }
+                let sy = ((v0 + (dy as f32 + 0.5) / dst_h as f32 * vh) as usize).min(ah - 1);
+                for dx in 0..dst_w {
+                    let px = dst_x0 + dx;
+                    if px < 0 || px >= w as i32 {
+                        continue;
+                    }
+                    let sx = ((u0 + (dx as f32 + 0.5) / dst_w as f32 * uw) as usize).min(aw - 1);
+                    let cov = atlas_img.pixels[sy * aw + sx].a();
+                    if cov > 0 {
+                        let a = ((cov as u32 * color.a() as u32) / 255) as u8;
+                        blend_px_alpha(out.get_pixel_mut(px as u32, py as u32), Rgba([color.r(), color.g(), color.b(), a]));
+                    }
+                }
+            }
+        }
+    }
+    Some(out)
+}
+
+#[derive(Clone)]
 pub struct StoryClipSpec {
     pub source_audio: PathBuf,
     pub cover_path: Option<PathBuf>,
+    pub cover_url: Option<String>,
     pub output_dir: PathBuf,
     pub start_secs: f64,
     pub face: PlaybackFace,
@@ -38,9 +119,11 @@ pub struct StoryClipSpec {
     pub cassette_brown_tape: bool,
     pub speaker_finish: usize,
     pub speaker_base_rgb: [u8; 3],
+    pub speaker_color_mode: usize,
     pub title: String,
     pub artist: String,
     pub accent_rgb: [u8; 3],
+    pub text_sprites: PreRenderedTextSprites,
 }
 
 #[derive(Debug, Clone)]
@@ -59,19 +142,44 @@ pub fn snippets_dir(downloads_dir: &Path) -> PathBuf {
     downloads_dir.join("Snippets")
 }
 
-/// Renders a 1080×1920 Replay Story PNG Summary Card to `Downloads\...\Snippets`.
+/// Blits the ReChord icon + "ReChord" wordmark cleanly at the bottom of a 1080×1920 story frame!
+fn blit_rechord_footer(img: &mut RgbaImage, brand_sprite: Option<&RgbaImage>) {
+    let logo_sz = 52u32;
+    let footer_y = 1812i32;
+    let cx = STORY_W as i32 / 2;
+    let logo = image::load_from_memory(RECHORD_LOGO_PNG)
+        .ok()
+        .map(|im| image::imageops::resize(&im.to_rgba8(), logo_sz, logo_sz, image::imageops::FilterType::Lanczos3));
+
+    if let Some(bs) = brand_sprite {
+        let gap = 14i32;
+        let total_w = logo_sz as i32 + gap + bs.width() as i32;
+        let x0 = cx - total_w / 2;
+        if let Some(lg) = &logo {
+            blit_over(img, lg, x0, footer_y - (logo_sz as i32 / 2));
+        }
+        blit_over(img, bs, x0 + logo_sz as i32 + gap, footer_y - (bs.height() as i32 / 2));
+    } else {
+        let text_w = 7 * 6 * 4;
+        let total_w = logo_sz as i32 + 16 + text_w;
+        let x0 = cx - total_w / 2;
+        if let Some(lg) = &logo {
+            blit_over(img, lg, x0, footer_y - (logo_sz as i32 / 2));
+        }
+        draw_text_fallback(img, x0 + logo_sz as i32 + 16, footer_y - 14, "RECHORD", 4, Rgba([255, 255, 255, 220]));
+    }
+}
+
+/// Renders a 1080×1920 Replay Story PNG Summary Card with the ReChord logo watermark at bottom.
 pub fn export_replay_story_png(spec: &ReplayCardSpec, downloads_dir: &Path) -> Result<PathBuf, String> {
     let dir = snippets_dir(downloads_dir);
     std::fs::create_dir_all(&dir).map_err(|e| format!("Cannot create Snippets folder: {e}"))?;
     let mut img = make_gradient_bg(STORY_W, STORY_H, spec.accent_rgb);
 
-    // Header pill
     fill_rounded_rect(&mut img, 90, 120, 900, 92, 46, Rgba([255, 255, 255, 28]));
-    draw_text_centered(&mut img, STORY_W as i32 / 2, 152, &format!("RECHORD REPLAY '{} ", spec.year % 100), 6, Rgba([255, 255, 255, 245]));
+    draw_text_centered_fallback(&mut img, STORY_W as i32 / 2, 152, &format!("RECHORD REPLAY '{} ", spec.year % 100), 6, Rgba([255, 255, 255, 245]));
+    draw_text_centered_fallback(&mut img, STORY_W as i32 / 2, 290, &format!("YOUR {} IN MUSIC", spec.year), 8, Rgba([255, 255, 255, 255]));
 
-    draw_text_centered(&mut img, STORY_W as i32 / 2, 290, &format!("YOUR {} IN MUSIC", spec.year), 8, Rgba([255, 255, 255, 255]));
-
-    // 3 hero metric cards
     let cards = [
         ("TOTAL PLAYS", spec.total_plays.to_string()),
         ("MINUTES", spec.total_minutes.to_string()),
@@ -80,35 +188,34 @@ pub fn export_replay_story_png(spec: &ReplayCardSpec, downloads_dir: &Path) -> R
     for (i, (lbl, val)) in cards.iter().enumerate() {
         let cx = 90 + (i as i32) * 310;
         fill_rounded_rect(&mut img, cx, 420, 280, 180, 24, Rgba([18, 22, 32, 195]));
-        draw_text_centered(&mut img, cx + 140, 460, lbl, 3, Rgba([185, 195, 215, 230]));
-        draw_text_centered(&mut img, cx + 140, 515, val, 7, Rgba([255, 255, 255, 255]));
+        draw_text_centered_fallback(&mut img, cx + 140, 460, lbl, 3, Rgba([185, 195, 215, 230]));
+        draw_text_centered_fallback(&mut img, cx + 140, 515, val, 7, Rgba([255, 255, 255, 255]));
     }
 
-    // #1 Song & Artist spotlight card
     fill_rounded_rect(&mut img, 90, 660, 900, 260, 28, Rgba([16, 20, 30, 205]));
-    draw_text(&mut img, 140, 705, "TOP TRACK", 4, Rgba([spec.accent_rgb[0], spec.accent_rgb[1], spec.accent_rgb[2], 255]));
-    draw_text(&mut img, 140, 755, &truncate_ascii(&spec.top_song, 26), 6, Rgba([255, 255, 255, 255]));
-    draw_text(&mut img, 140, 835, &format!("TOP ARTIST: {}", truncate_ascii(&spec.top_artist, 24)), 4, Rgba([200, 210, 225, 235]));
+    draw_text_fallback(&mut img, 140, 705, "TOP TRACK", 4, Rgba([spec.accent_rgb[0], spec.accent_rgb[1], spec.accent_rgb[2], 255]));
+    draw_text_fallback(&mut img, 140, 755, &truncate_ascii(&spec.top_song, 26), 6, Rgba([255, 255, 255, 255]));
+    draw_text_fallback(&mut img, 140, 835, &format!("TOP ARTIST: {}", truncate_ascii(&spec.top_artist, 24)), 4, Rgba([200, 210, 225, 235]));
 
-    // Top 5 list card
     fill_rounded_rect(&mut img, 90, 970, 900, 720, 28, Rgba([14, 18, 26, 205]));
-    draw_text(&mut img, 140, 1020, "TOP 5 TRACKS", 5, Rgba([255, 255, 255, 240]));
+    draw_text_fallback(&mut img, 140, 1020, "TOP 5 TRACKS", 5, Rgba([255, 255, 255, 240]));
     for (idx, (title, artist, plays)) in spec.top_5.iter().take(5).enumerate() {
         let y = 1110 + (idx as i32) * 108;
-        draw_text(&mut img, 140, y, &format!("#{}", idx + 1), 5, Rgba([spec.accent_rgb[0], spec.accent_rgb[1], spec.accent_rgb[2], 255]));
-        draw_text(&mut img, 230, y, &truncate_ascii(title, 26), 4, Rgba([255, 255, 255, 245]));
-        draw_text(&mut img, 230, y + 40, &format!("{}  ({} PLAYS)", truncate_ascii(artist, 20), plays), 3, Rgba([170, 180, 198, 220]));
+        draw_text_fallback(&mut img, 140, y, &format!("#{}", idx + 1), 5, Rgba([spec.accent_rgb[0], spec.accent_rgb[1], spec.accent_rgb[2], 255]));
+        draw_text_fallback(&mut img, 230, y, &truncate_ascii(title, 26), 4, Rgba([255, 255, 255, 245]));
+        draw_text_fallback(&mut img, 230, y + 40, &format!("{}  ({} PLAYS)", truncate_ascii(artist, 20), plays), 3, Rgba([170, 180, 198, 220]));
     }
 
-    draw_text_centered(&mut img, STORY_W as i32 / 2, 1790, "RECHORD DESKTOP", 4, Rgba([255, 255, 255, 190]));
+    blit_rechord_footer(&mut img, None);
 
     let out = dir.join(format!("ReChord Replay '{}' Summary.png", spec.year % 100));
     img.save(&out).map_err(|e| format!("Failed saving Replay PNG: {e}"))?;
-    Ok(out)
+    Ok(std::fs::canonicalize(&out).unwrap_or(out))
 }
 
-/// Renders a real 1080×1920 30fps 15-second animated MP4 clip showing the active player face
-/// (`Poster`, `Vinyl`, `TapeReel`, or `Speaker`, stylized or photorealistic) + audio via FFmpeg.
+/// Renders a studio-quality 1080×1920 30fps 15-second animated MP4 clip matching the ACTUAL
+/// active player face (`Poster`, `Vinyl`, `TapeReel`, or 2.5D `Speaker`) + smooth TrueType
+/// typography + ReChord logo watermark at the bottom!
 pub fn export_story_snippet_mp4(spec: &StoryClipSpec, ffmpeg_bin: &Path) -> Result<PathBuf, String> {
     let dir = snippets_dir(&spec.output_dir);
     std::fs::create_dir_all(&dir).map_err(|e| format!("Cannot create Snippets folder: {e}"))?;
@@ -120,59 +227,126 @@ pub fn export_story_snippet_mp4(spec: &StoryClipSpec, ffmpeg_bin: &Path) -> Resu
     };
     let out_mp4 = dir.join(format!("{stem} - 15s [{suffix}].mp4"));
 
-    // Load cover image if present
+    // Load cover image from local disk cache OR fetch from URL fallback (for streaming/add-on tracks!)
     let cover_img: Option<RgbaImage> = spec
         .cover_path
         .as_ref()
         .and_then(|p| image::open(p).ok())
-        .map(|im| im.to_rgba8());
+        .map(|im| im.to_rgba8())
+        .or_else(|| {
+            let url = spec.cover_url.as_deref()?;
+            if !url.starts_with("http") {
+                return None;
+            }
+            let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().ok()?;
+            let bytes = rt
+                .block_on(async {
+                    let resp = reqwest::Client::new()
+                        .get(url)
+                        .timeout(std::time::Duration::from_secs(10))
+                        .send()
+                        .await
+                        .ok()?;
+                    resp.error_for_status().ok()?.bytes().await.ok()
+                })?;
+            image::load_from_memory(&bytes).ok().map(|im| im.to_rgba8())
+        });
 
-    // Build static background frame once (fast!)
+    // 1. Rich blurred album-art gradient background + top glass header + smooth TrueType title/artist + ReChord logo at bottom!
     let mut bg = make_gradient_bg(STORY_W, STORY_H, spec.accent_rgb);
     if let Some(cov) = &cover_img {
         let small = image::imageops::resize(cov, 90, 160, image::imageops::FilterType::Triangle);
-        let blurred = image::imageops::blur(&small, 4.5);
+        let blurred = image::imageops::blur(&small, 5.0);
         let full = image::imageops::resize(&blurred, STORY_W, STORY_H, image::imageops::FilterType::Triangle);
         for (dp, sp) in bg.pixels_mut().zip(full.pixels()) {
-            dp[0] = ((sp[0] as u16 * 55 + dp[0] as u16 * 45) / 100) as u8;
-            dp[1] = ((sp[1] as u16 * 55 + dp[1] as u16 * 45) / 100) as u8;
-            dp[2] = ((sp[2] as u16 * 55 + dp[2] as u16 * 45) / 100) as u8;
+            dp[0] = ((sp[0] as u16 * 52 + dp[0] as u16 * 48) / 100) as u8;
+            dp[1] = ((sp[1] as u16 * 52 + dp[1] as u16 * 48) / 100) as u8;
+            dp[2] = ((sp[2] as u16 * 52 + dp[2] as u16 * 48) / 100) as u8;
             dp[3] = 255;
         }
     }
-    // Header pill + static track title & artist footer
-    fill_rounded_rect(&mut bg, 260, 110, 560, 76, 38, Rgba([255, 255, 255, 26]));
-    draw_text_centered(&mut bg, STORY_W as i32 / 2, 136, &format!("RECHORD · {}", suffix.to_uppercase()), 4, Rgba([255, 255, 255, 240]));
-    draw_text_centered(&mut bg, STORY_W as i32 / 2, 1460, &truncate_ascii(&spec.title, 26), 6, Rgba([255, 255, 255, 255]));
-    draw_text_centered(&mut bg, STORY_W as i32 / 2, 1540, &truncate_ascii(&spec.artist, 34), 4, Rgba([210, 218, 232, 230]));
 
-    // Pre-decode optional photographic assets once
-    let tonearm_img = if spec.face == PlaybackFace::Vinyl && spec.photorealistic {
-        image::load_from_memory(TONEARM_PNG).ok().map(|i| image::imageops::resize(&i.to_rgba8(), 620, 349, image::imageops::FilterType::Triangle))
+    // Subtle top pill
+    let cx = STORY_W as i32 / 2;
+    fill_rounded_rect(&mut bg, cx - 230, 108, 460, 62, 31, Rgba([255, 255, 255, 24]));
+    if let Some(bs) = &spec.text_sprites.badge_img {
+        blit_over(&mut bg, bs, cx - bs.width() as i32 / 2, 139 - bs.height() as i32 / 2);
+    } else {
+        draw_text_centered_fallback(&mut bg, cx, 128, &suffix.to_uppercase(), 3, Rgba([255, 255, 255, 235]));
+    }
+
+    // Smooth TrueType track title & artist (or fallback)
+    if let Some(ts) = &spec.text_sprites.title_img {
+        blit_over(&mut bg, ts, cx - ts.width() as i32 / 2, 1455);
+    } else {
+        draw_text_centered_fallback(&mut bg, cx, 1460, &truncate_ascii(&spec.title, 26), 6, Rgba([255, 255, 255, 255]));
+    }
+    if let Some(aspr) = &spec.text_sprites.artist_img {
+        blit_over(&mut bg, aspr, cx - aspr.width() as i32 / 2, 1538);
+    } else {
+        draw_text_centered_fallback(&mut bg, cx, 1545, &truncate_ascii(&spec.artist, 34), 4, Rgba([210, 218, 232, 230]));
+    }
+
+    // ReChord Logo + Wordmark centered at the bottom!
+    blit_rechord_footer(&mut bg, spec.text_sprites.brand_img.as_ref());
+
+    // 2. Pre-build EXACT live player face textures ONCE before the 450-frame render loop!
+    let vinyl_disc_img: Option<RgbaImage> = if spec.face == PlaybackFace::Vinyl {
+        let dim = 680usize;
+        let raw = generate_vinyl_finish_rgba(spec.vinyl_finish, spec.vinyl_base_rgb, dim, false);
+        RgbaImage::from_raw(dim as u32, dim as u32, raw)
+    } else {
+        None
+    };
+    let flange_disc_img: Option<RgbaImage> = if spec.face == PlaybackFace::TapeReel {
+        let dim = 420usize;
+        let raw = generate_vinyl_finish_rgba(spec.vinyl_finish, spec.vinyl_base_rgb, dim, true);
+        RgbaImage::from_raw(dim as u32, dim as u32, raw)
+    } else {
+        None
+    };
+    let tonearm_raw: Option<RgbaImage> = if spec.face == PlaybackFace::Vinyl && spec.photorealistic {
+        image::load_from_memory(TONEARM_PNG).ok().map(|i| i.to_rgba8())
     } else {
         None
     };
     let flanges_img = if spec.face == PlaybackFace::TapeReel && spec.photorealistic {
-        image::load_from_memory(FLANGES_PNG).ok().map(|i| image::imageops::resize(&i.to_rgba8(), 960, 540, image::imageops::FilterType::Triangle))
+        image::load_from_memory(FLANGES_PNG)
+            .ok()
+            .map(|i| image::imageops::resize(&i.to_rgba8(), 980, 551, image::imageops::FilterType::Lanczos3))
     } else {
         None
     };
-    let speaker_photo = if spec.face == PlaybackFace::Speaker && spec.photorealistic {
+    let spk_frame_img: Option<RgbaImage> = if spec.face == PlaybackFace::Speaker && !spec.photorealistic {
+        let dim = 760usize;
+        RgbaImage::from_raw(dim as u32, dim as u32, generate_speaker_frame_rgba(dim))
+    } else {
+        None
+    };
+    let spk_cone_img: Option<RgbaImage> = if spec.face == PlaybackFace::Speaker {
+        let dim = 560usize;
+        RgbaImage::from_raw(dim as u32, dim as u32, generate_speaker_cone_rgba(spec.speaker_finish, spec.speaker_base_rgb, dim))
+    } else {
+        None
+    };
+    let spk_photo_img: Option<RgbaImage> = if spec.face == PlaybackFace::Speaker && spec.photorealistic {
         let bytes = match spec.speaker_finish % 3 {
             1 => SPEAKER_WOVEN_PNG,
             2 => SPEAKER_ALU_PNG,
             _ => SPEAKER_PAPER_PNG,
         };
-        image::load_from_memory(bytes).ok().map(|i| image::imageops::resize(&i.to_rgba8(), 760, 760, image::imageops::FilterType::Triangle))
+        image::load_from_memory(bytes)
+            .ok()
+            .map(|i| image::imageops::resize(&i.to_rgba8(), 760, 760, image::imageops::FilterType::Lanczos3))
     } else {
         None
     };
     let cover_square = cover_img
         .as_ref()
-        .map(|c| image::imageops::resize(c, 740, 740, image::imageops::FilterType::Triangle));
+        .map(|c| image::imageops::resize(c, 740, 740, image::imageops::FilterType::Lanczos3));
     let label_square = cover_img
         .as_ref()
-        .map(|c| image::imageops::resize(c, 260, 260, image::imageops::FilterType::Triangle));
+        .map(|c| image::imageops::resize(c, 360, 360, image::imageops::FilterType::Lanczos3));
 
     // Spawn FFmpeg accepting raw RGBA frames on stdin + audio slice on input 1
     let mut cmd = Command::new(ffmpeg_bin);
@@ -230,8 +404,7 @@ pub fn export_story_snippet_mp4(spec: &StoryClipSpec, ffmpeg_bin: &Path) -> Resu
     let mut stdin = child.stdin.take().ok_or_else(|| "FFmpeg stdin unavailable".to_string())?;
 
     let total_frames = FPS * CLIP_SECS;
-    let cx = STORY_W as i32 / 2;
-    let cy = 830i32;
+    let cy = 835i32;
 
     for f in 0..total_frames {
         let t = f as f32 / FPS as f32;
@@ -240,64 +413,139 @@ pub fn export_story_snippet_mp4(spec: &StoryClipSpec, ffmpeg_bin: &Path) -> Resu
 
         match spec.face {
             PlaybackFace::Poster => {
-                fill_rounded_rect(&mut frame, cx - 378, cy - 378, 756, 756, 36, Rgba([0, 0, 0, 120]));
+                fill_rounded_rect(&mut frame, cx - 378, cy - 368, 756, 756, 36, Rgba([0, 0, 0, 120]));
                 if let Some(cs) = &cover_square {
-                    blit_over(&mut frame, cs, cx - 370, cy - 370);
+                    blit_rounded_over(&mut frame, cs, cx - 370, cy - 370, 30);
                 } else {
                     fill_rounded_rect(&mut frame, cx - 370, cy - 370, 740, 740, 30, Rgba([38, 44, 58, 255]));
                 }
             }
             PlaybackFace::Vinyl => {
-                let disc_cx = cx - 40;
+                let disc_cx = cx - 44;
                 let r = 340i32;
-                draw_vinyl_disc(&mut frame, disc_cx, cy, r, t * 0.9, spec.vinyl_finish, spec.vinyl_base_rgb);
-                if let Some(lbl) = &label_square {
-                    blit_circle_rotated(&mut frame, lbl, disc_cx, cy, 126, t * 0.9);
+                let spin = t * (6.0 / 60.0) * std::f32::consts::TAU;
+                fill_circle(&mut frame, disc_cx + 6, cy + 14, r + 4, Rgba([0, 0, 0, 110]));
+                if let Some(vd) = &vinyl_disc_img {
+                    blit_circle_rotated(&mut frame, vd, disc_cx, cy, r, spin);
                 }
-                fill_circle(&mut frame, disc_cx, cy, 15, Rgba([14, 15, 20, 255]));
-                if let Some(ta) = &tonearm_img {
-                    blit_over(&mut frame, ta, disc_cx + 30, cy - 310);
+                let lbl_r = if spec.vinyl_finish == 12 { (r as f32 * 0.88) as i32 } else { (r as f32 * 0.365) as i32 };
+                if let Some(lbl) = &label_square {
+                    blit_circle_rotated(&mut frame, lbl, disc_cx, cy, lbl_r, spin);
                 } else {
-                    draw_thick_line(&mut frame, disc_cx + 310, cy - 260, disc_cx + 210, cy + 165, 11, Rgba([218, 224, 234, 255]));
-                    fill_circle(&mut frame, disc_cx + 310, cy - 260, 44, Rgba([206, 212, 222, 255]));
-                    fill_circle(&mut frame, disc_cx + 310, cy - 260, 16, Rgba([42, 46, 54, 255]));
+                    fill_circle(&mut frame, disc_cx, cy, lbl_r, Rgba([30, 32, 40, 255]));
+                }
+                fill_circle(&mut frame, disc_cx, cy, 15, Rgba([12, 13, 18, 255]));
+                // Exact rotated photorealistic tonearm OR stylized curved brushed-aluminum arm!
+                let arm_deg = 92.0 + frac * 18.0;
+                if let Some(ta) = &tonearm_raw {
+                    blit_tonearm_exact(&mut frame, ta, disc_cx as f32, cy as f32, r as f32, arm_deg);
+                } else {
+                    draw_stylized_tonearm(&mut frame, disc_cx as f32, cy as f32, r as f32, arm_deg);
                 }
             }
             PlaybackFace::TapeReel => {
-                let tape_c = if spec.cassette_brown_tape { Rgba([96, 56, 34, 255]) } else { Rgba([22, 24, 30, 255]) };
+                let spin = t * 1.45;
+                let tape_c = if spec.cassette_brown_tape { Rgba([112, 72, 44, 255]) } else { Rgba([20, 22, 28, 255]) };
                 if let Some(fl) = &flanges_img {
-                    blit_over(&mut frame, fl, cx - 480, cy - 270);
-                    let lx = cx - 480 + (745 * 960 / 2720);
-                    let rx = cx - 480 + (1934 * 960 / 2720);
-                    draw_tape_spool(&mut frame, lx, cy - 2, 162, t * 2.2, spec.vinyl_base_rgb, tape_c, spec.cassette_full_art);
-                    draw_tape_spool(&mut frame, rx, cy - 2, 162, t * 2.2, spec.vinyl_base_rgb, tape_c, spec.cassette_full_art);
+                    let ox = cx - fl.width() as i32 / 2;
+                    let oy = cy - fl.height() as i32 / 2;
+                    blit_over(&mut frame, fl, ox, oy);
+                    let lx = ox + (745 * fl.width() as i32 / 2720);
+                    let rx = ox + (1934 * fl.width() as i32 / 2720);
+                    let spool_r = (470 * fl.width() as i32 / 2720).max(80);
+                    draw_real_reel_flange(&mut frame, flange_disc_img.as_ref(), label_square.as_ref(), lx, cy - 2, spool_r, spin, tape_c, spec.cassette_full_art);
+                    draw_real_reel_flange(&mut frame, flange_disc_img.as_ref(), label_square.as_ref(), rx, cy - 2, spool_r, spin, tape_c, spec.cassette_full_art);
                 } else {
-                    draw_thick_line(&mut frame, cx - 290, cy + 60, cx - 140, cy - 170, 8, tape_c);
-                    draw_thick_line(&mut frame, cx - 140, cy - 170, cx + 190, cy - 160, 8, tape_c);
-                    draw_tape_spool(&mut frame, cx - 185, cy + 145, 195, t * 2.0, spec.vinyl_base_rgb, tape_c, spec.cassette_full_art);
-                    draw_tape_spool(&mut frame, cx + 185, cy - 145, 195, t * 2.0, spec.vinyl_base_rgb, tape_c, spec.cassette_full_art);
+                    // Exact stylized diagonal open-reel deck matching live UI!
+                    let reel_r = 212i32;
+                    let sup_x = cx - (0.82 * reel_r as f32) as i32;
+                    let sup_y = cy + (0.72 * reel_r as f32) as i32;
+                    let tak_x = cx + (0.82 * reel_r as f32) as i32;
+                    let tak_y = cy - (0.72 * reel_r as f32) as i32;
+                    let r1 = (cx - (1.56 * reel_r as f32) as i32, cy - (0.26 * reel_r as f32) as i32);
+                    let r2 = (cx - (0.86 * reel_r as f32) as i32, cy - (0.54 * reel_r as f32) as i32);
+                    let r3 = (cx - (0.44 * reel_r as f32) as i32, cy - (1.48 * reel_r as f32) as i32);
+                    draw_thick_line(&mut frame, sup_x - (reel_r as f32 * 0.85) as i32, sup_y - 24, r1.0 - 22, r1.1, 7, tape_c);
+                    draw_thick_line(&mut frame, r1.0, r1.1 - 22, r2.0, r2.1 + 22, 7, tape_c);
+                    draw_thick_line(&mut frame, r2.0 + 18, r2.1 - 10, r3.0 - 18, r3.1 + 10, 7, tape_c);
+                    draw_thick_line(&mut frame, r3.0, r3.1 - 22, tak_x - 52, tak_y - (reel_r as f32 * 0.84) as i32, 7, tape_c);
+                    // Metallic head block + green LED
+                    let hx = (r2.0 + r3.0) / 2;
+                    let hy = (r2.1 + r3.1) / 2;
+                    fill_rounded_rect(&mut frame, hx - 34, hy - 22, 68, 44, 6, Rgba([138, 146, 158, 255]));
+                    fill_rounded_rect(&mut frame, hx + 4, hy - 14, 24, 28, 4, Rgba([220, 186, 128, 255]));
+                    fill_circle(&mut frame, hx - 12, hy - 44, 9, Rgba([46, 232, 118, 255]));
+                    for (rx, ry) in [r1, r2, r3] {
+                        fill_circle(&mut frame, rx, ry, 25, Rgba([206, 212, 224, 255]));
+                        fill_circle(&mut frame, rx, ry, 8, Rgba([24, 26, 32, 255]));
+                    }
+                    fill_circle(&mut frame, sup_x + 6, sup_y + 12, reel_r + 6, Rgba([0, 0, 0, 100]));
+                    fill_circle(&mut frame, tak_x + 6, tak_y + 12, reel_r + 6, Rgba([0, 0, 0, 100]));
+                    draw_real_reel_flange(&mut frame, flange_disc_img.as_ref(), label_square.as_ref(), sup_x, sup_y, reel_r, spin, tape_c, spec.cassette_full_art);
+                    draw_real_reel_flange(&mut frame, flange_disc_img.as_ref(), label_square.as_ref(), tak_x, tak_y, reel_r, spin, tape_c, spec.cassette_full_art);
                 }
             }
             PlaybackFace::Speaker => {
-                let pulse = ((t * 4.2).sin().abs().powf(2.0) * 18.0) as i32;
-                let r = 360 + pulse;
-                if let Some(sp) = &speaker_photo {
-                    let s = (r * 2).max(200) as u32;
-                    let scaled = image::imageops::resize(sp, s, s, image::imageops::FilterType::Triangle);
-                    blit_over(&mut frame, &scaled, cx - r, cy - r);
+                // Exact 2.5D Android-matched Speaker (stationary frame, moving cone, inside-out ripples, center glass cover screen!)
+                let base_r = 380i32;
+                let beat = ((t * 4.2).sin().abs().powf(3.0) * 0.85 + (t * 8.4).sin().abs().powf(4.0) * 0.25).clamp(0.0, 1.0);
+                let cone_r = ((base_r as f32 * 0.72) * (1.0 + 0.068 * beat)) as i32;
+                let cap_r = ((base_r as f32 * 0.33) * (1.0 + 0.105 * beat)) as i32;
+                let bezel_r = (cap_r as f32 * 1.08) as i32;
+
+                // Single soft shadow behind stationary frame
+                fill_circle(&mut frame, cx + 8, cy + 20, base_r + 16, Rgba([0, 0, 0, 75]));
+
+                if let Some(sp) = &spk_photo_img {
+                    blit_over(&mut frame, sp, cx - base_r, cy - base_r);
                 } else {
-                    fill_circle(&mut frame, cx, cy, r, Rgba([18, 20, 25, 255]));
-                    fill_circle(&mut frame, cx, cy, (r as f32 * 0.85) as i32, Rgba([32, 35, 42, 255]));
-                    fill_circle(&mut frame, cx, cy, (r as f32 * 0.72) as i32, Rgba([spec.speaker_base_rgb[0], spec.speaker_base_rgb[1], spec.speaker_base_rgb[2], 255]));
-                    fill_circle(&mut frame, cx, cy, (r as f32 * 0.30) as i32, Rgba([20, 22, 28, 255]));
+                    // Stationary surround backing + moving 2.5D cone + stationary 8-screw frame
+                    fill_circle(&mut frame, cx, cy, (base_r as f32 * 0.86) as i32, Rgba([22, 24, 30, 255]));
+                    if let Some(cone) = &spk_cone_img {
+                        let d = (cone_r * 2).max(120) as u32;
+                        let scaled = image::imageops::resize(cone, d, d, image::imageops::FilterType::Triangle);
+                        blit_over(&mut frame, &scaled, cx - cone_r, cy - cone_r);
+                    }
+                    if let Some(fr) = &spk_frame_img {
+                        blit_over(&mut frame, fr, cx - base_r, cy - base_r);
+                    }
                 }
+
+                // Inside-out acoustic ripple across the cone surface (`bezel_r -> cone_r`)!
+                let rip_age = (t * 1.75).fract();
+                let rip_r = bezel_r + ((cone_r - bezel_r - 8).max(12) as f32 * rip_age) as i32;
+                let rip_a = (((1.0 - rip_age).powi(2)) * 165.0) as u8;
+                draw_ring(&mut frame, cx, cy, rip_r, 4, Rgba([255, 255, 255, rip_a]));
+
+                // Center circular glass cover art screen + bezel + accent glow
+                fill_circle(&mut frame, cx, cy, (bezel_r as f32 * 1.25) as i32, Rgba([spec.accent_rgb[0], spec.accent_rgb[1], spec.accent_rgb[2], 36]));
+                fill_circle(&mut frame, cx + 10, cy + 12, bezel_r + 6, Rgba([0, 0, 0, 120]));
+                fill_circle(&mut frame, cx, cy, bezel_r, Rgba([24, 26, 32, 255]));
+                if let Some(lbl) = &label_square {
+                    blit_circle_rotated(&mut frame, lbl, cx, cy, cap_r, 0.0);
+                } else {
+                    fill_circle(&mut frame, cx, cy, cap_r, Rgba([18, 20, 26, 255]));
+                }
+                fill_circle(&mut frame, cx - cap_r / 3, cy - cap_r / 3, cap_r / 3, Rgba([255, 255, 255, 24]));
+
+                // Recessed inner-bezel 280° progress arc with glowing white knob!
+                let arc_r = (base_r as f32 * 0.902) as i32;
+                draw_arc(&mut frame, cx, cy, arc_r, 130.0, 410.0, 5, Rgba([255, 255, 255, 48]));
+                draw_arc(&mut frame, cx, cy, arc_r, 130.0, 130.0 + 280.0 * frac, 6, Rgba([spec.accent_rgb[0], spec.accent_rgb[1], spec.accent_rgb[2], 245]));
+                let ka = (130.0 + 280.0 * frac).to_radians();
+                let kx = cx + (ka.cos() * arc_r as f32) as i32;
+                let ky = cy + (ka.sin() * arc_r as f32) as i32;
+                fill_circle(&mut frame, kx, ky, 14, Rgba([spec.accent_rgb[0], spec.accent_rgb[1], spec.accent_rgb[2], 140]));
+                fill_circle(&mut frame, kx, ky, 9, Rgba([255, 255, 255, 255]));
             }
         }
 
-        // Animated 15-second progress bar
-        fill_rounded_rect(&mut frame, 140, 1650, 800, 14, 7, Rgba([255, 255, 255, 55]));
-        let pw = ((800.0 * frac).round() as i32).max(14);
-        fill_rounded_rect(&mut frame, 140, 1650, pw, 14, 7, Rgba([spec.accent_rgb[0], spec.accent_rgb[1], spec.accent_rgb[2], 255]));
+        // Animated 15-second progress bar (for Poster/Vinyl/Tape; Speaker uses its inner bezel ring!)
+        if spec.face != PlaybackFace::Speaker {
+            fill_rounded_rect(&mut frame, 140, 1655, 800, 12, 6, Rgba([255, 255, 255, 50]));
+            let pw = ((800.0 * frac).round() as i32).max(12);
+            fill_rounded_rect(&mut frame, 140, 1655, pw, 12, 6, Rgba([spec.accent_rgb[0], spec.accent_rgb[1], spec.accent_rgb[2], 255]));
+        }
 
         if stdin.write_all(frame.as_raw()).is_err() {
             break;
@@ -310,7 +558,135 @@ pub fn export_story_snippet_mp4(spec: &StoryClipSpec, ffmpeg_bin: &Path) -> Resu
         let stderr = String::from_utf8_lossy(&output.stderr);
         return Err(format!("FFmpeg clip export failed: {}", stderr.trim()));
     }
-    Ok(out_mp4)
+    Ok(std::fs::canonicalize(&out_mp4).unwrap_or(out_mp4))
+}
+
+fn draw_real_reel_flange(
+    dst: &mut RgbaImage,
+    flange: Option<&RgbaImage>,
+    cover: Option<&RgbaImage>,
+    cx: i32,
+    cy: i32,
+    r: i32,
+    spin: f32,
+    tape_c: Rgba<u8>,
+    full_art: bool,
+) {
+    fill_circle(dst, cx, cy, (r as f32 * 1.03) as i32, Rgba([52, 56, 64, 255]));
+    if let Some(fl) = flange {
+        blit_circle_rotated(dst, fl, cx, cy, r, spin);
+    } else {
+        fill_circle(dst, cx, cy, r, Rgba([180, 190, 206, 255]));
+    }
+    if full_art
+        && let Some(cov) = cover
+    {
+        blit_circle_rotated(dst, cov, cx, cy, (r as f32 * 0.93) as i32, spin);
+    } else if !full_art {
+        fill_circle(dst, cx, cy, (r as f32 * 0.72) as i32, tape_c);
+        for k in 0..3 {
+            let a = spin + k as f32 * (std::f32::consts::TAU / 3.0);
+            let x2 = cx + (a.cos() * r as f32 * 0.90) as i32;
+            let y2 = cy + (a.sin() * r as f32 * 0.90) as i32;
+            draw_thick_line(dst, cx, cy, x2, y2, (r as f32 * 0.14) as i32, Rgba([206, 214, 226, 235]));
+        }
+    }
+    fill_circle(dst, cx, cy, (r as f32 * 0.15) as i32, Rgba([196, 202, 214, 255]));
+    fill_circle(dst, cx, cy, (r as f32 * 0.085) as i32, Rgba([18, 20, 24, 255]));
+}
+
+/// Uniform-scale rotated blit of `tonearm_flat.png` matching live `paint_tonearm()` kinematics!
+fn blit_tonearm_exact(dst: &mut RgbaImage, src: &RgbaImage, disc_cx: f32, disc_cy: f32, r: f32, angle_deg: f32) {
+    let pivot_x = disc_cx + 0.96 * r;
+    let pivot_y = disc_cy - 0.82 * r;
+    let (sin_t, cos_t) = angle_deg.to_radians().sin_cos();
+    let sty_x = pivot_x + 1.408 * r * cos_t - 0.152 * r * sin_t;
+    let sty_y = pivot_y + 1.408 * r * sin_t + 0.152 * r * cos_t;
+
+    let img_w = src.width() as f32;
+    let img_h = src.height() as f32;
+    let piv_ix = 1349.0 * (img_w / 2720.0);
+    let piv_iy = 320.0 * (img_h / 1530.0);
+    let sty_ix = 1203.0 * (img_w / 2720.0);
+    let sty_iy = 1447.0 * (img_h / 1530.0);
+
+    let ivx = sty_ix - piv_ix;
+    let ivy = sty_iy - piv_iy;
+    let wvx = sty_x - pivot_x;
+    let wvy = sty_y - pivot_y;
+    let scale = (wvx * wvx + wvy * wvy).sqrt() / (ivx * ivx + ivy * ivy).sqrt().max(1.0);
+    let rot = wvy.atan2(wvx) - ivy.atan2(ivx);
+    let (sin_r, cos_r) = (-rot).sin_cos();
+    let inv_s = 1.0 / scale.max(1e-4);
+
+    // Bounding box around pivot & stylus
+    let x0 = ((pivot_x.min(sty_x) - r * 0.65) as i32).max(0);
+    let x1 = ((pivot_x.max(sty_x) + r * 0.65) as i32).min(dst.width() as i32 - 1);
+    let y0 = ((pivot_y.min(sty_y) - r * 0.45) as i32).max(0);
+    let y1 = ((pivot_y.max(sty_y) + r * 0.45) as i32).min(dst.height() as i32 - 1);
+
+    for py in y0..=y1 {
+        let dy = py as f32 - pivot_y;
+        for px in x0..=x1 {
+            let dx = px as f32 - pivot_x;
+            let sx = (dx * cos_r - dy * sin_r) * inv_s + piv_ix;
+            let sy = (dx * sin_r + dy * cos_r) * inv_s + piv_iy;
+            if sx >= 0.0 && sx < img_w && sy >= 0.0 && sy < img_h {
+                let sp = *src.get_pixel(sx as u32, sy as u32);
+                if sp[3] > 2 {
+                    blend_px(dst.get_pixel_mut(px as u32, py as u32), sp);
+                }
+            }
+        }
+    }
+}
+
+fn draw_stylized_tonearm(dst: &mut RgbaImage, disc_cx: f32, disc_cy: f32, r: f32, angle_deg: f32) {
+    let pivot_x = disc_cx + 0.96 * r;
+    let pivot_y = disc_cy - 0.82 * r;
+    let (sin_t, cos_t) = angle_deg.to_radians().sin_cos();
+    let to_w = |u: f32, v: f32| ((pivot_x + u * cos_t - v * sin_t) as i32, (pivot_y + u * sin_t + v * cos_t) as i32);
+
+    fill_circle(dst, pivot_x as i32, pivot_y as i32, (0.15 * r) as i32, Rgba([218, 222, 228, 255]));
+    fill_circle(dst, pivot_x as i32, pivot_y as i32, (0.05 * r) as i32, Rgba([44, 48, 56, 255]));
+    let cw0 = to_w(-0.05 * r, 0.0);
+    let cw1 = to_w(-0.19 * r, 0.0);
+    draw_thick_line(dst, cw0.0, cw0.1, cw1.0, cw1.1, (0.085 * r) as i32, Rgba([192, 198, 208, 255]));
+
+    let elb = to_w(1.06 * r, 0.0);
+    let col = to_w(1.22 * r, 0.075 * r);
+    let tip = to_w(1.38 * r, 0.140 * r);
+    let tw = (0.036 * r) as i32;
+    draw_thick_line(dst, pivot_x as i32 + 5, pivot_y as i32 + 8, elb.0 + 5, elb.1 + 8, tw, Rgba([0, 0, 0, 95]));
+    draw_thick_line(dst, pivot_x as i32, pivot_y as i32, elb.0, elb.1, tw, Rgba([216, 220, 228, 255]));
+    draw_thick_line(dst, elb.0, elb.1, col.0, col.1, tw, Rgba([216, 220, 228, 255]));
+    draw_thick_line(dst, col.0, col.1, tip.0, tip.1, (0.075 * r) as i32, Rgba([24, 26, 32, 255]));
+}
+
+fn draw_ring(img: &mut RgbaImage, cx: i32, cy: i32, r: i32, thick: i32, col: Rgba<u8>) {
+    if col[3] == 0 || r <= 0 {
+        return;
+    }
+    let steps = (r * 3).clamp(48, 240);
+    for i in 0..steps {
+        let a = (i as f32 / steps as f32) * std::f32::consts::TAU;
+        let x = cx + (a.cos() * r as f32) as i32;
+        let y = cy + (a.sin() * r as f32) as i32;
+        fill_circle(img, x, y, (thick / 2).max(1), col);
+    }
+}
+
+fn draw_arc(img: &mut RgbaImage, cx: i32, cy: i32, r: i32, start_deg: f32, end_deg: f32, thick: i32, col: Rgba<u8>) {
+    if end_deg <= start_deg || col[3] == 0 {
+        return;
+    }
+    let steps = (((end_deg - start_deg) * 0.8).ceil() as i32).max(12);
+    for i in 0..=steps {
+        let a = (start_deg + (end_deg - start_deg) * (i as f32 / steps as f32)).to_radians();
+        let x = cx + (a.cos() * r as f32) as i32;
+        let y = cy + (a.sin() * r as f32) as i32;
+        fill_circle(img, x, y, (thick / 2).max(1), col);
+    }
 }
 
 fn make_gradient_bg(w: u32, h: u32, accent: [u8; 3]) -> RgbaImage {
@@ -343,6 +719,22 @@ fn blend_px(dst: &mut Rgba<u8>, src: Rgba<u8>) {
     dst[3] = 255;
 }
 
+fn blend_px_alpha(dst: &mut Rgba<u8>, src: Rgba<u8>) {
+    let sa = src[3] as u32;
+    if sa == 0 {
+        return;
+    }
+    let da = dst[3] as u32;
+    let out_a = sa + (da * (255 - sa)) / 255;
+    if out_a == 0 {
+        return;
+    }
+    dst[0] = ((src[0] as u32 * sa + dst[0] as u32 * da * (255 - sa) / 255) / out_a) as u8;
+    dst[1] = ((src[1] as u32 * sa + dst[1] as u32 * da * (255 - sa) / 255) / out_a) as u8;
+    dst[2] = ((src[2] as u32 * sa + dst[2] as u32 * da * (255 - sa) / 255) / out_a) as u8;
+    dst[3] = out_a.min(255) as u8;
+}
+
 fn fill_circle(img: &mut RgbaImage, cx: i32, cy: i32, r: i32, col: Rgba<u8>) {
     let r2 = r * r;
     let x0 = (cx - r).max(0);
@@ -357,69 +749,6 @@ fn fill_circle(img: &mut RgbaImage, cx: i32, cy: i32, r: i32, col: Rgba<u8>) {
                 blend_px(img.get_pixel_mut(x as u32, y as u32), col);
             }
         }
-    }
-}
-
-fn draw_vinyl_disc(img: &mut RgbaImage, cx: i32, cy: i32, r: i32, angle: f32, finish: usize, base: [u8; 3]) {
-    let rf = r as f32;
-    let x0 = (cx - r).max(0);
-    let x1 = (cx + r).min(img.width() as i32 - 1);
-    let y0 = (cy - r).max(0);
-    let y1 = (cy + r).min(img.height() as i32 - 1);
-    for y in y0..=y1 {
-        let dy = (y - cy) as f32;
-        for x in x0..=x1 {
-            let dx = (x - cx) as f32;
-            let dist = (dx * dx + dy * dy).sqrt();
-            if dist > rf {
-                continue;
-            }
-            let rn = dist / rf;
-            let ang = dy.atan2(dx) - angle;
-            let aniso = (ang * 2.0 - 0.8).cos().abs().powf(3.0) * 48.0;
-            let groove = if rn > 0.36 { (rn * 220.0).sin() * 10.0 } else { 0.0 };
-            let swirl = if matches!(finish, 4 | 5 | 7 | 13 | 14) {
-                ((ang * 3.0 + rn * 8.0).sin() * 0.5 + 0.5) * 42.0
-            } else {
-                0.0
-            };
-            let (br, bg, bb) = if finish == 15 {
-                (212.0, 174.0, 62.0)
-            } else {
-                (base[0] as f32, base[1] as f32, base[2] as f32)
-            };
-            let px = Rgba([
-                (br + aniso + groove + swirl).clamp(0.0, 255.0) as u8,
-                (bg + aniso + groove).clamp(0.0, 255.0) as u8,
-                (bb + aniso + groove + swirl * 0.5).clamp(0.0, 255.0) as u8,
-                if finish == 1 { 205 } else { 255 },
-            ]);
-            blend_px(img.get_pixel_mut(x as u32, y as u32), px);
-        }
-    }
-}
-
-fn draw_tape_spool(
-    img: &mut RgbaImage,
-    cx: i32,
-    cy: i32,
-    r: i32,
-    angle: f32,
-    base: [u8; 3],
-    tape_c: Rgba<u8>,
-    full_art: bool,
-) {
-    fill_circle(img, cx, cy, r, Rgba([base[0], base[1], base[2], 255]));
-    if !full_art {
-        fill_circle(img, cx, cy, (r as f32 * 0.72) as i32, tape_c);
-    }
-    fill_circle(img, cx, cy, (r as f32 * 0.22) as i32, Rgba([206, 212, 222, 255]));
-    fill_circle(img, cx, cy, (r as f32 * 0.11) as i32, Rgba([18, 20, 24, 255]));
-    for k in 0..3 {
-        let a = angle + k as f32 * (std::f32::consts::TAU / 3.0);
-        let x2 = cx + (a.cos() * r as f32 * 0.88) as i32;
-        let y2 = cy + (a.sin() * r as f32 * 0.88) as i32;
-        draw_thick_line(img, cx, cy, x2, y2, 7, Rgba([220, 226, 236, 220]));
     }
 }
 
@@ -447,6 +776,29 @@ fn fill_rounded_rect(img: &mut RgbaImage, x: i32, y: i32, w: i32, h: i32, rad: i
             };
             if rx * rx + ry * ry <= rad * rad {
                 blend_px(img.get_pixel_mut(px as u32, py as u32), col);
+            }
+        }
+    }
+}
+
+fn blit_rounded_over(dst: &mut RgbaImage, src: &RgbaImage, ox: i32, oy: i32, rad: i32) {
+    let w = src.width() as i32;
+    let h = src.height() as i32;
+    let rad = rad.min(w / 2).min(h / 2);
+    for sy in 0..h {
+        let dy = oy + sy;
+        if dy < 0 || dy >= dst.height() as i32 {
+            continue;
+        }
+        let ry = if sy < rad { rad - sy } else if sy > h - 1 - rad { sy - (h - 1 - rad) } else { 0 };
+        for sx in 0..w {
+            let dx = ox + sx;
+            if dx < 0 || dx >= dst.width() as i32 {
+                continue;
+            }
+            let rx = if sx < rad { rad - sx } else if sx > w - 1 - rad { sx - (w - 1 - rad) } else { 0 };
+            if rx * rx + ry * ry <= rad * rad {
+                blend_px(dst.get_pixel_mut(dx as u32, dy as u32), *src.get_pixel(sx as u32, sy as u32));
             }
         }
     }
@@ -520,12 +872,12 @@ fn truncate_ascii(s: &str, max_chars: usize) -> String {
     }
 }
 
-fn draw_text_centered(img: &mut RgbaImage, cx: i32, y: i32, text: &str, scale: i32, col: Rgba<u8>) {
+fn draw_text_centered_fallback(img: &mut RgbaImage, cx: i32, y: i32, text: &str, scale: i32, col: Rgba<u8>) {
     let w = (text.len() as i32) * 6 * scale;
-    draw_text(img, cx - w / 2, y, text, scale, col);
+    draw_text_fallback(img, cx - w / 2, y, text, scale, col);
 }
 
-fn draw_text(img: &mut RgbaImage, mut x: i32, y: i32, text: &str, scale: i32, col: Rgba<u8>) {
+fn draw_text_fallback(img: &mut RgbaImage, mut x: i32, y: i32, text: &str, scale: i32, col: Rgba<u8>) {
     for ch in text.chars() {
         let rows = glyph_5x7(ch.to_ascii_uppercase());
         for (ry, &bits) in rows.iter().enumerate() {
@@ -602,7 +954,7 @@ mod tests {
 
     #[test]
     fn replay_story_png_exports_1080x1920() {
-        let dir = std::env::temp_dir().join("rechord-wave3-replay-png-test");
+        let dir = std::env::temp_dir().join("rechord-wave5-replay-png-test");
         let _ = std::fs::remove_dir_all(&dir);
         let spec = ReplayCardSpec {
             year: 2026,

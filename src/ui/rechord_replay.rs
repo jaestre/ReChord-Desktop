@@ -29,6 +29,7 @@ pub enum SearchModeTab {
     YouTube,
     LocalMusic,
     Addons,
+    Servers,
 }
 
 /// Computes the current UTC calendar year from `UNIX_EPOCH` without requiring `chrono`.
@@ -612,12 +613,7 @@ pub fn show_replay_story_modal(app: &mut App, ctx: &egui::Context) {
                     Ok(saved) => {
                         app.rechord.replay_share_msg = "Saved 1080×1920 PNG to Snippets!".into();
                         app.toast(format!("Saved Replay Story PNG: {}", saved.display()));
-                        #[cfg(windows)]
-                        {
-                            let _ = std::process::Command::new("explorer.exe")
-                                .arg(format!("/select,{}", saved.display()))
-                                .spawn();
-                        }
+                        crate::downloads::show_file(&saved);
                     }
                     Err(e) => {
                         app.rechord.replay_share_msg = e;
@@ -652,12 +648,6 @@ pub fn search_extra_body(app: &mut App, ui: &mut Ui, q: &str) {
         match res {
             Ok(p) => {
                 app.toast(format!("Downloaded FLAC: {}", p.file_name().and_then(|s| s.to_str()).unwrap_or("track.flac")));
-                #[cfg(windows)]
-                {
-                    let _ = std::process::Command::new("explorer.exe")
-                        .arg(format!("/select,{}", p.display()))
-                        .spawn();
-                }
             }
             Err(e) => app.toast(format!("Add-on FLAC download failed: {e}")),
         }
@@ -669,6 +659,7 @@ pub fn search_extra_body(app: &mut App, ui: &mut Ui, q: &str) {
         let hint = match app.rechord.search_mode {
             SearchModeTab::LocalMusic => "Type above and press Enter to search your Local Music library (including DSD & Hi-Res).",
             SearchModeTab::Addons => "Type above and press Enter to search signed-in Qobuz, TIDAL (PKCE), and Deezer add-ons.",
+            SearchModeTab::Servers => "Type above and press Enter to search your connected Jellyfin and Plex music servers.",
             SearchModeTab::YouTube => "",
         };
         ui.label(RichText::new(hint).color(theme::text_dim()));
@@ -831,6 +822,9 @@ pub fn search_extra_body(app: &mut App, ui: &mut Ui, q: &str) {
                 }
                 ui.add_space(4.0);
             }
+        }
+        SearchModeTab::Servers => {
+            super::rechord_ui::server_search_body(app, ui, query);
         }
         SearchModeTab::YouTube => {}
     }
