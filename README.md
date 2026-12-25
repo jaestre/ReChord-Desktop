@@ -9,7 +9,7 @@
 </p>
 
 <p align="center">
-  <b>Windows</b> · <b>GPL-3.0</b> · <b>v1.14</b>
+  <b>Windows</b> · <b>GPL-3.0</b> · <b>v1.18</b>
 </p>
 
 > ReChord Desktop is an independent, unofficial client. It is not affiliated with, endorsed by, or
