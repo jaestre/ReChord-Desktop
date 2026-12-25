@@ -11,7 +11,7 @@
 
 ### End task
 
-- `cargo build --release --locked`: success (9m 28s). Pruned `target/debug` and `target/tmp`; `target/release` retained (live build generation only); `target` now holds `release`, `.rustc_info.json`, `CACHEDIR.TAG`.
+- `cargo build --release --locked`: success (3m 09s). Pruned `target/debug` and `target/tmp`; `target/release` retained (live build generation only); `target` now holds `release`, `.rustc_info.json`, `CACHEDIR.TAG`.
 - `DEVELOPMENT.md` updated with the merge notes.
 
 ## ReChord-Desktop-main folder merge (wave 2) (2026-12-25, v1.19 rebuild)
