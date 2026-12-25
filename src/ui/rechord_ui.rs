@@ -123,6 +123,20 @@ pub struct ReChordState {
     pub addon_login_result: Arc<Mutex<Option<(StreamingAddonProvider, crate::login::Outcome)>>>,
     pub addon_notice: String,
     pub reel_angle: f64,
+    // Wave 3: Replay Story Mode + Search by Add-on state
+    pub replay_story_open: bool,
+    pub replay_slide: usize,
+    pub replay_slide_started: f64,
+    pub replay_paused: bool,
+    pub replay_year: i32,
+    pub replay_share_msg: String,
+    pub search_mode: super::rechord_replay::SearchModeTab,
+    pub addon_search_busy: bool,
+    pub addon_search_last_q: String,
+    pub addon_search_results: Vec<crate::rechord_addons::AddonSearchTrack>,
+    pub addon_search_rx: Arc<Mutex<Option<(String, Vec<crate::rechord_addons::AddonSearchTrack>)>>>,
+    pub addon_dl_busy: Option<String>,
+    pub addon_dl_rx: Arc<Mutex<Option<Result<PathBuf, String>>>>,
 }
 
 impl Default for ReChordState {
@@ -172,6 +186,19 @@ impl Default for ReChordState {
             addon_login_result: Arc::new(Mutex::new(None)),
             addon_notice: String::new(),
             reel_angle: 0.0,
+            replay_story_open: false,
+            replay_slide: 0,
+            replay_slide_started: 0.0,
+            replay_paused: false,
+            replay_year: super::rechord_replay::active_replay_year(),
+            replay_share_msg: String::new(),
+            search_mode: super::rechord_replay::SearchModeTab::YouTube,
+            addon_search_busy: false,
+            addon_search_last_q: String::new(),
+            addon_search_results: Vec::new(),
+            addon_search_rx: Arc::new(Mutex::new(None)),
+            addon_dl_busy: None,
+            addon_dl_rx: Arc::new(Mutex::new(None)),
         }
     }
 }
@@ -233,6 +260,7 @@ impl ReChordState {
         if let Some(v) = get("rechord_strict_lossless") {
             s.strict_lossless = v == "1";
         }
+        crate::rechord_addons::set_strict_lossless(s.strict_lossless);
         if let Some(v) = get("rechord_peq_mode") {
             s.peq_mode = v == "1";
         }
@@ -856,8 +884,13 @@ fn render_local_track_rows(app: &mut App, ui: &mut Ui, list: &[&crate::local::Lo
     }
 }
 
-/// Your Listening Experience & ReChord Recap page (#5, #13, #17).
+/// Your Listening Experience & ReChord Recap page (#4, #13, #17).
 pub fn recap_page(app: &mut App, ui: &mut Ui) {
+    super::rechord_replay::your_listening_experience_page(app, ui);
+}
+
+#[allow(dead_code)]
+fn _recap_page_legacy_unused(app: &mut App, ui: &mut Ui) {
     pages::page_title(ui, "Your Listening Experience");
     ui.add_space(6.0);
     ui.horizontal(|ui| {
@@ -1073,6 +1106,7 @@ pub fn modals(app: &mut App, ctx: &egui::Context) {
     }
 
     super::rechord_faces::show_appearance_modal(app, ctx);
+    super::rechord_replay::show_replay_story_modal(app, ctx);
 
     if app.rechord.show_share_clip_modal {
         let mut open = true;
@@ -1107,45 +1141,53 @@ pub fn modals(app: &mut App, ctx: &egui::Context) {
                 });
                 ui.add_space(10.0);
                 let busy = app.rechord.share_busy;
-                if ui.add_enabled(!busy, egui::Button::new(if busy { "Exporting 15s MP4..." } else { "Export 15s Clip (FFmpeg)" })).clicked() {
+                if ui.add_enabled(!busy, egui::Button::new(if busy { "Rendering 1080×1920 15s MP4…" } else { "Export 15s 9:16 Story Clip (MP4)" })).clicked() {
                     let src_audio = crate::local::path(&track.id)
-                        .or_else(|| crate::downloads::file_for(&track));
+                        .or_else(|| crate::downloads::file_for(&track))
+                        .or_else(|| crate::rechord_addons::cached_addon_path(app.backend.data_dir(), &track.id));
                     if let Some(src_path) = src_audio {
                         if let Some(ffmpeg) = resolve_bundled_tool("ffmpeg", app.backend.data_dir()) {
-                            let req = SnippetExportRequest::new_15s(
-                                src_path,
-                                &crate::downloads::folder(),
-                                app.rechord.share_start_secs as f64,
-                                face,
-                                photo,
-                                track.title.clone(),
-                                track.artist_line(),
+                            let accent = app.accent_color();
+                            let vinyl_base = super::rechord_faces::resolve_vinyl_base_rgb(
+                                app.rechord.vinyl_color_mode,
+                                accent,
+                                app.rechord.vinyl_custom_rgb,
                             );
+                            let speaker_base = super::rechord_faces::resolve_speaker_base_rgb(
+                                app.rechord.speaker_color_mode,
+                                accent,
+                                app.rechord.speaker_custom_rgb,
+                            );
+                            let spec = crate::video_clip::StoryClipSpec {
+                                source_audio: src_path,
+                                cover_path: crate::local::cover_file(&track.id),
+                                output_dir: crate::downloads::folder(),
+                                start_secs: app.rechord.share_start_secs as f64,
+                                face,
+                                photorealistic: photo,
+                                vinyl_finish: app.rechord.face_config.vinyl_finish_index,
+                                vinyl_base_rgb: vinyl_base,
+                                cassette_full_art: app.rechord.cassette_full_art,
+                                cassette_brown_tape: app.rechord.cassette_brown_tape,
+                                speaker_finish: app.rechord.face_config.speaker_cone_finish_index,
+                                speaker_base_rgb: speaker_base,
+                                title: track.title.clone(),
+                                artist: track.artist_line(),
+                                accent_rgb: [accent.r(), accent.g(), accent.b()],
+                            };
                             app.rechord.share_busy = true;
                             let slot = app.rechord.share_status.clone();
                             let ctx = ui.ctx().clone();
                             std::thread::spawn(move || {
-                                let (bin, args) = req.build_ffmpeg_clip_args(&ffmpeg);
-                                let mut cmd = std::process::Command::new(&bin);
-                                cmd.args(&args);
-                                #[cfg(windows)]
-                                {
-                                    use std::os::windows::process::CommandExt;
-                                    cmd.creation_flags(0x0800_0000);
-                                }
-                                let out = match cmd.status() {
-                                    Ok(st) if st.success() && req.output_mp4.is_file() => Ok(req.output_mp4),
-                                    Ok(_) => Err("FFmpeg returned an error while exporting clip.".into()),
-                                    Err(e) => Err(format!("Could not run FFmpeg: {e}")),
-                                };
+                                let out = crate::video_clip::export_story_snippet_mp4(&spec, &ffmpeg);
                                 *slot.lock().unwrap() = Some(out);
                                 ctx.request_repaint();
                             });
                         } else {
-                            app.toast("FFmpeg not found in bin\\ or PATH — required for 15s MP4 export.".to_owned());
+                            app.toast("FFmpeg not found in bin\\ or PATH — required for 15s 9:16 MP4 export.".to_owned());
                         }
                     } else {
-                        app.toast("Download or play a local track first to export its 15s audio clip.".to_owned());
+                        app.toast("Play a Local, Downloaded, or Add-on track to export its 15s 9:16 Story Clip.".to_owned());
                     }
                 }
             });
@@ -1163,7 +1205,9 @@ pub fn native_addons_settings(app: &mut App, ui: &mut Ui) {
                 "Strict Lossless / 24-bit Hi-Res Only",
                 Some("Never fall back to lossy MP3/AAC when streaming or downloading from Qobuz, TIDAL, or Deezer."),
                 |ui| {
-                    pages::toggle(ui, &mut app.rechord.strict_lossless, "Strict Lossless");
+                    if pages::toggle(ui, &mut app.rechord.strict_lossless, "Strict Lossless").changed() {
+                        crate::rechord_addons::set_strict_lossless(app.rechord.strict_lossless);
+                    }
                 },
             );
             for prov in StreamingAddonProvider::ALL {

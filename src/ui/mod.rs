@@ -53,6 +53,7 @@ pub use titlebar::set_view as set_titlebar_view;
 mod transfer;
 mod transition;
 mod rechord_faces;
+mod rechord_replay;
 mod rechord_ui;
 mod recognize;
 mod undo;

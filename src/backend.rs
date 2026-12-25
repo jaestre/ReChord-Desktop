@@ -3243,6 +3243,12 @@ impl Backend {
         if let Some(shared) = tokio::task::spawn_blocking(move || crate::downloads::open(&id).or_else(|| crate::local::open(&id))).await? {
             return Ok((Found::Saved(shared), None));
         }
+        if crate::rechord_addons::is_addon_id(video_id) {
+            let strict = crate::rechord_addons::is_strict_lossless();
+            if let Some(shared) = crate::rechord_addons::open_addon_stream(&self.http(), &self.data_dir, video_id, strict).await? {
+                return Ok((Found::Saved(shared), None));
+            }
+        }
         // With "play YouTube first" on, the addons are left to the background upgrade
         // instead of the play path — unless YouTube itself is turned off, in which case
         // pre-YouTube sources are the only way to play the track.

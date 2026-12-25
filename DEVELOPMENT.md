@@ -1,4 +1,4 @@
-﻿- `cargo build --release --locked`: success (8m 37s). Release artifact: `ReChord-PC-v1.19.exe` (70,210,048 bytes, SHA-256 `56e67e57183675c74177e7d76c8d836f25a97ca89f97ee7e24c25f79fe0eb9c0`; not committed, `*.exe` gitignored). `ReChord-PC-v1.18.exe` (28,885,504 bytes), `ReChord-PC-v1.17.exe` and `ReChord-PC-v1.16.exe` retained.
+﻿- `cargo build --release --locked`: success (8m 22s). Release artifact: `ReChord-PC-v1.19.exe` (70,753,280 bytes, SHA-256 `47a18b4690dfdf0d2ff4c6f2ae9067387317c61e227a432788371d5575d66326`; not committed, `*.exe` gitignored). `ReChord-PC-v1.18.exe` (28,885,504 bytes), `ReChord-PC-v1.17.exe` and `ReChord-PC-v1.16.exe` retained.
 - **End task:** pruned `target/debug` and `target/tmp`; `target/release` retained (live build generation only); `target` now holds `release`, `.rustc_info.json`, `CACHEDIR.TAG`.
 
 ## ReChord-Desktop-main folder merge (2026-12-25, v1.19 rebuild)
@@ -24,6 +24,19 @@
 ### End task
 
 - `cargo build --release --locked`: success (8m 37s). Pruned `target/debug` and `target/tmp`; `target/release` retained (live build generation only); `target` now holds `release`, `.rustc_info.json`, `CACHEDIR.TAG`.
+- `DEVELOPMENT.md` updated with the merge notes.
+
+## ReChord-Desktop-main folder merge (wave 3) (2026-12-25, v1.19 rebuild)
+
+- Third full-tree adoption of the `ReChord-Desktop-main/` folder (wave 3). Per the merge policy the sub's differing files were adopted wholesale: 5 tracked files updated (`src/backend.rs`, `src/main.rs`, `src/ui/mod.rs`, `src/ui/pages.rs`, `src/ui/rechord_ui.rs`), 4 files added (`RECHORD_WAVE3_NOTES.md`, `src/rechord_addons.rs`, `src/ui/rechord_replay.rs`, `src/video_clip.rs`), the sub folder deleted, and the local `ReChord-PC-v1.16.exe` ... `v1.19.exe` retained (not committed, `*.exe` gitignored).
+- **Wave 3 fixes (#4, #13, #16, #18, #20):** dynamic `REPLAY '26`/`'27` Story Mode with 11-slide Story Deck Modal + 1080x1920 PNG export (`src/ui/rechord_replay.rs`); real 1080x1920 15s animated 9:16 Share Clip MP4 export via bundled FFmpeg (`src/video_clip.rs`); search by add-on with `Local Music` / `Add-ons (Qobuz · TIDAL · Deezer)` scope chips (`src/ui/pages.rs`); Qobuz/TIDAL/Deezer native streaming + FLAC downloads (`src/rechord_addons.rs`, `src/backend.rs`).
+- **Compile fix:** `src/ui/rechord_replay.rs::search_extra_body` held the `addon_dl_rx` mutex guard across `app.toast(...)` (E0502); the result is now taken out of the guard scope before mutating `app`.
+- **Version 1.19:** unchanged (`Cargo.toml` `version = "1.19.0"`).
+- **Release artifact:** `ReChord-PC-v1.19.exe` (70,753,280 bytes, SHA-256 `47a18b4690dfdf0d2ff4c6f2ae9067387317c61e227a432788371d5575d66326`; not committed, `*.exe` gitignored).
+
+### End task
+
+- `cargo build --release --locked`: success (8m 22s). Pruned `target/debug` and `target/tmp`; `target/release` retained (live build generation only); `target` now holds `release`, `.rustc_info.json`, `CACHEDIR.TAG`.
 - `DEVELOPMENT.md` updated with the merge notes.
 
 ## ReChord Desktop v4.0.0 FullPort merge (2026-12-25, v1.19 rebuild)

@@ -898,15 +898,29 @@ fn search(app: &mut App, ui: &mut Ui, q: &str, now: f64) {
     super::shell::search_field(app, ui, ui.available_width().min(560.0));
     // Where the search looks, as on the website: everywhere, or your own music.
     ui.add_space(10.0);
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 8.0;
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = vec2(8.0, 6.0);
+        let yt_mode = app.rechord.search_mode == super::rechord_replay::SearchModeTab::YouTube;
         for (scope, label) in [(crate::ytm::Scope::Everywhere, "YT Music"), (crate::ytm::Scope::Library, "Library"), (crate::ytm::Scope::Uploads, "Uploads")] {
-            if widgets::chip(ui, label, app.search_scope == scope).clicked() && app.search_scope != scope {
-                app.search_scope = scope;
-                app.search = None;
+            if widgets::chip(ui, label, yt_mode && app.search_scope == scope).clicked() {
+                app.rechord.search_mode = super::rechord_replay::SearchModeTab::YouTube;
+                if app.search_scope != scope {
+                    app.search_scope = scope;
+                    app.search = None;
+                }
             }
         }
+        if widgets::chip(ui, "Local Music", app.rechord.search_mode == super::rechord_replay::SearchModeTab::LocalMusic).clicked() {
+            app.rechord.search_mode = super::rechord_replay::SearchModeTab::LocalMusic;
+        }
+        if widgets::chip(ui, "Add-ons (Qobuz · TIDAL · Deezer)", app.rechord.search_mode == super::rechord_replay::SearchModeTab::Addons).clicked() {
+            app.rechord.search_mode = super::rechord_replay::SearchModeTab::Addons;
+        }
     });
+    if app.rechord.search_mode != super::rechord_replay::SearchModeTab::YouTube {
+        super::rechord_replay::search_extra_body(app, ui, q);
+        return;
+    }
     if q.trim().is_empty() {
         ui.add_space(26.0);
         // The suggestions dropdown shows the same searches; both at once read as stray
