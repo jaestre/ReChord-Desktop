@@ -1427,7 +1427,7 @@ pub struct App {
     smoke: Option<String>,
     /// The one part of egui's memory that's saved (see `save`).
     zoom: f32,
-    /// All live ReChord UI/audio/face/local/recap/addon state.
+    /// Live ReChord Drop 1 UI/local/recap/DSD/autofill state.
     pub(super) rechord: rechord_ui::ReChordState,
 }
 
@@ -2038,7 +2038,7 @@ impl App {
             hidden_tracks: Arc::new(get("hidden_tracks").and_then(|j| serde_json::from_str(&j).ok()).unwrap_or_default()),
             share_pending: None,
             smoke: None,
-            rechord: rechord_ui::ReChordState::load_from(&get, &data_dir),
+            rechord: rechord_ui::ReChordState::load_from(&get),
         };
         app.request_liked(false);
         // The transitions multiplier, before the first frame styles its animation time.
@@ -2357,6 +2357,11 @@ impl App {
                 self.all_downloaded.clear();
                 None
             }
+            Page::LocalMusic => {
+                self.read_local();
+                None
+            }
+            Page::Recap => None,
             Page::Library(LibTab::Saved) => {
                 if self.logged_in {
                     self.visit_list(LIBRARY_SONGS, false);
@@ -2382,7 +2387,7 @@ impl App {
             Page::ArtistShelf { artist, title } => self.shelf.as_ref().is_some_and(|s| s.key == (artist.clone(), title.clone()) && !s.loading),
             Page::Library(LibTab::History) => self.history.is_some(),
             Page::Library(LibTab::Uploads) => self.uploads.is_some() || !self.logged_in,
-            Page::Downloads => true,
+            Page::Downloads | Page::LocalMusic | Page::Recap => true,
             Page::Library(LibTab::Songs) => self.opened(LIKED_MUSIC).is_some(),
             Page::Library(LibTab::Saved) => self.opened(LIBRARY_SONGS).is_some(),
             Page::Library(_) => self.library.is_some(),
@@ -3811,10 +3816,9 @@ impl eframe::App for App {
         ctx.data_mut(|d| {
             d.insert_temp(
                 egui::Id::new("rechord_unfolding_sleeves"),
-                self.rechord.face_config.unfolding_vinyl_sleeves,
+                self.rechord.unfolding_vinyl_sleeves,
             );
         });
-        rechord_ui::modals(self, &ctx);
         self.draw_dialog(&ctx);
         palette::show(self, &ctx);
         notes::card(self, &ctx);

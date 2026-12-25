@@ -1200,10 +1200,6 @@ impl AudioHandle {
         self.status.eq.set(on, gains, no_clip);
     }
 
-    pub fn set_parametric_eq(&self, cfg: crate::rechord_phase3::ParametricEqConfig) {
-        self.status.eq.set_parametric(cfg);
-    }
-
     /// Takes effect at once.
     pub fn set_speed(&self, speed: f32) {
         self.status.speed.set(speed);

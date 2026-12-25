@@ -833,6 +833,9 @@ impl App {
         // Noted again once it's playing: one that fails to start has got nowhere.
         self.left_from = None;
         let Some(track) = self.current().cloned() else { return };
+        if report && crate::local::is_local(&track.id) {
+            crate::local::record_play(&track.id);
+        }
         self.note_list_place(&track.id);
         // A link's time goes before where it was left.
         let linked = if at.is_zero() && !as_song && !resume_held { self.link_start(&track.id, track.duration) } else { None };

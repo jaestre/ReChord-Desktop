@@ -67,7 +67,7 @@ impl App {
     }
 
     /// Recursively scans a chosen folder AND all nested subfolders (handles large
-    /// artist/album trees such as 20,000+ songs under Downloads\Music\...\...).
+    /// multi-level artist/album libraries such as 20,000+ songs under Downloads\Music).
     pub(super) fn pick_local_folder(&self, ctx: &egui::Context) {
         let (ctx, added) = (ctx.clone(), self.local_added.clone());
         std::thread::spawn(move || {
@@ -146,7 +146,7 @@ const UPLOAD_EXTS: &[&str] = &["mp3", "m4a", "flac", "ogg", "wma"];
 
 /// What local music plays (see [`crate::local`]): the audio rodio opens, which is one
 /// list shorter than YouTube Music's — nothing here decodes WMA.
-const LOCAL_EXTS: &[&str] = &["mp3", "m4a", "mp4", "m4b", "aac", "flac", "ogg", "oga", "wav", "webm", "mka", "mkv"];
+const LOCAL_EXTS: &[&str] = &["mp3", "m4a", "mp4", "m4b", "aac", "flac", "ogg", "oga", "wav", "webm", "mka", "mkv", "dsf", "dff", "aiff", "aif", "alac", "wv", "ape"];
 
 /// Expandable "Sign in with cookies" input shared by Google account settings and
 /// Spotify transfer settings. Returns `true` when the user submits a non-empty value.

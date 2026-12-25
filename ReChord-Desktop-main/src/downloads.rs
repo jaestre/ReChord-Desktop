@@ -533,24 +533,10 @@ pub fn save(t: &Track, audio: &[u8], duration_ms: u64, loudness_db: Option<f32>,
     let folder = folder();
     std::fs::create_dir_all(&folder)?;
     // MP3 arrives converted (the File format setting); the rest as YouTube sends it.
-    let want_flac = format() == FileFormat::Flac || audio.starts_with(b"fLaC");
-    let raw_ext = if audio.starts_with(b"fLaC") {
-        "flac"
-    } else if audio.get(4..8) == Some(b"ftyp") {
-        "m4a"
-    } else if crate::mp3::is_mp3(audio) {
-        "mp3"
-    } else {
-        "webm"
-    };
-    let ext = if want_flac { "flac" } else { raw_ext };
+    let ext = if audio.get(4..8) == Some(b"ftyp") { "m4a" } else if crate::mp3::is_mp3(audio) { "mp3" } else { "webm" };
     // A file already there for this song is replaced; another song's isn't.
     let mine = STATE.read().unwrap().index.get(&t.id).map(|e| e.path.clone());
-    let stem = if want_flac {
-        crate::rechord_phase2::format_streaming_flac_stem(&t.artist_line(), &t.title, t.explicit)
-    } else {
-        file_stem(t)
-    };
+    let stem = file_stem(t);
     let mut path = folder.join(format!("{stem}.{ext}"));
     let mut n = 2;
     while path.exists() && Some(&path) != mine.as_ref() {
@@ -559,60 +545,17 @@ pub fn save(t: &Track, audio: &[u8], duration_ms: u64, loudness_db: Option<f32>,
     }
     let part = path.with_extension(format!("{ext}.part"));
     let _writing = WRITING.lock().unwrap_or_else(|e| e.into_inner());
+    // YouTube's files say they're DASH segments ("dash" brand); as a file of its own,
+    // call it audio, which some players and Explorer go by.
     let mut audio = audio.to_vec();
     if audio.get(8..12) == Some(b"dash") {
         audio[8..12].copy_from_slice(b"M4A ");
     }
-    let tagged: anyhow::Result<()> = if want_flac {
-        let data_root = STATE.read().unwrap().file.parent().map(Path::to_path_buf).unwrap_or_default();
-        if let Some(ffmpeg) = crate::rechord_phase1::resolve_bundled_tool("ffmpeg", &data_root) {
-            let raw_in = path.with_extension(format!("raw.{raw_ext}"));
-            std::fs::write(&raw_in, &audio)?;
-            let cover_tmp = cover.as_deref().and_then(|cb| {
-                let cp = path.with_extension("cover.jpg");
-                std::fs::write(&cp, cb).ok().map(|_| cp)
-            });
-            let album_name = t.album.as_ref().map(|a| a.name.as_str()).unwrap_or("");
-            let args = crate::rechord_phase2::build_ffmpeg_flac_mux_args(
-                &raw_in,
-                &part,
-                cover_tmp.as_deref(),
-                None,
-                raw_ext == "flac",
-                &t.artist_line(),
-                &t.title,
-                album_name,
-            );
-            let mut cmd = std::process::Command::new(&ffmpeg);
-            cmd.args(&args);
-            #[cfg(windows)]
-            {
-                use std::os::windows::process::CommandExt;
-                cmd.creation_flags(0x0800_0000);
-            }
-            let status = cmd.status();
-            let _ = std::fs::remove_file(&raw_in);
-            if let Some(cp) = cover_tmp {
-                let _ = std::fs::remove_file(cp);
-            }
-            match status {
-                Ok(st) if st.success() && part.is_file() => Ok(()),
-                _ => {
-                    std::fs::write(&part, &audio)?;
-                    Ok(())
-                }
-            }
-        } else {
-            std::fs::write(&part, &audio)?;
-            Ok(())
-        }
-    } else {
-        std::fs::write(&part, &audio)?;
-        match ext {
-            "m4a" => tag(&part, t, cover),
-            "mp3" => tag_mp3(&part, t, cover),
-            _ => Ok(()),
-        }
+    std::fs::write(&part, &audio)?;
+    let tagged = match ext {
+        "m4a" => tag(&part, t, cover),
+        "mp3" => tag_mp3(&part, t, cover),
+        _ => Ok(()),
     };
     if let Err(e) = tagged {
         // Untagged audio still plays; keep it.

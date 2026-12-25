@@ -3103,7 +3103,7 @@ fn settings_tab(app: &mut App, ui: &mut Ui, tab: SettingsTab) {
         SettingsTab::Lyrics => settings_lyrics(app, ui),
         SettingsTab::Appearance => {
             settings_appearance(app, ui);
-            settings_player_faces(app, ui);
+            settings_sleeved_albums(app, ui);
             settings_artists(app, ui);
         }
         SettingsTab::Mini => settings_mini(app, ui),
@@ -3847,7 +3847,6 @@ fn settings_equalizer(app: &mut App, ui: &mut Ui) {
                     }
                 });
             });
-            super::rechord_ui::parametric_eq_settings_inner(app, ui);
         });
     });
 }
@@ -4112,7 +4111,6 @@ fn live_sources(app: &App) -> String {
 /// asked — each with its own settings under its row, like every other — then the
 /// servers themselves.
 fn settings_sources(app: &mut App, ui: &mut Ui) {
-    super::rechord_ui::native_addons_settings(app, ui);
     settings_section(ui, "How songs play", None, Some("Every source on this page plays by these, whichever one a song comes from."), |ui| {
         setting_row(ui, "Prefer Dolby Atmos", Some("Ask the addons for a Dolby Atmos copy when they offer one. Falls back to the best stereo copy when the stream's codec can't be decoded."), |ui| {
             if toggle(ui, &mut app.prefer_atmos, "Prefer Dolby Atmos").changed() {
@@ -6797,106 +6795,67 @@ mod settings_search_tests {
 }
 
 
-fn settings_player_faces(app: &mut App, ui: &mut Ui) {
-    settings_section(
-        ui,
-        "Player Faces",
-        Some(app.rechord.active_face.label()),
-        Some("Choose between Poster, Vinyl, Tape Reel, and Speaker layouts in Now Playing, toggle Photorealistic rendering, or open full face customization."),
-        |ui| {
-            setting_row(ui, "Default player face", Some("Also quickly cycle between all four layouts from the disc button in Now Playing."), |ui| {
-                for face in crate::rechord_phase1::PlaybackFace::ALL {
-                    if pill(ui, face.label(), None, app.rechord.active_face == face).clicked() {
-                        app.rechord.active_face = face;
-                    }
-                    ui.add_space(4.0);
-                }
-            });
-            divider(ui);
-            setting_row(ui, "Photorealistic playback", Some("Uses photographic tonearm, cassette deck, and paper/woven/aluminum speaker cones across Vinyl, Tape Reel, Speaker, and 15s Share Clips (Poster remains native cover art)."), |ui| {
-                toggle(ui, &mut app.rechord.face_config.enabled, "Photorealistic playback");
-            });
-            divider(ui);
-            setting_row(ui, "Sleeved vinyl albums", Some("Unfold a vinyl disc 1/3 out of album covers on hover in Albums views."), |ui| {
-                toggle(ui, &mut app.rechord.face_config.unfolding_vinyl_sleeves, "Sleeved vinyl albums");
-            });
-            divider(ui);
-            setting_row(ui, "Customize faces", Some("Configure 16 vinyl surface finishes, colors, tape reel appearance, and speaker cone materials."), |ui| {
-                if pill(ui, "Customize Vinyl / Tape / Speaker…", Some(icon::SPARKLES), false).clicked() {
-                    app.rechord.show_customize_modal = true;
-                }
-            });
-        },
-    );
+fn settings_sleeved_albums(app: &mut App, ui: &mut Ui) {
+    settings_section(ui, "Sleeved Vinyl Albums", None, Some("Display album covers as sleeved vinyl records that unfold 1/3 out on hover in Albums views."), |ui| {
+        setting_row(ui, "Sleeved vinyl albums", Some("Applies to both Local Music › Albums and Library › Albums."), |ui| {
+            toggle(ui, &mut app.rechord.unfolding_vinyl_sleeves, "Sleeved vinyl albums");
+        });
+    });
 }
 
 fn settings_dsd_playback(app: &mut App, ui: &mut Ui) {
-    settings_section(
-        ui,
-        "DSD Playback",
-        None,
-        Some("Native DSD64–DSD1024 (.dsf / .dff) playback through BitChord's Shared, WASAPI Exclusive, and ASIO Bit-Perfect pipeline."),
-        |ui| {
-            setting_row(ui, "DSD mode", Some("Native DoP v1.1 on bit-perfect Exclusive/ASIO USB DACs or high-precision FIR DSD→PCM decimation."), |ui| {
-                if pill(ui, "DSD→PCM (FIR)", None, app.rechord.dsd_mode == crate::rechord_phase3::DsdPlaybackMode::PcmFir).clicked() {
-                    app.rechord.dsd_mode = crate::rechord_phase3::DsdPlaybackMode::PcmFir;
+    settings_section(ui, "DSD Playback", None, Some("Native DSD64–DSD1024 (.dsf / .dff) playback through BitChord's Shared, WASAPI Exclusive, and ASIO Bit-Perfect pipeline."), |ui| {
+        setting_row(ui, "DSD→PCM Low-Pass Filter", Some("Ultrasonic noise cutoff for polyphase FIR decimation (30 kHz recommended for most DACs)."), |ui| {
+            for c in crate::audio::dsd::DsdLowPassCutoff::ALL {
+                if pill(ui, c.label(), None, app.rechord.dsd_cutoff == c).clicked() {
+                    app.rechord.dsd_cutoff = c;
+                    crate::local::set_dsd_prefs(app.rechord.dsd_cutoff, app.rechord.dsd_gain);
                 }
                 ui.add_space(4.0);
-                if pill(ui, "Native DoP", None, app.rechord.dsd_mode == crate::rechord_phase3::DsdPlaybackMode::NativeDoP).clicked() {
-                    app.rechord.dsd_mode = crate::rechord_phase3::DsdPlaybackMode::NativeDoP;
+            }
+        });
+        divider(ui);
+        setting_row(ui, "DSD→PCM Gain", Some("Compensates for the standard −6 dB DSD modulation level."), |ui| {
+            for g in crate::audio::dsd::DsdGainDb::ALL {
+                if pill(ui, g.label(), None, app.rechord.dsd_gain == g).clicked() {
+                    app.rechord.dsd_gain = g;
+                    crate::local::set_dsd_prefs(app.rechord.dsd_cutoff, app.rechord.dsd_gain);
                 }
-            });
-            divider(ui);
-            setting_row(ui, "DSD→PCM Low-Pass Filter", Some("Ultrasonic noise cutoff (30 kHz recommended for most DACs)."), |ui| {
-                for khz in [24u32, 30, 40, 50] {
-                    if pill(ui, &format!("{khz} kHz"), None, app.rechord.dsd_lpf_khz == khz).clicked() {
-                        app.rechord.dsd_lpf_khz = khz;
-                    }
-                    ui.add_space(4.0);
-                }
-            });
-        },
-    );
+                ui.add_space(4.0);
+            }
+        });
+    });
 }
 
 fn settings_queue_autofill(app: &mut App, ui: &mut Ui) {
-    settings_section(
-        ui,
-        "Play Queue Auto-Fill",
-        Some(app.rechord.queue_autofill.label()),
-        Some("Choose whether Play Queue auto-fill pulls upcoming tracks from your Local Media Library or from Streaming."),
-        |ui| {
-            setting_row(ui, "Auto-fill source", Some("Also switchable directly above the Up Next queue."), |ui| {
-                for src in crate::rechord_phase3::QueueAutofillSource::ALL {
-                    if pill(ui, src.label(), None, app.rechord.queue_autofill == src).clicked() {
-                        app.rechord.queue_autofill = src;
-                    }
-                    ui.add_space(4.0);
+    settings_section(ui, "Play Queue Auto-Fill", Some(app.rechord.queue_autofill.label()), Some("Choose whether Play Queue auto-fill pulls upcoming tracks from your Local Media Library or from Streaming."), |ui| {
+        setting_row(ui, "Auto-fill source", Some("Also switchable directly above the Up Next queue."), |ui| {
+            for src in crate::rechord_phase3::QueueAutofillSource::ALL {
+                if pill(ui, src.label(), None, app.rechord.queue_autofill == src).clicked() {
+                    app.rechord.queue_autofill = src;
                 }
-            });
-        },
-    );
+                ui.add_space(4.0);
+            }
+        });
+    });
 }
 
 fn settings_bundled_tools(app: &mut App, ui: &mut Ui) {
-    settings_section(
-        ui,
-        "Bundled Tools",
-        None,
-        Some("Portable ZIP and Windows Installer ship FFmpeg & FFprobe in bin\\ for 24-bit FLAC downloads and 15-second Share Clips — no manual PATH setup required."),
-        |ui| {
-            for (name, bin) in [("FFmpeg", "ffmpeg"), ("FFprobe", "ffprobe"), ("yt-dlp", "yt-dlp")] {
-                let found = crate::rechord_phase1::resolve_bundled_tool(bin, &app.data_dir);
-                let desc = found
-                    .as_ref()
-                    .map(|p| format!("Ready · {}", p.display()))
-                    .unwrap_or_else(|| "Not found in bin\\ or PATH".to_owned());
-                setting_row(ui, name, Some(&desc), |ui| {
-                    let lbl = if found.is_some() { "Ready" } else { "Missing" };
-                    ui.label(RichText::new(lbl).color(if found.is_some() { Color32::from_rgb(76, 214, 134) } else { Color32::from_rgb(245, 178, 72) }));
-                });
+    settings_section(ui, "Bundled Tools", None, Some("Portable ZIP and Windows Installer ship FFmpeg & FFprobe in bin\\ with zero manual PATH setup required."), |ui| {
+        let data_dir = app.backend.data_dir();
+        for (idx, (name, bin)) in [("FFmpeg", "ffmpeg"), ("FFprobe", "ffprobe"), ("yt-dlp", "yt-dlp")].iter().enumerate() {
+            if idx > 0 {
                 divider(ui);
             }
-        },
-    );
+            let found = crate::rechord_phase1::resolve_bundled_tool(bin, data_dir);
+            let desc = found
+                .as_ref()
+                .map(|p| format!("Ready · {}", p.display()))
+                .unwrap_or_else(|| "Not found in bin\\ or PATH".to_owned());
+            setting_row(ui, name, Some(&desc), |ui| {
+                let lbl = if found.is_some() { "Ready" } else { "Missing" };
+                ui.label(RichText::new(lbl).color(if found.is_some() { Color32::from_rgb(76, 214, 134) } else { Color32::from_rgb(245, 178, 72) }));
+            });
+        }
+    });
 }

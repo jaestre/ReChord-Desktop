@@ -2168,24 +2168,7 @@ fn light_paint(
                 lit.rows &= !(f.own.follow && b.height + 12.0 <= rect.height());
                 let word = |w: &Word| {
                     let at = content + w.pos.to_vec2();
-                    let bg_vanish = if w.bg {
-                        let role = if w.group % 2 == 0 {
-                            crate::rechord_phase4::VoiceTrackRole::BackingSecond
-                        } else {
-                            crate::rechord_phase4::VoiceTrackRole::BackingThird
-                        };
-                        let end_t = if w.dur > 0.05 { w.start + w.dur } else { b.end };
-                        crate::rechord_phase4::compute_voice_fade_alpha(
-                            role,
-                            t,
-                            w.start,
-                            end_t,
-                            crate::rechord_phase4::KaraokeVoiceFadeSpec::default(),
-                        )
-                    } else {
-                        1.0
-                    };
-                    let a = dim * bg_vanish;
+                    let a = dim * if w.bg { 0.78 } else { 1.0 };
                     let look = word_look(w, &lit, cfg);
                     let lit_on = look.opacity > 0.0 && look.end > 0.0;
                     if cfg.shadow {

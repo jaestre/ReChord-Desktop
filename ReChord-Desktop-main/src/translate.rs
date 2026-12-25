@@ -213,20 +213,7 @@ impl Client {
                 full.push_str(r);
             }
         }
-        let out: Vec<Option<String>> = full
-            .split(sep.as_str())
-            .enumerate()
-            .map(|(i, s)| {
-                let raw = s.trim();
-                if raw.is_empty() {
-                    return None;
-                }
-                lines
-                    .get(i)
-                    .and_then(|src| crate::rechord_phase4::sanitize_romanization_candidate(src, raw))
-                    .or_else(|| Some(raw.to_owned()))
-            })
-            .collect();
+        let out: Vec<Option<String>> = full.split(sep.as_str()).map(|s| Some(s.trim().to_owned()).filter(|s| !s.is_empty())).collect();
         anyhow::ensure!(out.len() == lines.len(), "romanization split into {} parts, expected {}", out.len(), lines.len());
         Ok(out)
     }

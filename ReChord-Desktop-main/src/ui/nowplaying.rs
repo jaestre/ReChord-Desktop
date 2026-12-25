@@ -533,24 +533,6 @@ fn body(app: &mut App, ui: &mut Ui, now: f64, flight: Option<Flight>) {
         let resp = ui.interact(r, egui::Id::unique(("np-corner", key)), Sense::click());
         named(resp, name).on_hover_text(name).on_hover_cursor(egui::CursorIcon::PointingHand)
     };
-    // Quick 4-layout face cycler (Poster -> Vinyl -> Tape Reel -> Speaker); right-click customizes.
-    let face_tip = format!("Player Face: {} (Click to cycle · Right-click to customize)", app.rechord.active_face.label());
-    let fr = corner(ui, pos2(area.right() - 108.0, area.bottom() - 20.0), "face-cycle", &face_tip);
-    let fh = theme::anim_bool(ui.ctx(), fr.id.with("h"), fr.hovered(), 0.15);
-    let face_on = app.rechord.active_face != crate::rechord_phase1::PlaybackFace::Poster;
-    ui.painter().circle_filled(fr.rect.center(), 17.0, theme::glass(0.09 + 0.07 * fh));
-    ui.painter().text(
-        fr.rect.center(),
-        Align2::CENTER_CENTER,
-        theme::icon::DISC_3.to_string(),
-        theme::icon_font(16.0),
-        if face_on { accent } else { ink(fh) },
-    );
-    if fr.clicked() {
-        app.rechord.active_face = app.rechord.active_face.cycle_next();
-    } else if fr.secondary_clicked() {
-        app.rechord.show_customize_modal = true;
-    }
     let r = corner(ui, pos2(area.right() - 64.0, area.bottom() - 20.0), "lyrics", tr!("settings-lyrics"));
     let h = theme::anim_bool(ui.ctx(), r.id.with("h"), r.hovered(), 0.15);
     let on = app.np_tab == NpTab::Lyrics && !no_lyrics;
@@ -1285,10 +1267,7 @@ fn cover_column(app: &mut App, ui: &mut Ui, col: Rect, track: &crate::model::Tra
         widgets::soft_shadow(ui, art, radius.min(255.0), 60.0, cs.shadow.min(1.0));
     }
     let tint = Color32::from_gray((cs.brightness.clamp(0.1, 1.0) * 255.0) as u8);
-    let face_drawn = !flying && super::rechord_ui::paint_now_playing_face(app, ui, drawn, track, playing(app), px);
-    if face_drawn {
-        // ReChord Vinyl / Tape Reel / Speaker face rendered directly over the glass stage.
-    } else if round {
+    if round {
         // Reduce motion (Settings › Appearance) stops the spin, not the shape.
         if cs.shape == Shape::Record && playing(app) && !app.reduce_motion {
             let dt = ui.input(|i| i.stable_dt).min(0.1) as f64;
@@ -2089,16 +2068,6 @@ fn options_menu(app: &mut App, ui: &mut Ui, rect: Rect, track: &crate::model::Tr
         }
         if widgets::menu_action(ui, Some(icon::RADIO), tr!("player-start-radio")) {
             app.actions.push(Action::Radio(track.clone()));
-        }
-        menu_divider(ui);
-        if widgets::menu_action(ui, Some(icon::DISC_3), &format!("Switch Player Face ({})", app.rechord.active_face.cycle_next().label())) {
-            app.rechord.active_face = app.rechord.active_face.cycle_next();
-        }
-        if widgets::menu_action(ui, Some(icon::SPARKLES), "Customize Vinyl / Tape / Speaker…") {
-            app.rechord.show_customize_modal = true;
-        }
-        if widgets::menu_action(ui, Some(icon::MUSIC), "Share 15s Clip (Current Face)…") {
-            app.rechord.show_share_clip_modal = true;
         }
         // The playlist row the song was played from, when it can come out of your own
         // playlist: the playing song's own row, not one of its other copies.

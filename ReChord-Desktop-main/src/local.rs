@@ -86,6 +86,9 @@ struct State {
     folders_file: PathBuf,
     /// Where the covers found are kept (the data dir's local-covers).
     covers: PathBuf,
+    /// Runtime DSD->PCM filter cutoff & gain preferences.
+    dsd_cutoff: crate::audio::dsd::DsdLowPassCutoff,
+    dsd_gain: crate::audio::dsd::DsdGainDb,
 }
 
 static STATE: LazyLock<RwLock<State>> = LazyLock::new(|| {
@@ -95,8 +98,16 @@ static STATE: LazyLock<RwLock<State>> = LazyLock::new(|| {
         file: PathBuf::new(),
         folders_file: PathBuf::new(),
         covers: PathBuf::new(),
+        dsd_cutoff: crate::audio::dsd::DsdLowPassCutoff::Hz30k,
+        dsd_gain: crate::audio::dsd::DsdGainDb::Db6,
     })
 });
+
+pub fn set_dsd_prefs(cutoff: crate::audio::dsd::DsdLowPassCutoff, gain: crate::audio::dsd::DsdGainDb) {
+    let mut st = STATE.write().unwrap();
+    st.dsd_cutoff = cutoff;
+    st.dsd_gain = gain;
+}
 
 /// Recursively collects every supported audio file (including `.dsf`/`.dff` DSD files)
 /// inside `root` and all nested subdirectories without following symlink cycles.
@@ -202,6 +213,9 @@ pub fn entries_meta() -> Vec<LocalMeta> {
 
 /// Returns the DSD / Hi-Res / Lossless / Lossy format sticker for a local track ID.
 pub fn format_sticker(id: &str) -> Option<crate::rechord_phase1::AudioFormatSticker> {
+    if !is_local(id) {
+        return None;
+    }
     let st = STATE.read().unwrap();
     let e = st.index.iter().find(|e| e.track.id == id)?;
     let ext = if !e.format_ext.is_empty() {
@@ -331,19 +345,29 @@ pub fn path(id: &str) -> Option<PathBuf> {
 /// A song's audio, as a complete stream buffer for playback. Nothing is transcoded:
 /// the bytes go in as they are on disk, and the decoder reads the format from them.
 pub fn open(id: &str) -> Option<Arc<Shared>> {
-    let entry = STATE.read().unwrap().index.iter().find(|e| e.track.id == id).cloned()?;
+    let (entry, dsd_cutoff, dsd_gain) = {
+        let st = STATE.read().unwrap();
+        let entry = st.index.iter().find(|e| e.track.id == id).cloned()?;
+        (entry, st.dsd_cutoff, st.dsd_gain)
+    };
     let ext = entry.path.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase).unwrap_or_default();
     log::info!("local {}: playing {}", entry.track.title, entry.path.display());
-    // Native DSD64–DSD1024 (.dsf / .dff) decoding via ReChord's FIR DSD->PCM engine!
+    // Native DSD64–DSD1024 (.dsf / .dff) decoding via ReChord's Gesemann polyphase FIR decimator!
     if matches!(ext.as_str(), "dsf" | "dff") {
-        if let Ok((pcm_bytes, rate, channels, dur_ms)) = decode_dsd_file_to_pcm_f32(&entry.path) {
-            return Some(Shared::from_bytes_with_format(
-                pcm_bytes,
-                dur_ms,
-                None,
-                Format::PcmF32 { rate, channels },
-                None,
-            ));
+        match decode_dsd_file_to_pcm_f32(&entry.path, dsd_cutoff, dsd_gain) {
+            Ok((pcm_bytes, rate, channels, dur_ms)) => {
+                return Some(Shared::from_bytes_with_format(
+                    pcm_bytes,
+                    dur_ms,
+                    None,
+                    Format::PcmF32 { rate, channels },
+                    None,
+                ));
+            }
+            Err(e) => {
+                log::warn!("DSD decode failed for {}: {e}", entry.path.display());
+                return None;
+            }
         }
     }
     let data = std::fs::read(&entry.path).ok()?;
@@ -351,26 +375,33 @@ pub fn open(id: &str) -> Option<Arc<Shared>> {
     Some(Shared::from_bytes_with_format(data, duration_ms, None, Format::File { hint: hint(&ext), mime: None }, None))
 }
 
-fn decode_dsd_file_to_pcm_f32(path: &Path) -> anyhow::Result<(Vec<u8>, u32, u16, u64)> {
-    use crate::audio::dsd::{DsdGainDb, DsdLowPassCutoff, DsdPcmDecimator, open_dsd_stream};
-    let mut stream = open_dsd_stream(path).map_err(|e| anyhow::anyhow!("{e}"))?;
-    let info = stream.info.clone();
+fn decode_dsd_file_to_pcm_f32(
+    path: &Path,
+    cutoff: crate::audio::dsd::DsdLowPassCutoff,
+    gain: crate::audio::dsd::DsdGainDb,
+) -> anyhow::Result<(Vec<u8>, u32, u16, u64)> {
+    use crate::audio::dsd::{DsdBlockReader, DsdDecimator};
+    let mut reader = DsdBlockReader::open(path).map_err(|e| anyhow::anyhow!("{e}"))?;
+    let info = reader.info.clone();
     let channels = info.channels.max(1) as u16;
-    let out_rate = info.pcm_target_rate_hz(352_800).max(88_200);
-    let mut decimator = DsdPcmDecimator::new(&info, out_rate, DsdLowPassCutoff::Khz30, DsdGainDb::Plus6, true)
-        .map_err(|e| anyhow::anyhow!("{e}"))?;
+    let out_rate = info.choose_pcm_target_hz(&[352_800, 176_400, 88_200, 384_000, 192_000, 96_000]);
+    let mut decimator = DsdDecimator::new(info.channels, info.bit_rate_hz, out_rate, cutoff, gain);
+    let step = decimator.step_bytes_per_out_frame();
+    let mut planar: Vec<Vec<u8>> = Vec::new();
+    let mut pcm_f64: Vec<f64> = Vec::new();
     let mut bytes = Vec::with_capacity(4 * 1024 * 1024);
-    let mut chunk_buf = Vec::new();
-    let mut pcm_f64 = Vec::new();
-    while stream.read_dsd_chunk(&mut chunk_buf).unwrap_or(0) > 0 {
-        pcm_f64.clear();
-        decimator.decode_chunk_interleaved(&chunk_buf, &mut pcm_f64);
+    loop {
+        let got = reader.read_next_planar_msb(&mut planar, step).map_err(|e| anyhow::anyhow!("{e}"))?;
+        if got == 0 {
+            break;
+        }
+        decimator.decimate_planar_msb(&planar, got, &mut pcm_f64);
         for &s in &pcm_f64 {
             let f = (s as f32).clamp(-1.0, 1.0);
             bytes.extend_from_slice(&f.to_le_bytes());
         }
     }
-    let dur_ms = (info.duration_secs * 1000.0).round() as u64;
+    let dur_ms = (info.duration_secs * 1000.0).round().max(0.0) as u64;
     Ok((bytes, out_rate, channels, dur_ms))
 }
 
@@ -467,10 +498,28 @@ fn read_tags(path: &Path, ext: &str) -> (Track, Option<u32>, Option<Picture>, Ex
     let mut extra = ExtraTags::default();
 
     if matches!(ext, "dsf" | "dff") {
-        if let Ok(info) = crate::audio::dsd::probe_dsd_info(path) {
+        if let Ok(info) = crate::audio::dsd::probe_dsd_file(path) {
             duration = Some(info.duration_secs.round().max(0.0) as u32);
-            extra.sample_rate = info.dsd_sample_rate_hz;
+            extra.sample_rate = info.bit_rate_hz;
             extra.bit_depth = Some(1);
+            if let Some(t) = info.metadata.title {
+                track.title = t;
+            }
+            if let Some(a) = info.metadata.artist {
+                track.artists.push(crate::model::Link { id: None, name: a });
+            }
+            if let Some(al) = info.metadata.album {
+                track.album = Some(crate::model::Link { id: None, name: al });
+            }
+            if let Some(g) = info.metadata.genre {
+                extra.genre = g;
+            }
+            if let Some(y) = info.metadata.year {
+                extra.year = y.chars().take(4).collect();
+            }
+            if let Some(cb) = info.metadata.cover_bytes.as_deref() {
+                embedded = picture(cb);
+            }
         }
     } else {
         match std::fs::File::open(path) {
@@ -534,10 +583,10 @@ fn read_tags(path: &Path, ext: &str) -> (Track, Option<u32>, Option<Picture>, Ex
     if track.title.is_empty() {
         track.title = path.file_name().and_then(|s| s.to_str()).unwrap_or(tr!("lyrics-source-local-file")).to_owned();
     }
-    if track.album.is_none() {
-        if let Some(folder_name) = path.parent().and_then(|p| p.file_name()).and_then(|s| s.to_str()).filter(|s| !s.trim().is_empty()) {
-            track.album = Some(crate::model::Link { id: None, name: folder_name.to_owned() });
-        }
+    if track.album.is_none()
+        && let Some(folder_name) = path.parent().and_then(|p| p.file_name()).and_then(|s| s.to_str()).filter(|s| !s.trim().is_empty())
+    {
+        track.album = Some(crate::model::Link { id: None, name: folder_name.to_owned() });
     }
     let picture = embedded.or_else(|| sibling_picture(path));
     (track, duration, picture, extra)
@@ -717,6 +766,21 @@ mod tests {
         assert_eq!(std::fs::read(cover_file(&embedded.id).unwrap()).unwrap(), png, "the picture from the tags");
         let sibling = added.iter().find(|t| t.title == "plain").expect("the untitled one");
         assert_eq!(std::fs::read(cover_file(&sibling.id).unwrap()).unwrap(), jpg, "the folder's own picture");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn recursive_folder_scan_finds_nested_subfolders_and_dsd() {
+        let dir = std::env::temp_dir().join("rechord-local-recursive-test");
+        let _ = std::fs::remove_dir_all(&dir);
+        let sub = dir.join("ArtistA").join("AlbumB");
+        std::fs::create_dir_all(&sub).unwrap();
+        std::fs::write(dir.join("top.flac"), b"fLaC").unwrap();
+        std::fs::write(sub.join("nested.mp3"), b"ID3").unwrap();
+        std::fs::write(sub.join("hires.dsf"), b"DSD ").unwrap();
+        std::fs::write(sub.join("readme.txt"), b"ignore").unwrap();
+        let found = collect_audio_files_recursive(&dir);
+        assert_eq!(found.len(), 3, "must find top-level + nested subfolder audio + dsf");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

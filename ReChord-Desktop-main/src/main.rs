@@ -132,9 +132,6 @@ fn main() -> eframe::Result {
         if flag == login::FLAG
             || flag == login::SPOTIFY_FLAG
             || flag == login::LISTENBRAINZ_FLAG
-            || flag == login::QOBUZ_FLAG
-            || flag == login::TIDAL_FLAG
-            || flag == login::DEEZER_FLAG
             || flag == turnstile::FLAG
         {
             // The parent hands its language as the argument after the profile dir, so
@@ -160,21 +157,6 @@ fn main() -> eframe::Result {
         if flag == login::LISTENBRAINZ_FLAG {
             logging::init_child(&data_dir(), "listenbrainz");
             login::child_main(login::Site::ListenBrainz, dir.into());
-            return Ok(());
-        }
-        if flag == login::QOBUZ_FLAG {
-            logging::init_child(&data_dir(), "qobuz");
-            login::child_main(login::Site::Qobuz, dir.into());
-            return Ok(());
-        }
-        if flag == login::TIDAL_FLAG {
-            logging::init_child(&data_dir(), "tidal");
-            login::child_main(login::Site::Tidal, dir.into());
-            return Ok(());
-        }
-        if flag == login::DEEZER_FLAG {
-            logging::init_child(&data_dir(), "deezer");
-            login::child_main(login::Site::Deezer, dir.into());
             return Ok(());
         }
         if flag == turnstile::FLAG {

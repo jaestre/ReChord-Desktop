@@ -109,9 +109,6 @@ const SAFARI_UA: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWe
 pub const FLAG: &str = "--login";
 pub const SPOTIFY_FLAG: &str = "--login-spotify";
 pub const LISTENBRAINZ_FLAG: &str = "--login-listenbrainz";
-pub const QOBUZ_FLAG: &str = "--login-qobuz";
-pub const TIDAL_FLAG: &str = "--login-tidal";
-pub const DEEZER_FLAG: &str = "--login-deezer";
 
 /// Show the sign-in window in a child process; `done` is called exactly once.
 pub fn spawn(site: Site, profile_dir: PathBuf, done: impl FnOnce(Outcome) + Send + 'static) {
@@ -375,9 +372,6 @@ fn edit_menu() -> Option<tray_icon::menu::Menu> {
 fn run(site: Site, profile_dir: PathBuf) -> anyhow::Result<Outcome> {
     if matches!(site, Site::ListenBrainz) {
         return run_token_window(site, profile_dir, LISTENBRAINZ_TOKEN_SCRIPT);
-    }
-    if matches!(site, Site::Qobuz | Site::Tidal) {
-        return run_token_window(site, profile_dir, crate::rechord_phase2::WEBVIEW_HOOK_SCRIPT);
     }
     let mut event_loop = EventLoopBuilder::<()>::with_user_event().build();
 

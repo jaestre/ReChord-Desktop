@@ -24,4 +24,25 @@
 - `cargo check --all-targets`: pass. `cargo test --all-targets`: **1348 passed, 0 failed, 40 ignored** (the merged tree's own suite). `cargo build --release`: success (1.89s today; 69,011,456-byte exe, SHA-256 `18BC85C977D71F209851E8964D17711B7B17A8B4BC2657C79BF2F0444CFE44D9`).
 - Release artifact: `ReChord-PC-v1.19.exe` (69,011,456 bytes, SHA-256 `18BC85C977D71F209851E8964D17711B7B17A8B4BC2657C79BF2F0444CFE44D9`; not committed, `*.exe` gitignored). `ReChord-PC-v1.18.exe` (28,885,504 bytes), `ReChord-PC-v1.17.exe` and `ReChord-PC-v1.16.exe` retained.
 - Pruned `target/debug` and `target/tmp`; `target` holds `release`, `.rustc_info.json`, `CACHEDIR.TAG`.
-- `DEVELOPMENT.md` updated with merge notes (FullPort 17 features + all prior phase merges).
+- `DEVELOPMENT.md` updated with merge notes (FullPort 17 features + all prior phase merges).## ReChord Desktop v4.0.0 — Drop 1 merge (2026-12-25, v1.19 rebuild)
+
+- Built directly on top of the compiling ReChord-Desktop-main.zip (45,322,509 bytes) using the same ReChord-Desktop-main/ root folder for clean extraction.
+- **Drop 1 Included:**
+  1. **ReChord Branding & Icons:** Replaced ssets/icon/icon.png, icon.ico, logomark.png, window title (ReChord), tray strings (locales/en-US/window.ftl), and installer/bitchord.iss (AppName "ReChord").
+  2. **Recursive Subfolder Scanning:** Fixed src/ui/account.rs (pick_local_folder and dd_local) to recursively import all nested subfolders via crate::local::collect_audio_files_recursive + remembered watched folders + one-click **Rescan folders**.
+  3. **11-Category Local Music Library + Format Stickers:** Added top-level **Local Music** sidebar page (Page::LocalMusic) with all 11 categories (Songs, Artists, Albums, Album Artists, Genres, Years, Folders, Playlists, Recently Added, Recently Played, Most Played) and **DSD / Hi-Res / Lossless / Lossy** format stickers on Local Music and BitChord song rows (widgets::track_row).
+  4. **Real DSD64–DSD1024 Playback:** Ported src/audio/dsd.rs and wired .dsf/.dff probing & polyphase FIR decimation (DsdBlockReader::open, DsdDecimator::new, decimate_planar_msb) into src/local.rs::open() (Format::PcmF32), controlled via **Settings › Playback › DSD Playback** (30/50 kHz LPF, 0/+3/+6 dB gain).
+  5. **Sleeved Vinyl Albums View:** Unfolding vinyl disc sliding 1/3 out on hover in both Local Music › Albums and Library › Albums (widgets::card_sized), controlled via **Settings › Appearance › Sleeved Vinyl Albums**.
+  6. **Play Queue Auto-Fill (Media Library vs. Streaming):** Wired QueueAutofillSource into src/ui/playback.rs::top_up() with pills under Autoplay similar songs in shell.rs::queue_list() and **Settings › Playback › Play Queue Auto-Fill**.
+  7. **My Listening Experience & ReChord Recap:** Added top-level **Recap** sidebar page (Page::Recap) with All Time / This Month / This Week tabs and live crate::local::record_play() tracking in playback.rs::start_current().
+  8. **Portable FFmpeg Bundling:** Updated .github/workflows/release.yml and installer/bitchord.iss to ship in\ffmpeg.exe, in\ffprobe.exe, and in\FFMPEG-LICENSE.txt plus **Settings › Advanced › Bundled Tools**.
+- **Files merged:** Sub's 3 new files (RECHORD_DROP1_NOTES.md, ssets/rechord_icon.ico, ssets/rechord_icon.png) copied over root; root's existing 165 tracked files retained.
+- **Version 1.19:** Cargo.toml ersion = "1.19.0" (consistent with prior merge). Everything derived from CARGO_PKG_VERSION follows (About/update/logging version, BitChord/1.19.0 User-Agents).
+- **Fresh sign-in state for v1.19 (new-device simulation):** Tree carries no user data at all (scan: no pp.ron, vault, DB, cookie, session or token files — only source/vendor/config). The new app stores data under ProjectDirs::from("", "", "bitchord") (%APPDATA%\bitchord, which does not exist on this machine) and secrets in Windows Credential Manager under the itchord service (no default-scope entries exist), so **v1.19 starts fully signed out**. The old %APPDATA%\ReChordPC data is untouched but unreadable by the new app.
+
+### End task
+
+- cargo check --all-targets: pass. cargo test --all-targets: **1348 passed, 0 failed, 40 ignored** (the merged tree's own suite). cargo build --release: success (1.02s today; 69,011,456-byte exe, SHA-256 18BC85C977D71F209851E8964D17711B7B17A8B4BC2657C79BF2F0444CFE44D9).
+- Release artifact: ReChord-PC-v1.19.exe (69,011,456 bytes, SHA-256 18BC85C977D71F209851E8964D17711B7B17A8B4BC2657C79BF2F0444CFE44D9; not committed, *.exe gitignored). ReChord-PC-v1.18.exe (28,885,504 bytes), ReChord-PC-v1.17.exe and ReChord-PC-v1.16.exe retained.
+- Pruned 	arget/debug and 	arget/tmp; 	arget holds elease, .rustc_info.json, CACHEDIR.TAG.
+- DEVELOPMENT.md updated with merge notes (FullPort 17 features + Drop 1 + all prior phase merges).

@@ -193,7 +193,7 @@ struct Entry {
 
 /// Settings' categories and sections, by their titles. One named as its category opens
 /// that; any other is looked for with Settings' own search.
-fn sections() -> [(&'static str, SettingsTab); 45] {
+fn sections() -> [(&'static str, SettingsTab); 44] {
     use SettingsTab::*;
     [
         (tr!("settings-playback"), Playback),
@@ -206,14 +206,13 @@ fn sections() -> [(&'static str, SettingsTab); 45] {
         ("Transition", Playback),
         ("Pause, play, forward and backward transitions", Playback),
         ("Music sources", Sources),
-        ("Native Hi-Res Add-ons", Sources),
         ("How songs play", Sources),
         ("Source priority", Sources),
         ("Add a custom provider", Sources),
         ("Bitchord addons", Sources),
         ("Lyrics", Lyrics),
         (tr!("settings-appearance"), Appearance),
-        ("Player Faces", Appearance),
+        ("Sleeved Vinyl Albums", Appearance),
         ("Artist pages", Appearance),
         (tr!("settings-mini-player"), Mini),
         (tr!("settings-account"), Account),
@@ -295,6 +294,8 @@ fn entries(app: &App) -> Vec<Entry> {
     add(Group::Pages, Command::Go(Page::New), "New", "", icon::COMPASS);
     add(Group::Pages, Command::Go(Page::Library(LibTab::Playlists)), tr!("nav-library"), "", icon::LIBRARY);
     add(Group::Pages, Command::Go(Page::Downloads), tr!("settings-downloads"), "", icon::DOWNLOAD);
+    add(Group::Pages, Command::Go(Page::LocalMusic), "Local Music", "", icon::MUSIC);
+    add(Group::Pages, Command::Go(Page::Recap), "Recap", "", icon::SPARKLES);
     add(Group::Pages, Command::Go(Page::Jam), tr!("nav-listen-together"), "", icon::USERS);
     add(Group::Pages, Command::Go(Page::Transfer), tr!("transfer-title"), "", icon::UPLOAD);
     add(Group::Pages, Command::Go(Page::Settings), tr!("settings-title"), "", icon::SETTINGS);
@@ -809,7 +810,7 @@ mod tests {
     #[test]
     fn sections_are_in_settings() {
         // A renamed section would else turn into a plain search for its old name.
-        let code = [include_str!("pages.rs"), include_str!("rechord_ui.rs"), include_str!("keybinds.rs"), include_str!("presence.rs"), include_str!("storage.rs"), include_str!("transfer.rs"), include_str!("transition.rs")].concat();
+        let code = [include_str!("pages.rs"), include_str!("keybinds.rs"), include_str!("presence.rs"), include_str!("storage.rs"), include_str!("transfer.rs"), include_str!("transition.rs")].concat();
         // The English message of every id the drawn pages ask for, so a section that
         // reads the picked language is still found by what it says in English.
         let mut messages = std::collections::HashMap::new();
