@@ -230,7 +230,7 @@ fn main() -> eframe::Result {
     ui::init_titlebar(&data_dir());
     let mut viewport = egui::ViewportBuilder::default()
         .with_title("ReChord")
-        .with_app_id("bitchord")
+        .with_app_id("rechord")
         .with_inner_size(DEFAULT_SIZE)
         .with_min_inner_size(MIN_SIZE)
         // Windows, and Linux where the desktop draws none: the app draws its own title

@@ -86,6 +86,15 @@ impl Site {
         }
     }
 
+    /// Desktop viewport size for the sign-in window. Qobuz's web player refuses to render
+    /// login below 1024 px wide and shows a "Download Qobuz" gate instead.
+    fn window_size(self) -> (f64, f64) {
+        match self {
+            Site::Qobuz => (1120.0, 800.0),
+            _ => (480.0, 720.0),
+        }
+    }
+
     /// The cookie that only a signed-in session has.
     fn session_cookie(self) -> &'static str {
         match self {
@@ -364,9 +373,10 @@ fn run(site: Site, profile_dir: PathBuf) -> anyhow::Result<Outcome> {
     }
     let mut event_loop = EventLoopBuilder::<()>::with_user_event().build();
 
+    let (win_w, win_h) = site.window_size();
     let window = WindowBuilder::new()
         .with_title(site.title())
-        .with_inner_size(tao::dpi::LogicalSize::new(480.0, 720.0))
+        .with_inner_size(tao::dpi::LogicalSize::new(win_w, win_h))
         .build(&event_loop)?;
 
     let proxy = event_loop.create_proxy();
@@ -516,10 +526,14 @@ enum TokenEvent {
 /// the signed-in page posts the account token over the webview's IPC channel.
 fn run_token_window(site: Site, profile_dir: PathBuf, script: &str) -> anyhow::Result<Outcome> {
     let mut event_loop = EventLoopBuilder::<TokenEvent>::with_user_event().build();
-    let window = WindowBuilder::new()
+    let (win_w, win_h) = site.window_size();
+    let mut wb = WindowBuilder::new()
         .with_title(site.title())
-        .with_inner_size(tao::dpi::LogicalSize::new(480.0, 720.0))
-        .build(&event_loop)?;
+        .with_inner_size(tao::dpi::LogicalSize::new(win_w, win_h));
+    if matches!(site, Site::Qobuz) {
+        wb = wb.with_min_inner_size(tao::dpi::LogicalSize::new(1040.0, 680.0));
+    }
+    let window = wb.build(&event_loop)?;
     let ipc_proxy = event_loop.create_proxy();
     let page_proxy = event_loop.create_proxy();
     #[cfg(target_os = "macos")]
@@ -534,11 +548,20 @@ fn run_token_window(site: Site, profile_dir: PathBuf, script: &str) -> anyhow::R
     let webview = build_in(
         crate::proxy::webview(builder, false)
             .with_ipc_handler(move |req| {
-                // The script's answer: the token, still wrapped in its JSON quotes if any.
-                let token = req.body().trim().trim_matches('"');
+                let raw = req.body().trim();
+                let token = if matches!(site, Site::Qobuz | Site::Tidal) {
+                    raw
+                } else {
+                    raw.trim_matches('"')
+                };
                 // A real token is long; short answers are the page not signed in yet,
                 // or noise from something else posting on the channel.
-                if token.len() >= 20 && token.bytes().all(|b| b.is_ascii_graphic()) {
+                let valid = if matches!(site, Site::Qobuz | Site::Tidal) {
+                    token.len() >= 20 && token.bytes().all(|b| (0x20..=0x7E).contains(&b))
+                } else {
+                    token.len() >= 20 && token.bytes().all(|b| b.is_ascii_graphic())
+                };
+                if valid {
                     let _ = ipc_proxy.send_event(TokenEvent::Token(token.to_owned()));
                 }
             })

@@ -71,7 +71,7 @@ fn fix_script(exe: &str) -> String {
     format!(
         "$p = {exe}; \
          Get-NetFirewallApplicationFilter -Program $p -ErrorAction SilentlyContinue | Get-NetFirewallRule -ErrorAction SilentlyContinue | Where-Object {{ \"$($_.Direction)\" -eq 'Inbound' }} | Remove-NetFirewallRule -ErrorAction SilentlyContinue; \
-         New-NetFirewallRule -DisplayName 'BitChord' -Description 'Lets your paired phones reach BitChord on this network.' -Direction Inbound -Action Allow -Program $p -Profile Any -RemoteAddress LocalSubnet | Out-Null",
+         New-NetFirewallRule -DisplayName 'ReChord' -Description 'Lets your paired phones reach ReChord on this network.' -Direction Inbound -Action Allow -Program $p -Profile Any -RemoteAddress LocalSubnet | Out-Null",
         exe = ps_literal(exe)
     )
 }
@@ -211,9 +211,9 @@ pub(crate) fn ensure(_problem_seen: bool) -> Outcome {
 /// What to tell the person, if anything.
 pub(crate) fn message(outcome: Outcome, problem_seen: bool) -> Option<&'static str> {
     match outcome {
-        Outcome::Fixed => Some("Windows Firewall now lets your phone reach BitChord on this network."),
-        Outcome::Declined if problem_seen => Some("Your phone can't reach BitChord because Windows Firewall is blocking it. Allow BitChord when Windows asks, or add an inbound rule for it."),
-        Outcome::Failed if problem_seen => Some("Your phone can't reach BitChord. Check that Windows Firewall allows BitChord on this network."),
+        Outcome::Fixed => Some("Windows Firewall now lets your phone reach ReChord on this network."),
+        Outcome::Declined if problem_seen => Some("Your phone can't reach ReChord because Windows Firewall is blocking it. Allow ReChord when Windows asks, or add an inbound rule for it."),
+        Outcome::Failed if problem_seen => Some("Your phone can't reach ReChord. Check that Windows Firewall allows ReChord on this network."),
         _ => None,
     }
 }

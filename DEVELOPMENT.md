@@ -1,6 +1,18 @@
-﻿- `cargo check --all-targets`: pass (after the fixes). `cargo test --all-targets`: **1348 passed, 0 failed, 40 ignored** (the new tree's own suite; the old suite is superseded). `cargo build --release`: success (1.89s today; 69,011,456-byte exe, SHA-256 `18BC85C977D71F209851E8964D17711B7B17A8B4BC2657C79BF2F0444CFE44D9`).
-- Release artifact: `ReChord-PC-v1.19.exe` (69,011,456 bytes, SHA-256 `18BC85C977D71F209851E8964D17711B7B17A8B4BC2657C79BF2F0444CFE44D9`; not committed, `*.exe` gitignored). `ReChord-PC-v1.18.exe` (28,885,504 bytes), `ReChord-PC-v1.17.exe` and `ReChord-PC-v1.16.exe` retained.
+﻿- `cargo build --release --locked`: success (8m 22s). Release artifact: `ReChord-PC-v1.19.exe` (70,022,656 bytes, SHA-256 `a6b73eef748181f5a0ccb2a9ff6b724dfb313547bbe6592510cf14b2b4cd8b7e`; not committed, `*.exe` gitignored). `ReChord-PC-v1.18.exe` (28,885,504 bytes), `ReChord-PC-v1.17.exe` and `ReChord-PC-v1.16.exe` retained.
 - **End task:** pruned `target/debug` and `target/tmp`; `target/release` retained (live build generation only); `target` now holds `release`, `.rustc_info.json`, `CACHEDIR.TAG`.
+
+## ReChord-Desktop-main folder merge (2026-12-25, v1.19 rebuild)
+
+- Full-tree adoption of the `ReChord-Desktop-main/` folder (the sub that had been left in the repo after the earlier Drop 1 merges). Per the merge policy the sub's differing files were adopted wholesale: 134 tracked files updated (21 with real content changes, ~108 line-ending-only), the 5 sub-only files added (`RECHORD_WAVE1_NOTES.md`, `assets/hires_video.png`, `assets/icon/glyphs/library_crate_32.png`, `assets/icon/glyphs/library_crate_64.png`, `src/Loading.gif`), the sub folder deleted, and the local `ReChord-PC-v1.16.exe` ... `v1.19.exe` retained (not committed, `*.exe` gitignored).
+- **Content changes:** ReChord branding (window title, tray, autostart, appicon, notify, media, firewall names; `build.rs` ProductName/FileDescription/InternalName); Qobuz/TIDAL login handling (`src/login.rs`, `src/rechord_phase2.rs`); scan/import progress in `src/local.rs` + `src/ui/account.rs` (`LocalScanSnapshot`, `add_with_progress`, `rescan_watched_folders_with_progress`); Hi-Res category (`src/rechord_phase1.rs`); Recap totals ordering + tests (`src/rechord_phase5.rs`); Library split (YouTube vs Local Music) in `src/ui/pages.rs`, `src/ui/shell.rs`, `src/ui/palette.rs`, `src/ui/mod.rs`; `src/ui/rechord_ui.rs` (Loading.gif frames, `LibrarySourceTab`, `local_music_body`, aspect-fit badge rects); `src/ui/widgets.rs` (sticker layout).
+- **Compile fix:** `src/local.rs::init` now annotates the loaded index/folder vecs.
+- **Version 1.19:** unchanged (`Cargo.toml` `version = "1.19.0"`).
+- **Release artifact:** `ReChord-PC-v1.19.exe` (70,022,656 bytes, SHA-256 `a6b73eef748181f5a0ccb2a9ff6b724dfb313547bbe6592510cf14b2b4cd8b7e`; not committed, `*.exe` gitignored).
+
+### End task
+
+- `cargo build --release --locked`: success (8m 22s). Pruned `target/debug` and `target/tmp`; `target/release` retained (live build generation only); `target` now holds `release`, `.rustc_info.json`, `CACHEDIR.TAG`.
+- `DEVELOPMENT.md` updated with the merge notes.
 
 ## ReChord Desktop v4.0.0 FullPort merge (2026-12-25, v1.19 rebuild)
 
@@ -24,7 +36,8 @@
 - `cargo check --all-targets`: pass. `cargo test --all-targets`: **1348 passed, 0 failed, 40 ignored** (the merged tree's own suite). `cargo build --release`: success (1.89s today; 69,011,456-byte exe, SHA-256 `18BC85C977D71F209851E8964D17711B7B17A8B4BC2657C79BF2F0444CFE44D9`).
 - Release artifact: `ReChord-PC-v1.19.exe` (69,011,456 bytes, SHA-256 `18BC85C977D71F209851E8964D17711B7B17A8B4BC2657C79BF2F0444CFE44D9`; not committed, `*.exe` gitignored). `ReChord-PC-v1.18.exe` (28,885,504 bytes), `ReChord-PC-v1.17.exe` and `ReChord-PC-v1.16.exe` retained.
 - Pruned `target/debug` and `target/tmp`; `target` holds `release`, `.rustc_info.json`, `CACHEDIR.TAG`.
-- `DEVELOPMENT.md` updated with merge notes (FullPort 17 features + all prior phase merges).## ReChord Desktop v4.0.0 — Drop 1 merge (2026-12-25, v1.19 rebuild)
+- `DEVELOPMENT.md` updated with merge notes (FullPort 17 features + all prior phase merges).
+## ReChord Desktop v4.0.0 — Drop 1 merge (2026-12-25, v1.19 rebuild)
 
 - Built directly on top of the compiling ReChord-Desktop-main.zip (45,322,509 bytes) using the same ReChord-Desktop-main/ root folder for clean extraction.
 - **Drop 1 Included:**
@@ -44,7 +57,8 @@
 
 - cargo check --all-targets: pass. cargo test --all-targets: **1348 passed, 0 failed, 40 ignored** (the merged tree's own suite). cargo build --release: success (1.02s today; 69,011,456-byte exe, SHA-256 18BC85C977D71F209851E8964D17711B7B17A8B4BC2657C79BF2F0444CFE44D9).
 - Release artifact: ReChord-PC-v1.19.exe (69,011,456 bytes, SHA-256 18BC85C977D71F209851E8964D17711B7B17A8B4BC2657C79BF2F0444CFE44D9; not committed, *.exe gitignored). ReChord-PC-v1.18.exe (28,885,504 bytes), ReChord-PC-v1.17.exe and ReChord-PC-v1.16.exe retained.
-- Pruned 	arget/debug and 	arget/tmp; 	arget holds elease, .rustc_info.json, CACHEDIR.TAG.
+- Pruned 	arget/debug and 	arget/tmp; 	arget holds 
+elease, .rustc_info.json, CACHEDIR.TAG.
 - DEVELOPMENT.md updated with merge notes (FullPort 17 features + Drop 1 + all prior phase merges).
 
 ## ReChord v1.19 rebuild on upstream BitChord `v4.0.0` (2026-12-25)

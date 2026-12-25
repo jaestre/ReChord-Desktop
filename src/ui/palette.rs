@@ -201,8 +201,8 @@ fn entries(app: &App) -> Vec<Entry> {
     add(Group::Pages, Command::Go(Page::New), "New", "", icon::COMPASS);
     add(Group::Pages, Command::Go(Page::Library(LibTab::Playlists)), tr!("nav-library"), "", icon::LIBRARY);
     add(Group::Pages, Command::Go(Page::Downloads), tr!("settings-downloads"), "", icon::DOWNLOAD);
-    add(Group::Pages, Command::Go(Page::LocalMusic), "Local Music", "", icon::MUSIC);
-    add(Group::Pages, Command::Go(Page::Recap), "Recap", "", icon::SPARKLES);
+    add(Group::Pages, Command::Go(Page::LocalMusic), "Local Music", "Library", icon::MUSIC);
+    add(Group::Pages, Command::Go(Page::Recap), "Your Listening Experience", "", icon::SPARKLES);
     add(Group::Pages, Command::Go(Page::Jam), tr!("nav-listen-together"), "", icon::USERS);
     add(Group::Pages, Command::Go(Page::Transfer), tr!("transfer-title"), "", icon::UPLOAD);
     add(Group::Pages, Command::Go(Page::Settings), tr!("settings-title"), "", icon::SETTINGS);

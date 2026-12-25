@@ -29,6 +29,14 @@ use super::{Action, App, Page, glass, pages, widgets};
 const DSD_BADGE_PNG: &[u8] = include_bytes!("../../assets/dsd_audio.png");
 const HIRES_BADGE_PNG: &[u8] = include_bytes!("../../assets/hires_audio.png");
 const LOSSLESS_BADGE_PNG: &[u8] = include_bytes!("../../assets/quality/lossless.png");
+const LOADING_GIF: &[u8] = include_bytes!("../Loading.gif");
+
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
+pub enum LibrarySourceTab {
+    #[default]
+    YouTube,
+    Local,
+}
 const TONEARM_PNG: &[u8] = include_bytes!("../../assets/quality/tonearm_flat.png");
 const FLANGES_PNG: &[u8] = include_bytes!("../../assets/quality/flanges_mechanism.png");
 const SPEAKER_PAPER_PNG: &[u8] = include_bytes!("../../assets/quality/speaker_photo_paper.png");
@@ -83,9 +91,12 @@ pub struct ReChordState {
     pub share_start_secs: f32,
     pub share_status: Arc<Mutex<Option<Result<PathBuf, String>>>>,
     pub share_busy: bool,
+    pub library_source: LibrarySourceTab,
     pub local_section: LocalLibrarySection,
     pub local_search: String,
     pub local_selected_group: Option<String>,
+    pub cached_local_rev: u64,
+    pub cached_local_meta: Vec<crate::local::LocalMeta>,
     pub recap_period: RecapPeriod,
     pub queue_autofill: QueueAutofillSource,
     pub dsd_mode: DsdPlaybackMode,
@@ -118,9 +129,12 @@ impl Default for ReChordState {
             share_start_secs: 30.0,
             share_status: Arc::new(Mutex::new(None)),
             share_busy: false,
+            library_source: LibrarySourceTab::YouTube,
             local_section: LocalLibrarySection::Songs,
             local_search: String::new(),
             local_selected_group: None,
+            cached_local_rev: u64::MAX,
+            cached_local_meta: Vec::new(),
             recap_period: RecapPeriod::AllTime,
             queue_autofill: QueueAutofillSource::Streaming,
             dsd_mode: DsdPlaybackMode::PcmFir,
@@ -236,33 +250,50 @@ pub fn embedded_tex(ctx: &egui::Context, key: &'static str, bytes: &[u8]) -> Opt
     Some(handle)
 }
 
-/// Draws a DSD / Hi-Res / Lossless / Lossy format sticker at `rect`.
+/// Fits a texture with natural aspect ratio `tex_size` inside `slot`, centered with zero stretching.
+fn fit_rect_aspect(slot: Rect, tex_size: Vec2) -> Rect {
+    if tex_size.x <= 0.0 || tex_size.y <= 0.0 || slot.width() <= 0.0 || slot.height() <= 0.0 {
+        return slot;
+    }
+    let scale = (slot.width() / tex_size.x).min(slot.height() / tex_size.y);
+    Rect::from_center_size(slot.center(), tex_size * scale)
+}
+
+/// Draws a DSD / Hi-Res / Lossless / Lossy format sticker inside `rect` preserving native aspect ratio.
 pub fn paint_format_sticker(ui: &Ui, rect: Rect, sticker: AudioFormatSticker) {
     let p = ui.painter();
+    let uv = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
     match sticker {
         AudioFormatSticker::Dsd => {
             if let Some(tex) = embedded_tex(ui.ctx(), "dsd_badge", DSD_BADGE_PNG) {
-                p.image(tex.id(), rect, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+                let fitted = fit_rect_aspect(rect, tex.size_vec2());
+                p.image(tex.id(), fitted, uv, Color32::WHITE);
                 return;
             }
-            paint_badge_pill(p, rect, "DSD", Color32::from_rgb(235, 192, 66), Color32::BLACK);
+            let sq = Rect::from_center_size(rect.center(), Vec2::splat(rect.width().min(rect.height())));
+            paint_badge_pill(p, sq, "DSD", Color32::from_rgb(235, 192, 66), Color32::BLACK);
         }
         AudioFormatSticker::HiRes => {
             if let Some(tex) = embedded_tex(ui.ctx(), "hires_badge", HIRES_BADGE_PNG) {
-                p.image(tex.id(), rect, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+                let fitted = fit_rect_aspect(rect, tex.size_vec2());
+                p.image(tex.id(), fitted, uv, Color32::WHITE);
                 return;
             }
-            paint_badge_pill(p, rect, "Hi-Res", Color32::from_rgb(245, 200, 62), Color32::BLACK);
+            let sq = Rect::from_center_size(rect.center(), Vec2::splat(rect.width().min(rect.height())));
+            paint_badge_pill(p, sq, "HR", Color32::from_rgb(245, 200, 62), Color32::BLACK);
         }
         AudioFormatSticker::Lossless => {
             if let Some(tex) = embedded_tex(ui.ctx(), "lossless_badge", LOSSLESS_BADGE_PNG) {
-                p.image(tex.id(), rect, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+                let fitted = fit_rect_aspect(rect, tex.size_vec2());
+                p.image(tex.id(), fitted, uv, Color32::WHITE);
                 return;
             }
-            paint_badge_pill(p, rect, "FLAC", Color32::from_rgb(76, 200, 240), Color32::BLACK);
+            let pill_r = Rect::from_center_size(rect.center(), vec2(rect.width().min(36.0), rect.height().min(16.0)));
+            paint_badge_pill(p, pill_r, "FLAC", Color32::from_rgb(76, 200, 240), Color32::BLACK);
         }
         AudioFormatSticker::Lossy => {
-            paint_badge_pill(p, rect, "LOSSY", Color32::from_rgba_unmultiplied(140, 150, 168, 70), theme::text_dim());
+            let pill_r = Rect::from_center_size(rect.center(), vec2(rect.width().min(38.0), rect.height().min(16.0)));
+            paint_badge_pill(p, pill_r, "LOSSY", Color32::from_rgba_unmultiplied(140, 150, 168, 70), theme::text_dim());
         }
     }
 }
@@ -486,10 +517,21 @@ pub fn paint_now_playing_face(
     true
 }
 
-/// 11-Category Local Music Library page (#4 + recursive subfolder scan + sleeved vinyl albums #9).
+/// 12-Category Local Music Library page (also embedded inside Library › Local Music).
 pub fn local_music_page(app: &mut App, ui: &mut Ui) {
     pages::page_title(ui, "Local Music");
-    let entries = crate::local::entries_meta();
+    local_music_body(app, ui);
+}
+
+/// Renders all 12 Local Music categories (including Hi-Res 24-bit+ & DSD), recursive folder import,
+/// and sleeved vinyl albums using a revision-cached snapshot so the UI stays 60 fps even with 20,000+ songs.
+pub fn local_music_body(app: &mut App, ui: &mut Ui) {
+    let rev = crate::local::revision();
+    if app.rechord.cached_local_rev != rev {
+        app.rechord.cached_local_meta = crate::local::entries_meta();
+        app.rechord.cached_local_rev = rev;
+    }
+    let entries = app.rechord.cached_local_meta.clone();
     let folders = crate::local::watched_folders();
     ui.add_space(4.0);
     ui.label(
@@ -517,7 +559,7 @@ pub fn local_music_page(app: &mut App, ui: &mut Ui) {
             let ctx = ui.ctx().clone();
             let added = app.local_added.clone();
             std::thread::spawn(move || {
-                *added.lock().unwrap() = Some(crate::local::rescan_watched_folders());
+                *added.lock().unwrap() = Some(crate::local::rescan_watched_folders_with_progress(Some(ctx.clone())));
                 ctx.request_repaint();
             });
         }
@@ -535,7 +577,7 @@ pub fn local_music_page(app: &mut App, ui: &mut Ui) {
     });
 
     ui.add_space(10.0);
-    // All 11 category pill tabs
+    // All 12 category pill tabs (including Hi-Res 24-bit+ & DSD)
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
         for sec in LocalLibrarySection::ALL {
@@ -582,11 +624,20 @@ pub fn local_music_page(app: &mut App, ui: &mut Ui) {
     let sec = app.rechord.local_section;
     match sec {
         LocalLibrarySection::Songs
+        | LocalLibrarySection::HiRes
         | LocalLibrarySection::RecentlyAdded
         | LocalLibrarySection::RecentlyPlayed
         | LocalLibrarySection::MostPlayed => {
             let mut list: Vec<&crate::local::LocalMeta> = filtered;
             match sec {
+                LocalLibrarySection::HiRes => {
+                    list.retain(|e| {
+                        matches!(
+                            crate::rechord_phase1::classify_format_sticker(&e.format_ext, e.sample_rate, e.bit_depth),
+                            AudioFormatSticker::HiRes | AudioFormatSticker::Dsd
+                        )
+                    });
+                }
                 LocalLibrarySection::RecentlyAdded => list.sort_by(|a, b| b.added_epoch.cmp(&a.added_epoch)),
                 LocalLibrarySection::RecentlyPlayed => {
                     list.retain(|e| e.last_played_epoch > 0);
@@ -742,9 +793,9 @@ fn render_local_track_rows(app: &mut App, ui: &mut Ui, list: &[&crate::local::Lo
             theme::regular(11.5),
             theme::text_dim(),
         );
-        // Format sticker (DSD / Hi-Res / Lossless / Lossy) on right side
+        // Aspect-ratio-locked Format sticker (DSD / Hi-Res / Lossless / Lossy) on right side
         let sticker = crate::rechord_phase1::classify_format_sticker(&meta.format_ext, meta.sample_rate, meta.bit_depth);
-        let badge_rect = Rect::from_center_size(pos2(rect.right() - 88.0, rect.center().y), vec2(46.0, 22.0));
+        let badge_rect = Rect::from_center_size(pos2(rect.right() - 82.0, rect.center().y), vec2(36.0, 24.0));
         paint_format_sticker(ui, badge_rect, sticker);
 
         if let Some(d) = meta.track.duration {
@@ -767,9 +818,9 @@ fn render_local_track_rows(app: &mut App, ui: &mut Ui, list: &[&crate::local::Lo
     }
 }
 
-/// My Listening Experience & ReChord Recap page (#5).
+/// Your Listening Experience & ReChord Recap page (#5, #13, #17).
 pub fn recap_page(app: &mut App, ui: &mut Ui) {
-    pages::page_title(ui, "My Listening Experience & Recap");
+    pages::page_title(ui, "Your Listening Experience");
     ui.add_space(6.0);
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 8.0;
@@ -846,8 +897,96 @@ pub fn recap_page(app: &mut App, ui: &mut Ui) {
     }
 }
 
-/// Floating Liquid Glass modals for Face Customization (#10, #14) & 15s Share Clip (#12).
+/// Animated `Loading.gif` texture frame loader (cached in egui context memory).
+fn loading_gif_frame(ctx: &egui::Context) -> Option<TextureHandle> {
+    let id = egui::Id::new("rechord_loading_gif_frames");
+    let frames: Arc<Vec<(TextureHandle, f64)>> = if let Some(cached) = ctx.data(|d| d.get_temp::<Arc<Vec<(TextureHandle, f64)>>>(id)) {
+        cached
+    } else {
+        let mut decoded = Vec::new();
+        if let Ok(dec) = image::codecs::gif::GifDecoder::new(std::io::Cursor::new(LOADING_GIF)) {
+            use image::AnimationDecoder;
+            if let Ok(raw_frames) = dec.into_frames().collect_frames() {
+                for (i, fr) in raw_frames.into_iter().enumerate() {
+                    let (num, den) = fr.delay().numer_denom_ms();
+                    let delay_secs = (num as f64 / den.max(1) as f64 / 1000.0).clamp(0.03, 0.5);
+                    let rgba = fr.into_buffer();
+                    let size = [rgba.width() as usize, rgba.height() as usize];
+                    let ci = ColorImage::from_rgba_unmultiplied(size, rgba.as_raw());
+                    let h = ctx.load_texture(format!("loading_gif_{i}"), ci, TextureOptions::LINEAR);
+                    decoded.push((h, delay_secs));
+                }
+            }
+        }
+        if decoded.is_empty()
+            && let Some(h) = embedded_tex(ctx, "loading_gif_fallback", LOADING_GIF)
+        {
+            decoded.push((h, 0.1));
+        }
+        let arc = Arc::new(decoded);
+        ctx.data_mut(|d| d.insert_temp(id, arc.clone()));
+        arc
+    };
+    if frames.is_empty() {
+        return None;
+    }
+    let total: f64 = frames.iter().map(|(_, d)| *d).sum::<f64>().max(0.1);
+    let mut t = ctx.input(|i| i.time) % total;
+    for (tex, dur) in frames.iter() {
+        if t <= *dur {
+            return Some(tex.clone());
+        }
+        t -= *dur;
+    }
+    frames.first().map(|(tex, _)| tex.clone())
+}
+
+/// Floating Liquid Glass modals for Local Library Loading Screen (#1), Face Customization, and 15s Share Clip.
 pub fn modals(app: &mut App, ctx: &egui::Context) {
+    // Non-blocking Local Library Scan / Import Loading Overlay (#1)
+    let scan = crate::local::scan_snapshot();
+    if scan.active {
+        ctx.request_repaint_after(std::time::Duration::from_millis(40));
+        egui::Area::new(egui::Id::new("rechord_loading_overlay"))
+            .order(egui::Order::Foreground)
+            .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
+            .show(ctx, |ui| {
+                let frame = egui::Frame::NONE
+                    .fill(Color32::from_rgba_unmultiplied(18, 20, 26, 238))
+                    .stroke(Stroke::new(1.0, theme::glass(0.22)))
+                    .corner_radius(CornerRadius::same(16))
+                    .inner_margin(egui::Margin::same(22));
+                frame.show(ui, |ui| {
+                    ui.set_min_width(340.0);
+                    ui.vertical_centered(|ui| {
+                        if let Some(tex) = loading_gif_frame(ctx) {
+                            let sz = fit_rect_aspect(Rect::from_min_size(Pos2::ZERO, vec2(64.0, 64.0)), tex.size_vec2()).size();
+                            ui.image((tex.id(), sz));
+                        } else {
+                            ui.spinner();
+                        }
+                        ui.add_space(10.0);
+                        ui.label(RichText::new(&scan.label).font(theme::semibold(15.0)).color(Color32::WHITE));
+                        ui.add_space(6.0);
+                        if scan.total > 0 {
+                            let frac = (scan.done as f32 / scan.total as f32).clamp(0.0, 1.0);
+                            ui.add(
+                                egui::ProgressBar::new(frac)
+                                    .desired_width(280.0)
+                                    .text(format!("{} / {} tracks", scan.done, scan.total)),
+                            );
+                        } else {
+                            ui.label(RichText::new("Discovering audio files across subfolders…").color(theme::text_dim()));
+                        }
+                        ui.add_space(12.0);
+                        let cancel_lbl = if scan.cancelled { "Cancelling…" } else { "Cancel" };
+                        if ui.add_enabled(!scan.cancelled, egui::Button::new(cancel_lbl)).clicked() {
+                            crate::local::cancel_scan();
+                        }
+                    });
+                });
+            });
+    }
     // Poll completed WebView2 sign-ins for Qobuz / TIDAL / Deezer
     let login_res = app.rechord.addon_login_result.lock().unwrap().take();
     if let Some((prov, outcome)) = login_res {

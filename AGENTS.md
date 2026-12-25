@@ -18,7 +18,7 @@ and a sister fork of
 [BitChord-PC](https://github.com/TeamBitChord/BitChord-PC) —
 the style of the fork has to match Bitchord-PC rather than ytm-rs.
 
-most code comes from upstream, and new upstream commits get ported in
+Most code comes from upstream, and new upstream commits get ported in
 regularly. The fork's own features sit on top and must never be lost.
 
 **Commit as:** `LoserDenji <loserdenji@proton.me>`

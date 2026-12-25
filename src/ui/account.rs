@@ -60,7 +60,7 @@ impl App {
         let (ctx, added) = (ctx.clone(), self.local_added.clone());
         std::thread::spawn(move || {
             if let Some(files) = rfd::FileDialog::new().set_title("Add local music").add_filter(tr!("ui-audio-quality"), LOCAL_EXTS).pick_files() {
-                *added.lock().unwrap() = Some(crate::local::add(files));
+                *added.lock().unwrap() = Some(crate::local::add_with_progress("Importing selected music files…", files, Some(ctx.clone())));
                 ctx.request_repaint();
             }
         });
@@ -72,9 +72,11 @@ impl App {
         let (ctx, added) = (ctx.clone(), self.local_added.clone());
         std::thread::spawn(move || {
             if let Some(dir) = rfd::FileDialog::new().set_title("Add a folder of music (includes subfolders)").pick_folder() {
+                crate::local::begin_scan_notice("Scanning folder and subfolders…");
+                ctx.request_repaint();
                 let files = crate::local::collect_audio_files_recursive(&dir);
                 crate::local::remember_watched_folder(&dir);
-                *added.lock().unwrap() = Some(crate::local::add(files));
+                *added.lock().unwrap() = Some(crate::local::add_with_progress("Importing Local Music Library…", files, Some(ctx.clone())));
                 ctx.request_repaint();
             }
         });
@@ -85,6 +87,8 @@ impl App {
         let (ctx, added) = (ctx.clone(), self.local_added.clone());
         std::thread::spawn(move || {
             let mut expanded = Vec::new();
+            crate::local::begin_scan_notice("Scanning dropped folders & files…");
+            ctx.request_repaint();
             for p in files {
                 if p.is_dir() {
                     crate::local::remember_watched_folder(&p);
@@ -93,7 +97,7 @@ impl App {
                     expanded.push(p);
                 }
             }
-            *added.lock().unwrap() = Some(crate::local::add(expanded));
+            *added.lock().unwrap() = Some(crate::local::add_with_progress("Importing dropped music…", expanded, Some(ctx.clone())));
             ctx.request_repaint();
         });
     }

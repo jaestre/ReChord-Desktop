@@ -1609,7 +1609,9 @@ pub fn track_row(ui: &mut Ui, t: &Track, o: &RowOpts, acts: &mut Vec<Action>) ->
     // A star for the song's rating, when the list shows them.
     let (rating, show_rating) = super::ratings::row(ui, t, o.liked, pointer_on(&base) && ui.ctx().dragged_id().is_none() && !o.pick && o.selected.is_none());
     let rating_w = if show_rating { 28.0 } else { 0.0 };
-    let avail = right - dur_w - rating_w - x;
+    let local_sticker = crate::local::format_sticker(&t.id);
+    let sticker_w = if local_sticker.is_some() { 34.0 } else { 0.0 };
+    let avail = (right - dur_w - rating_w - sticker_w - x).max(80.0);
     let wide = avail > 520.0;
     let (title_w, plays_x, album_x) = match (wide, o.show_album, t.plays) {
         (true, true, Some(_)) => (avail * 0.45, Some(x + avail * 0.82), Some(x + avail * 0.5)),
@@ -1649,7 +1651,7 @@ pub fn track_row(ui: &mut Ui, t: &Track, o: &RowOpts, acts: &mut Vec<Action>) ->
         ui.painter().text(pos2(px, cy), Align2::LEFT_CENTER, p, theme::regular(13.5), theme::text_dim());
     }
     if let (Some(ax), Some(album)) = (album_x, &t.album) {
-        let w = plays_x.unwrap_or(right - dur_w - rating_w) - ax - 10.0;
+        let w = plays_x.unwrap_or(right - dur_w - rating_w - sticker_w) - ax - 10.0;
         let g = galley(ui, &album.name, theme::regular(13.5), theme::text_dim(), w);
         let ar = Rect::from_min_size(pos2(ax, cy - 9.0), g.size());
         ui.painter().galley(ar.min, g.clone(), theme::text_dim());
@@ -1666,8 +1668,8 @@ pub fn track_row(ui: &mut Ui, t: &Track, o: &RowOpts, acts: &mut Vec<Action>) ->
         }
         tip_if_elided(ui, ar, &g, &album.name);
     }
-    if let Some(sticker) = crate::local::format_sticker(&t.id) {
-        let b_rect = Rect::from_center_size(pos2(right - dur_w - rating_w - 28.0, cy), vec2(42.0, 20.0));
+    if let Some(sticker) = local_sticker {
+        let b_rect = Rect::from_center_size(pos2(right - dur_w - rating_w - sticker_w * 0.5, cy), vec2(28.0, 22.0));
         super::rechord_ui::paint_format_sticker(ui, b_rect, sticker);
     }
     if let Some(rating) = rating.filter(|_| show_rating && !o.pick && o.selected.is_none()) {

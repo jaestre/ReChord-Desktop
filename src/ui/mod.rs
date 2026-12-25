@@ -1960,6 +1960,13 @@ impl App {
             self.settings_open = false;
         } else if self.search_all_shown().is_some() {
             self.show_search_all(None);
+        } else if (self.page == Page::LocalMusic
+            || (matches!(self.page, Page::Library(_))
+                && self.rechord.library_source == rechord_ui::LibrarySourceTab::Local))
+            && self.rechord.local_selected_group.take().is_some()
+        {
+            // Sub-menu-first Back: return from an opened Album/Artist/Folder/Genre group
+            // back to the category view instead of jumping to the previous top-level page.
         } else if let Some(p) = self.back.pop() {
             self.motion_views.clear();
             self.forward.push(std::mem::replace(&mut self.page, p));

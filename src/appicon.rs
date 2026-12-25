@@ -223,7 +223,7 @@ mod shortcuts {
     /// Returns the link when it had to be written.
     fn start_menu(exe: &Path, icon: &Path) -> anyhow::Result<Option<PathBuf>> {
         let Some(dir) = known_folder(&FOLDERID_Programs) else { return Ok(None) };
-        let lnk = dir.join("BitChord.lnk");
+        let lnk = dir.join("ReChord.lnk");
         if lnk.exists() && !points_elsewhere(&lnk, exe) {
             // The link is ours: only the icon may need catching up with the theme.
             return Ok(update(&lnk, exe, icon)?.then_some(lnk));
@@ -235,7 +235,7 @@ mod shortcuts {
             if let Some(dir) = exe.parent() {
                 link.SetWorkingDirectory(&HSTRING::from(dir.as_os_str()))?;
             }
-            link.SetDescription(&HSTRING::from("BitChord"))?;
+            link.SetDescription(&HSTRING::from("ReChord"))?;
             link.SetIconLocation(&HSTRING::from(icon.as_os_str()), 0)?;
             let file: IPersistFile = link.cast()?;
             file.Save(&HSTRING::from(lnk.as_os_str()), true)?;

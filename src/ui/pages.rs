@@ -1957,6 +1957,24 @@ fn artist_shelf(app: &mut App, ui: &mut Ui, artist: &str, title: &str, now: f64)
 
 fn library(app: &mut App, ui: &mut Ui, tab: LibTab, now: f64) {
     page_title(ui, tr!("nav-library"));
+    ui.add_space(10.0);
+    // Top-level Library split: YouTube Music vs Local Music (Local Music works even when signed out).
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 8.0;
+        let is_yt = app.rechord.library_source == super::rechord_ui::LibrarySourceTab::YouTube;
+        if pill(ui, "YouTube", Some(icon::PLAY), is_yt).clicked() {
+            app.rechord.library_source = super::rechord_ui::LibrarySourceTab::YouTube;
+        }
+        if pill(ui, "Local Music", Some(icon::FOLDER_OPEN), !is_yt).clicked() {
+            app.rechord.library_source = super::rechord_ui::LibrarySourceTab::Local;
+            app.read_local();
+        }
+    });
+    if app.rechord.library_source == super::rechord_ui::LibrarySourceTab::Local {
+        ui.add_space(10.0);
+        super::rechord_ui::local_music_body(app, ui);
+        return;
+    }
     // The Uploads tab holds this computer's songs too, below the account's: it opens
     // signed out, with its upload half asking for a sign-in.
     if !app.logged_in && tab != LibTab::Uploads {
@@ -2954,6 +2972,7 @@ fn channel_picker(app: &mut App, ui: &mut Ui) {
 /// in its own section.
 fn settings_playback(app: &mut App, ui: &mut Ui) {
     super::transition::settings(app, ui);
+    settings_equalizer(app, ui);
     settings_section(ui, tr!("settings-playback"), None, None, |ui| {
         setting_row(ui, tr!("settings-autoplay"), Some(tr!("settings-autoplay-desc")), |ui| {
             toggle(ui, &mut app.autoplay, tr!("settings-autoplay"));
@@ -3094,7 +3113,6 @@ fn settings_playback(app: &mut App, ui: &mut Ui) {
     settings_audio_output(app, ui);
     settings_dsd_playback(app, ui);
     settings_queue_autofill(app, ui);
-    settings_equalizer(app, ui);
     settings_tempo(app, ui);
     settings_ratings(app, ui);
 }

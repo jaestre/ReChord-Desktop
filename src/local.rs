@@ -5,9 +5,10 @@
 //! was moved or deleted keeps its place: like a download on a drive that's away, it
 //! comes back when the file does, and until then playing it just fails.
 
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, LazyLock, RwLock};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, LazyLock, Mutex, RwLock};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use serde::{Deserialize, Serialize};
 use sha1::Digest;
@@ -86,9 +87,57 @@ struct State {
     folders_file: PathBuf,
     /// Where the covers found are kept (the data dir's local-covers).
     covers: PathBuf,
+    /// O(1) track-ID -> format sticker index so row rendering never scans `index`.
+    stickers: HashMap<String, crate::rechord_phase1::AudioFormatSticker>,
     /// Runtime DSD->PCM filter cutoff & gain preferences.
     dsd_cutoff: crate::audio::dsd::DsdLowPassCutoff,
     dsd_gain: crate::audio::dsd::DsdGainDb,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct LocalScanSnapshot {
+    pub active: bool,
+    pub label: String,
+    pub done: usize,
+    pub total: usize,
+    pub cancelled: bool,
+}
+
+static SCAN_STATE: LazyLock<Mutex<LocalScanSnapshot>> = LazyLock::new(|| Mutex::new(LocalScanSnapshot::default()));
+static SCAN_CANCEL: AtomicBool = AtomicBool::new(false);
+
+pub fn scan_snapshot() -> LocalScanSnapshot {
+    SCAN_STATE.lock().unwrap_or_else(|e| e.into_inner()).clone()
+}
+
+pub fn begin_scan_notice(label: &str) {
+    SCAN_CANCEL.store(false, Ordering::Relaxed);
+    let mut s = SCAN_STATE.lock().unwrap_or_else(|e| e.into_inner());
+    s.active = true;
+    s.label = label.to_owned();
+    s.done = 0;
+    s.total = 0;
+    s.cancelled = false;
+}
+
+pub fn end_scan_notice() {
+    let mut s = SCAN_STATE.lock().unwrap_or_else(|e| e.into_inner());
+    s.active = false;
+}
+
+pub fn cancel_scan() {
+    SCAN_CANCEL.store(true, Ordering::Relaxed);
+    let mut s = SCAN_STATE.lock().unwrap_or_else(|e| e.into_inner());
+    s.cancelled = true;
+}
+
+fn entry_sticker(e: &Entry) -> crate::rechord_phase1::AudioFormatSticker {
+    let ext = if !e.format_ext.is_empty() {
+        e.format_ext.as_str()
+    } else {
+        e.path.extension().and_then(|s| s.to_str()).unwrap_or("")
+    };
+    crate::rechord_phase1::classify_format_sticker(ext, e.sample_rate, e.bit_depth)
 }
 
 static STATE: LazyLock<RwLock<State>> = LazyLock::new(|| {
@@ -98,6 +147,7 @@ static STATE: LazyLock<RwLock<State>> = LazyLock::new(|| {
         file: PathBuf::new(),
         folders_file: PathBuf::new(),
         covers: PathBuf::new(),
+        stickers: HashMap::new(),
         dsd_cutoff: crate::audio::dsd::DsdLowPassCutoff::Hz30k,
         dsd_gain: crate::audio::dsd::DsdGainDb::Db6,
     })
@@ -171,14 +221,26 @@ pub fn watched_folders() -> Vec<PathBuf> {
 }
 
 pub fn rescan_watched_folders() -> usize {
+    rescan_watched_folders_with_progress(None)
+}
+
+pub fn rescan_watched_folders_with_progress(ctx: Option<egui::Context>) -> usize {
+    begin_scan_notice("Scanning watched music folders…");
+    if let Some(c) = &ctx {
+        c.request_repaint();
+    }
     let folders = watched_folders();
     let mut all = Vec::new();
     for f in folders {
+        if SCAN_CANCEL.load(Ordering::Relaxed) {
+            end_scan_notice();
+            return 0;
+        }
         if f.is_dir() {
             all.extend(collect_audio_files_recursive(&f));
         }
     }
-    add(all)
+    add_with_progress("Rescanning Local Music Library…", all, ctx)
 }
 
 pub fn entries_meta() -> Vec<LocalMeta> {
@@ -211,19 +273,13 @@ pub fn entries_meta() -> Vec<LocalMeta> {
         .collect()
 }
 
-/// Returns the DSD / Hi-Res / Lossless / Lossy format sticker for a local track ID.
+/// Returns the DSD / Hi-Res / Lossless / Lossy format sticker for a local track ID in O(1).
 pub fn format_sticker(id: &str) -> Option<crate::rechord_phase1::AudioFormatSticker> {
     if !is_local(id) {
         return None;
     }
     let st = STATE.read().unwrap();
-    let e = st.index.iter().find(|e| e.track.id == id)?;
-    let ext = if !e.format_ext.is_empty() {
-        e.format_ext.as_str()
-    } else {
-        e.path.extension().and_then(|s| s.to_str()).unwrap_or("")
-    };
-    Some(crate::rechord_phase1::classify_format_sticker(ext, e.sample_rate, e.bit_depth))
+    st.stickers.get(id).copied()
 }
 
 /// Records a local track play for Recently Played / Most Played / Recap stats.
@@ -264,10 +320,13 @@ pub fn revision() -> u64 {
 pub fn init(data_dir: &Path) {
     let file = data_dir.join("local.json");
     let folders_file = data_dir.join("local-folders.json");
-    let index = std::fs::read(&file).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
-    let folders = std::fs::read(&folders_file).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+    let index: Vec<Entry> = std::fs::read(&file).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+    let folders: Vec<PathBuf> = std::fs::read(&folders_file).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+    let stickers: HashMap<String, crate::rechord_phase1::AudioFormatSticker> =
+        index.iter().map(|e| (e.track.id.clone(), entry_sticker(e))).collect();
     let mut st = STATE.write().unwrap();
     st.index = index;
+    st.stickers = stickers;
     st.folders = folders;
     st.file = file;
     st.folders_file = folders_file;
@@ -405,54 +464,120 @@ fn decode_dsd_file_to_pcm_f32(
     Ok((bytes, out_rate, channels, dur_ms))
 }
 
-/// Take files in: each is read for its tags and duration (a header's worth of disk
-/// work, so this runs off the UI thread), skipping what isn't audio. Returns the
-/// number added; a file already in the list by the same path isn't added twice.
+/// Take files in without holding `STATE.write()` during disk I/O (prevents UI freezes on
+/// large 20,000-file folder imports).
 pub fn add(paths: Vec<PathBuf>) -> usize {
-    let mut added = 0;
-    {
+    add_with_progress("Importing local music…", paths, None)
+}
+
+pub fn add_with_progress(label: &str, paths: Vec<PathBuf>, ctx: Option<egui::Context>) -> usize {
+    let (mut existing, covers) = {
+        let st = STATE.read().unwrap();
+        let set: HashSet<PathBuf> = st.index.iter().map(|e| e.path.clone()).collect();
+        (set, st.covers.clone())
+    };
+    let mut todo: Vec<(PathBuf, String)> = Vec::new();
+    for path in paths {
+        let ext = path.extension().and_then(|e| e.to_str()).map(|e| e.to_ascii_lowercase()).unwrap_or_default();
+        if !EXTS.contains(&ext.as_str()) || !path.is_file() {
+            continue;
+        }
+        if existing.insert(path.clone()) {
+            todo.push((path, ext));
+        }
+    }
+    let total = todo.len();
+    let show_progress = ctx.is_some() && total > 0;
+    if show_progress {
+        SCAN_CANCEL.store(false, Ordering::Relaxed);
+        let mut s = SCAN_STATE.lock().unwrap_or_else(|e| e.into_inner());
+        s.active = true;
+        s.label = label.to_owned();
+        s.done = 0;
+        s.total = total;
+        s.cancelled = false;
+        if let Some(c) = &ctx {
+            c.request_repaint();
+        }
+    }
+
+    let mut added = 0usize;
+    let mut batch: Vec<Entry> = Vec::with_capacity(32);
+    let flush_batch = |batch: &mut Vec<Entry>| -> usize {
+        if batch.is_empty() {
+            return 0;
+        }
+        let mut pushed = 0usize;
         let mut st = STATE.write().unwrap();
-        for path in paths {
-            let ext = path.extension().and_then(|e| e.to_str()).map(|e| e.to_ascii_lowercase()).unwrap_or_default();
-            if !EXTS.contains(&ext.as_str()) || !path.is_file() {
+        for entry in batch.drain(..) {
+            if st.index.iter().any(|e| e.path == entry.path) {
                 continue;
             }
-            if st.index.iter().any(|e| e.path == path) {
-                continue;
+            let stkr = entry_sticker(&entry);
+            st.stickers.insert(entry.track.id.clone(), stkr);
+            st.index.push(entry);
+            pushed += 1;
+        }
+        drop(st);
+        if pushed > 0 {
+            REVISED.fetch_add(1, Ordering::Relaxed);
+        }
+        pushed
+    };
+
+    for (idx, (path, ext)) in todo.into_iter().enumerate() {
+        if SCAN_CANCEL.load(Ordering::Relaxed) {
+            break;
+        }
+        let (mut track, duration, cover, extra) = read_tags(&path, &ext);
+        track.id = format!("{PREFIX}{:x}", sha1::Sha1::digest(path.to_string_lossy().as_bytes()));
+        track.duration = duration;
+        let no_cover = match cover.and_then(|p| save_cover(&covers, &p.bytes).map(|name| (name, p))) {
+            Some((name, p)) => {
+                track.thumbs.push(Thumb { url: format!("{COVER}{name}"), width: p.width, height: p.height });
+                false
             }
-            let (mut track, duration, cover, extra) = read_tags(&path, &ext);
-            track.id = format!("{PREFIX}{:x}", sha1::Sha1::digest(path.to_string_lossy().as_bytes()));
-            track.duration = duration;
-            let no_cover = match cover.and_then(|p| save_cover(&st.covers, &p.bytes).map(|name| (name, p))) {
-                Some((name, p)) => {
-                    track.thumbs.push(Thumb { url: format!("{COVER}{name}"), width: p.width, height: p.height });
-                    false
-                }
-                None => true,
-            };
-            let now_epoch = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map(|d| d.as_secs())
-                .unwrap_or(0);
-            st.index.push(Entry {
-                path,
-                track,
-                no_cover,
-                album_artist: extra.album_artist,
-                genre: extra.genre,
-                year: extra.year,
-                format_ext: ext.to_ascii_uppercase(),
-                sample_rate: extra.sample_rate,
-                bit_depth: extra.bit_depth,
-                added_epoch: now_epoch,
-                play_count: 0,
-                last_played_epoch: 0,
-            });
-            added += 1;
+            None => true,
+        };
+        let now_epoch = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        batch.push(Entry {
+            path,
+            track,
+            no_cover,
+            album_artist: extra.album_artist,
+            genre: extra.genre,
+            year: extra.year,
+            format_ext: ext.to_ascii_uppercase(),
+            sample_rate: extra.sample_rate,
+            bit_depth: extra.bit_depth,
+            added_epoch: now_epoch,
+            play_count: 0,
+            last_played_epoch: 0,
+        });
+        if batch.len() >= 32 {
+            added += flush_batch(&mut batch);
+        }
+        if show_progress && (idx.is_multiple_of(8) || idx + 1 == total) {
+            {
+                let mut s = SCAN_STATE.lock().unwrap_or_else(|e| e.into_inner());
+                s.done = idx + 1;
+            }
+            if let Some(c) = &ctx {
+                c.request_repaint();
+            }
+        }
+    }
+    added += flush_batch(&mut batch);
+    if show_progress || SCAN_STATE.lock().unwrap_or_else(|e| e.into_inner()).active {
+        end_scan_notice();
+        if let Some(c) = &ctx {
+            c.request_repaint();
         }
     }
     if added > 0 {
-        REVISED.fetch_add(1, Ordering::Relaxed);
         write_index();
     }
     added
@@ -464,6 +589,7 @@ pub fn remove(id: &str) {
         let mut st = STATE.write().unwrap();
         let before = st.index.len();
         st.index.retain(|e| e.track.id != id);
+        st.stickers.remove(id);
         before != st.index.len()
     };
     if changed {
