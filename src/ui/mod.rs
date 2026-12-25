@@ -2732,8 +2732,10 @@ impl eframe::App for App {
         if !dropped.is_empty() {
             self.play_dropped_local(ctx, dropped);
         }
-        if let Some(tracks) = self.dropped_play.lock().unwrap().take() {
-            self.read_local();
+        // Take tracks out of the mutex guard first, then do mutable operations
+        let tracks_opt = self.dropped_play.lock().unwrap().take();
+        self.read_local();
+        if let Some(tracks) = tracks_opt {
             if tracks.is_empty() {
                 self.toast("No playable audio files found".to_owned());
             } else {

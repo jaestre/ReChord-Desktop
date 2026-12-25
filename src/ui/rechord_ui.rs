@@ -1355,31 +1355,39 @@ pub fn native_addons_settings(app: &mut App, ui: &mut Ui) {
 
 /// Settings › Music sources: Native Jellyfin (ReChord Android parity) & Plex Media Server setup.
 pub fn media_servers_settings(app: &mut App, ui: &mut Ui) {
-    if let Some(res) = app.rechord.jf_auth_rx.lock().unwrap().take() {
-        app.rechord.jf_busy = false;
-        match res {
-            Ok(sess) => {
-                crate::rechord_servers::save_jellyfin_session(app.backend.data_dir(), &sess);
-                app.rechord.jf_pass_input.clear();
-                app.rechord.jf_loaded = false;
-                app.rechord.jf_notice = format!("Connected to {} as {}.", sess.server_name, sess.username);
-                app.toast(app.rechord.jf_notice.clone());
-            }
-            Err(e) => app.rechord.jf_notice = e,
-        }
+    {
+        if let Some(res) = app.rechord.jf_auth_rx.lock().unwrap().take() {
+            app.rechord.jf_busy = false;
+            let notice = match res {
+                Ok(sess) => {
+                    crate::rechord_servers::save_jellyfin_session(app.backend.data_dir(), &sess);
+                    app.rechord.jf_pass_input.clear();
+                    app.rechord.jf_loaded = false;
+                    format!("Connected to {} as {}.", sess.server_name, sess.username)
+                }
+                Err(e) => e,
+            };
+            app.rechord.jf_notice = notice;
+        }  // MutexGuard dropped here
+        app.toast(app.rechord.jf_notice.clone());
     }
-    if let Some(res) = app.rechord.plex_auth_rx.lock().unwrap().take() {
-        app.rechord.plex_busy = false;
-        match res {
-            Ok(sess) => {
-                crate::rechord_servers::save_plex_session(app.backend.data_dir(), &sess);
-                app.rechord.plex_token_input.clear();
-                app.rechord.plex_loaded = false;
-                app.rechord.plex_notice = format!("Connected to Plex server {}.", sess.server_name);
-                app.toast(app.rechord.plex_notice.clone());
-            }
-            Err(e) => app.rechord.plex_notice = e,
+    {
+        let mut notified = false;
+        if let Some(res) = app.rechord.plex_auth_rx.lock().unwrap().take() {
+            app.rechord.plex_busy = false;
+            let notice = match res {
+                Ok(sess) => {
+                    crate::rechord_servers::save_plex_session(app.backend.data_dir(), &sess);
+                    app.rechord.plex_token_input.clear();
+                    app.rechord.plex_loaded = false;
+                    format!("Connected to Plex server {}.", sess.server_name)
+                }
+                Err(e) => e,
+            };
+            app.rechord.plex_notice = notice;
+            notified = true;
         }
+        app.toast(app.rechord.plex_notice.clone());
     }
 
     pages::settings_section(
