@@ -73,9 +73,12 @@ const CASSETTE_SRC_H: f32 = 1530.0;
 
 // Exact Android `SpeakerDriver.kt` (`7944.mp4`) geometry & suspension constants
 const SPEAKER_SCREW_FRACTION: f32 = 0.955;
-const SPEAKER_ARC_FRACTION: f32 = 0.902;
-const SPEAKER_SURROUND_OUTER: f32 = 0.860;
-const SPEAKER_CONE_FRACTION: f32 = 0.720;
+const SPEAKER_ARC_FRACTION: f32 = 0.908;
+// Simple speaker proportions matching v1.18 side-by-side references (slim outer frame, plump black rubber roll, bold cone).
+// Photorealistic speaker keeps its own dedicated `PHOTO_CONE_FRACTION = 0.720` untouched!
+const SPEAKER_SURROUND_OUTER: f32 = 0.892;
+const SPEAKER_CONE_FRACTION: f32 = 0.745;
+const PHOTO_CONE_FRACTION: f32 = 0.720;
 const SPEAKER_CAP_FRACTION: f32 = 0.330;
 const SPEAKER_BEZEL_MULT: f32 = 1.075;
 const CONE_TRAVEL: f32 = 0.070;
@@ -233,12 +236,10 @@ impl SpeakerPhysicsState {
             left -= h;
         }
 
-        // Physical post-spring sub-bass rumble (24 Hz + 39 Hz diaphragm flutter applied AFTER 9 Hz suspension)
-        let target_rumble = ((self.beat_level - 0.14).max(0.0) * 0.26 + self.spring_push * 0.14).min(0.34);
-        self.rumble_amp += (target_rumble - self.rumble_amp) * (dt * 16.0).min(1.0);
-        let rumble = self.rumble_amp * ((turn * 24.0).sin() * 0.65 + (turn * 39.0).sin() * 0.35);
-        self.cone_pos_vis = (self.cone_pos + rumble).clamp(-0.75, 1.48);
-        self.cap_pos_vis = (self.cap_pos + rumble * 0.55).clamp(-1.0, 1.65);
+        // Pure 1.18 `SpeakerDriver.kt` suspension motion (NO artificial 24/39 Hz buzzing sine wave!).
+        self.rumble_amp = 0.0;
+        self.cone_pos_vis = self.cone_pos;
+        self.cap_pos_vis = self.cap_pos;
     }
 
     pub fn step_idle(&mut self, dt: f32) {
@@ -497,17 +498,27 @@ pub struct FaceSeekOutcome {
 }
 
 pub fn resolve_speaker_base_rgb(color_mode: usize, finish_idx: usize, accent: Color32, custom: [u8; 3]) -> [u8; 3] {
-    match color_mode {
-        0 => match finish_idx % 3 {
-            2 => [146, 152, 162],
-            _ => [78, 82, 90],
+    let fin = finish_idx % 3;
+    let raw = match color_mode {
+        0 => match fin {
+            2 => [164, 170, 180],
+            _ => [82, 86, 94],
         },
         1 => [
-            ((accent.r() as f32 * 0.78) + 18.0).clamp(24.0, 205.0) as u8,
-            ((accent.g() as f32 * 0.78) + 20.0).clamp(26.0, 208.0) as u8,
-            ((accent.b() as f32 * 0.82) + 24.0).clamp(30.0, 218.0) as u8,
+            (accent.r() as f32 * 0.84).clamp(18.0, 212.0) as u8,
+            (accent.g() as f32 * 0.84).clamp(18.0, 212.0) as u8,
+            (accent.b() as f32 * 0.88).clamp(20.0, 224.0) as u8,
         ],
         _ => custom,
+    };
+    if fin == 2 && color_mode != 0 {
+        [
+            ((169u16 * 58 + raw[0] as u16 * 42) / 100) as u8,
+            ((171u16 * 58 + raw[1] as u16 * 42) / 100) as u8,
+            ((182u16 * 58 + raw[2] as u16 * 42) / 100) as u8,
+        ]
+    } else {
+        raw
     }
 }
 
@@ -696,24 +707,23 @@ pub fn generate_speaker_frame_rgba(dim: usize) -> Vec<u8> {
         for px in 0..dim {
             let nx = (px as f32 + 0.5) * inv - 1.0;
             let r = (nx * nx + ny * ny).sqrt();
-            if r > 1.0 || r < 0.835 {
+            // Exact v1.18 slim dark cast-metal basket (`r = 0.882..1.00`, NOT wide bright grey ring!)
+            if r > 1.0 || r < 0.882 {
                 continue;
             }
             let outer_aa = ((1.0 - r) / aa).clamp(0.0, 1.0);
-            let inner_aa = ((r - 0.835) / aa).clamp(0.0, 1.0);
+            let inner_aa = ((r - 0.882) / aa).clamp(0.0, 1.0);
             let alpha = outer_aa * inner_aa;
             let ang = ny.atan2(nx);
 
-            // Top-left directional lighting (225 deg in Android SpeakerDriver.kt)
             let dir_lit = ((-nx * 0.707 - ny * 0.707) * 0.5 + 0.5).clamp(0.0, 1.0);
-            let lobes = (ang * 2.0 - 0.785).cos().abs().powf(2.4) * 0.085;
-            let brush = (r * 96.0 * TAU).sin() * 0.007;
-            // Outer bevel highlight (0.97..1.0), recessed arc channel (0.902), inner lip bevel (0.858)
-            let outer_bevel = smoothstep(0.968, 0.992, r) * (0.14 * dir_lit - 0.06);
-            let arc_groove = if (r - SPEAKER_ARC_FRACTION).abs() < 0.012 { -0.055 } else { 0.0 };
-            let inner_bevel = smoothstep(0.875, 0.855, r) * (0.10 * (1.0 - dir_lit) - 0.04);
+            let lobes = (ang * 2.0 - 0.785).cos().abs().powf(2.8) * 0.045;
+            let brush = (r * 110.0 * TAU).sin() * 0.004;
+            let outer_bevel = smoothstep(0.976, 0.994, r) * (0.11 * dir_lit - 0.04);
+            let arc_groove = if (r - SPEAKER_ARC_FRACTION).abs() < 0.010 { -0.045 } else { 0.0 };
+            let inner_bevel = smoothstep(0.900, 0.886, r) * (0.06 * (1.0 - dir_lit) - 0.025);
 
-            let v = (0.075 + 0.095 * dir_lit + lobes + brush + outer_bevel + arc_groove + inner_bevel).clamp(0.025, 0.34);
+            let v = (0.042 + 0.068 * dir_lit + lobes + brush + outer_bevel + arc_groove + inner_bevel).clamp(0.016, 0.24);
             let mut c = [v, v * 1.02, v * 1.07];
 
             for &(sx, sy) in &screws {
@@ -744,7 +754,7 @@ pub fn generate_speaker_frame_rgba(dim: usize) -> Vec<u8> {
 
 /// Layer 1: Stationary cast-metal speaker frame (cached RGBA texture, transparent inside `0.84r`).
 fn speaker_frame_texture(ctx: &egui::Context, dim: usize) -> TextureHandle {
-    let key = egui::Id::new(("rechord-spk-frame-v5", dim));
+    let key = egui::Id::new(("rechord-spk-frame-v15", dim));
     if let Some(tex) = ctx.data(|d| d.get_temp::<TextureHandle>(key)) {
         return tex;
     }
@@ -763,11 +773,11 @@ pub fn generate_speaker_cone_rgba(finish_idx: usize, base_rgb: [u8; 3], dim: usi
     let fin = finish_idx % 3;
     let q = [base_rgb[0] & 0xFC, base_rgb[1] & 0xFC, base_rgb[2] & 0xFC];
     let cone_c = rgb_u8_to_f32(q);
-    let cone_deep = lerp3(cone_c, [0.08, 0.085, 0.11], 0.48);
+    let cone_deep = lerp3(cone_c, [0.03, 0.035, 0.05], 0.62);
     let mut pixels = vec![0u8; dim * dim * 4];
     let inv = 2.0 / (dim as f32);
     let aa = 2.4 / (dim as f32);
-    let cap_share = SPEAKER_CAP_FRACTION / SPEAKER_CONE_FRACTION; // ~0.458
+    let cap_share = SPEAKER_CAP_FRACTION / SPEAKER_CONE_FRACTION;
 
     for py in 0..dim {
         let ny = (py as f32 + 0.5) * inv - 1.0;
@@ -780,41 +790,30 @@ pub fn generate_speaker_cone_rgba(finish_idx: usize, base_rgb: [u8; 3], dim: usi
             let edge_aa = ((1.0 - r) / aa).clamp(0.0, 1.0);
             let ang = ny.atan2(nx);
 
-            // 2.5D conical frustum shading: deeper bowl toward center, rich lower-right illuminated bowl
+            // Deep v1.18 conical frustum shading: rich dark throat, bright lower bowl, deep shadow under rubber lip
             let depth_t = ((r - cap_share) / (1.0 - cap_share)).clamp(0.0, 1.0);
-            let base = lerp3(cone_deep, cone_c, depth_t.powf(0.75));
-            let center_ao = smoothstep(cap_share + 0.26, cap_share, r) * 0.42;
-            let dir_grad = (nx * 0.48 + ny * 0.86).clamp(-1.0, 1.0);
-            let outer_ao = smoothstep(0.86, 1.0, r) * (0.40 + 0.22 * (-dir_grad).max(0.0));
-
-            // Exact 1.18 `SpeakerDriver.kt::drawSpeakerCone`: 14 subtle lit/shaded concentric ridges + angular sheen
-            let ridge_phase = depth_t * 15.0;
-            let ridge_f = ridge_phase - ridge_phase.floor();
-            let ridge_band = smoothstep(0.0, 0.12, ridge_f) * smoothstep(0.28, 0.14, ridge_f);
-            let ridge_lit = -nx * 0.7071 - ny * 0.7071;
-            let ridge_delta = ridge_band * (ridge_lit.max(0.0) * 0.065 - (-ridge_lit).max(0.0) * 0.115);
-
-            let deg = ang.to_degrees();
-            let lobe = |peak_deg: f32, width_deg: f32| -> f32 {
-                let mut d = (deg - peak_deg).rem_euclid(360.0);
-                if d > 180.0 { d = 360.0 - d; }
-                let x = (d / width_deg).clamp(0.0, 1.0);
-                (1.0 - x * x * (3.0 - 2.0 * x)).powf(1.5)
-            };
+            let base = lerp3(cone_deep, cone_c, depth_t.powf(0.68));
+            let center_ao = smoothstep(cap_share + 0.24, cap_share, r) * 0.44;
+            let dir_grad = (nx * 0.36 + ny * 0.92).clamp(-1.0, 1.0);
+            let outer_ao = smoothstep(0.84, 1.0, r) * (0.48 + 0.26 * (-dir_grad).max(0.0));
 
             let mut col = match fin {
                 0 => {
-                    let fine = (hash2(px as f32 * 0.85, py as f32 * 0.85) - 0.5) * 0.048;
-                    let sheen = (lobe(170.0, 46.0) + lobe(-10.0, 46.0)) * 0.15;
-                    let shade = (0.98 - center_ao * 0.92 - outer_ao + ridge_delta + fine).clamp(0.08, 1.25);
+                    // Exact v1.18 Paper: 19 crisp corrugated pressed concentric ribs + fine organic pulp (ZERO milky washout!)
+                    let rib = (depth_t * 19.0 * TAU).cos();
+                    let rib_shade = rib * 0.21 + rib.max(0.0).powf(2.0) * 0.085;
+                    let fine = (hash2(px as f32 * 0.75, py as f32 * 0.75) - 0.5) * 0.028;
+                    let shade = (0.94 - center_ao - outer_ao + rib_shade + fine).clamp(0.06, 1.24);
+                    let spec = rib.max(0.0).powf(3.0) * (0.030 + 0.045 * dir_grad.max(0.0));
                     [
-                        base[0] * shade + sheen * 0.82,
-                        base[1] * shade + sheen * 0.88,
-                        base[2] * shade + sheen * 0.95,
+                        base[0] * shade + spec * (0.45 + base[0] * 0.55),
+                        base[1] * shade + spec * (0.45 + base[1] * 0.55),
+                        base[2] * shade + spec * (0.45 + base[2] * 0.55),
                     ]
                 }
                 1 => {
-                    let scale = 32.0;
+                    // Exact v1.18 Woven: tight, fine 45° 2×2 carbon/Kevlar basketweave (`scale = 44.0`) + deep dark crevices!
+                    let scale = 44.0;
                     let u = (nx * 0.7071 - ny * 0.7071) * scale;
                     let v = (nx * 0.7071 + ny * 0.7071) * scale;
                     let iu = u.floor() as i32;
@@ -823,32 +822,35 @@ pub fn generate_speaker_cone_rgba(finish_idx: usize, base_rgb: [u8; 3], dim: usi
                     let fv = v - v.floor();
                     let warp_top = (iu + iv).rem_euclid(4) < 2;
                     let (along, across) = if warp_top { (fu, fv) } else { (fv, fu) };
-                    let bundle_h = (across * std::f32::consts::PI).sin().powf(0.55);
-                    let edge_crevice = smoothstep(0.0, 0.14, across) * smoothstep(1.0, 0.86, across)
-                        * smoothstep(0.0, 0.08, along) * smoothstep(1.0, 0.92, along);
-                    let sheen_dir = if warp_top { 0.88 + 0.24 * dir_grad } else { 0.72 - 0.14 * dir_grad };
-                    let thread_lit = (0.34 + 0.78 * bundle_h * sheen_dir) * (0.26 + 0.74 * edge_crevice);
-                    let bowl = (1.0 - center_ao * 0.90 - outer_ao * 0.95).clamp(0.14, 1.15);
-                    let sheen = (lobe(170.0, 44.0) + lobe(-10.0, 44.0)) * 0.14;
-                    let shade = (thread_lit * bowl + ridge_delta * 0.7).clamp(0.06, 1.26);
+                    let bundle_h = (across * std::f32::consts::PI).sin().powf(0.60);
+                    let edge_crevice = smoothstep(0.0, 0.18, across) * smoothstep(1.0, 0.82, across)
+                        * smoothstep(0.0, 0.12, along) * smoothstep(1.0, 0.88, along);
+                    let sheen_dir = if warp_top { 0.90 + 0.26 * dir_grad } else { 0.62 - 0.16 * dir_grad };
+                    let thread_lit = (0.20 + 0.92 * bundle_h * sheen_dir) * (0.18 + 0.82 * edge_crevice);
+                    let bowl = (1.02 - center_ao * 0.92 - outer_ao).clamp(0.10, 1.18);
+                    let shade = (thread_lit * bowl).clamp(0.04, 1.26);
+                    let gloss = (bundle_h.powf(4.0) * edge_crevice * (0.045 + 0.065 * dir_grad.max(0.0)))
+                        * if warp_top { 1.0 } else { 0.40 };
                     [
-                        base[0] * shade + sheen * 0.85,
-                        base[1] * shade + sheen * 0.88,
-                        base[2] * shade + sheen * 0.95,
+                        base[0] * shade + gloss * (0.50 + base[0] * 0.50),
+                        base[1] * shade + gloss * (0.50 + base[1] * 0.50),
+                        base[2] * shade + gloss * (0.50 + base[2] * 0.50),
                     ]
                 }
                 _ => {
-                    let lathe = (r * 140.0 * TAU).sin() * 0.028;
-                    let sheen4 = (lobe(225.0, 38.0) + lobe(45.0, 38.0)) * 0.30
-                        + (lobe(135.0, 38.0) + lobe(-45.0, 38.0)) * 0.16;
-                    let dark_lobe = (lobe(180.0, 32.0) + lobe(0.0, 32.0)) * 0.14;
-                    let bowl = (0.90 - center_ao * 0.82 - outer_ao * 0.90 + lathe + ridge_delta * 0.8 - dark_lobe).clamp(0.10, 1.24);
-                    let metal_base = lerp3(base, [0.82, 0.85, 0.90], 0.25);
-                    let metal_hi = lerp3(base, [0.96, 0.98, 1.0], 0.58);
+                    // Exact v1.18 Brushed aluminum: crisp fine concentric radial lathe grooves (`64` clear rings)
+                    // + sharp anisotropic diagonal light/dark metallic wedges!
+                    let lathe = (depth_t * 64.0 * TAU).sin() * 0.068 + (depth_t * 128.0 * TAU).cos() * 0.022;
+                    let fan_hi = (ang * 2.0 - 0.95).cos().abs().powf(2.2);
+                    let fan_lo = (ang * 2.0 + 0.62).cos().abs().powf(2.0);
+                    let bowl = (0.72 - center_ao * 0.82 - outer_ao * 0.98 + lathe - fan_lo * 0.22).clamp(0.08, 1.05);
+                    let metal_base = lerp3(base, [0.76, 0.80, 0.86], 0.22);
+                    let metal_hi = lerp3(base, [0.95, 0.97, 1.0], 0.48);
+                    let hi = (fan_hi * 0.46) * (1.0 - center_ao * 0.55 - outer_ao * 0.72);
                     [
-                        metal_base[0] * bowl + metal_hi[0] * sheen4,
-                        metal_base[1] * bowl + metal_hi[1] * sheen4,
-                        metal_base[2] * bowl + metal_hi[2] * sheen4,
+                        metal_base[0] * bowl + metal_hi[0] * hi,
+                        metal_base[1] * bowl + metal_hi[1] * hi,
+                        metal_base[2] * bowl + metal_hi[2] * hi,
                     ]
                 }
             };
@@ -877,7 +879,7 @@ pub fn speaker_cone_only_texture(
 ) -> TextureHandle {
     let fin = finish_idx % 3;
     let q = [base_rgb[0] & 0xFC, base_rgb[1] & 0xFC, base_rgb[2] & 0xFC];
-    let key = egui::Id::new(("rechord-spk-cone-v14", fin, q, dim));
+    let key = egui::Id::new(("rechord-spk-cone-v15", fin, q, dim));
     if let Some(tex) = ctx.data(|d| d.get_temp::<TextureHandle>(key)) {
         return tex;
     }
@@ -983,12 +985,14 @@ pub fn extract_clean_tape_mechanism_rgba(upper_crop_only: bool) -> Option<(Vec<u
         }
     }
     if upper_crop_only {
-        let cx0 = (712.0 * sx).round() as u32;
-        let cy0 = (94.0 * sy).round() as u32;
-        let cw = (716.0 * sx).round().min((w - cx0) as f32) as u32;
-        let ch = (262.0 * sy).round().min((h - cy0) as f32) as u32;
+        // Tight metal-roller bounding box (`x=796..1342, y=98..348`) trimming off the old horizontal
+        // protruding tape tails so the diagonal Share tape strands connect cleanly to the rollers!
+        let cx0 = (796.0 * sx).round() as u32;
+        let cy0 = (98.0 * sy).round() as u32;
+        let cw = (546.0 * sx).round().min((w - cx0) as f32) as u32;
+        let ch = (250.0 * sy).round().min((h - cy0) as f32) as u32;
         let cropped = image::imageops::crop_imm(&rgba, cx0, cy0, cw, ch).to_image();
-        let rw = 520u32;
+        let rw = 420u32;
         let rh = ((ch as f32 / cw as f32) * rw as f32).round().max(1.0) as u32;
         let resized = image::imageops::resize(&cropped, rw, rh, image::imageops::FilterType::Lanczos3);
         Some((resized.into_raw(), rw, rh))
@@ -1048,11 +1052,11 @@ pub fn generate_speaker_surround_rgba(dim: usize) -> Vec<u8> {
             let outer_aa = ((1.0 - r) / aa).clamp(0.0, 1.0);
             let u = ((r - inner * 0.96) / (1.0 - inner * 0.96)).clamp(0.0, 1.0);
             let arch = (u * std::f32::consts::PI).sin();
-            let dir_lit = ((-nx * 0.42 - ny * 0.90) * 0.5 + 0.5).clamp(0.0, 1.0);
-            let spec_broad = arch.powf(2.0) * (0.045 + 0.20 * dir_lit.powf(1.8));
-            let spec_tight = arch.powf(7.5) * (0.025 + 0.24 * dir_lit.powf(3.0));
-            let trough_ao = (1.0 - arch) * 0.032;
-            let v = (0.034 + spec_broad + spec_tight - trough_ao).clamp(0.012, 0.44);
+            let dir_lit = ((-nx * 0.30 - ny * 0.95) * 0.5 + 0.5).clamp(0.0, 1.0);
+            let spec_broad = arch.powf(2.2) * (0.022 + 0.19 * dir_lit.powf(2.0));
+            let spec_tight = arch.powf(6.5) * (0.012 + 0.28 * dir_lit.powf(3.2));
+            let trough_ao = (1.0 - arch) * 0.038;
+            let v = (0.018 + spec_broad + spec_tight - trough_ao).clamp(0.008, 0.46);
             let i = (py * dim + px) * 4;
             pixels[i] = (v * 255.0) as u8;
             pixels[i + 1] = ((v * 1.02) * 255.0) as u8;
@@ -1064,7 +1068,7 @@ pub fn generate_speaker_surround_rgba(dim: usize) -> Vec<u8> {
 }
 
 fn speaker_surround_texture(ctx: &egui::Context, dim: usize) -> TextureHandle {
-    let key = egui::Id::new(("rechord-spk-surround-v9", dim));
+    let key = egui::Id::new(("rechord-spk-surround-v15", dim));
     if let Some(tex) = ctx.data(|d| d.get_temp::<TextureHandle>(key)) {
         return tex;
     }
@@ -1097,7 +1101,7 @@ fn paint_25d_speaker_driver(
     px: u32,
     salt: &str,
 ) {
-    let cone_r_rest = base_r * SPEAKER_CONE_FRACTION;
+    let cone_r_rest = base_r * if photo { PHOTO_CONE_FRACTION } else { SPEAKER_CONE_FRACTION };
     let cone_r = cone_r_rest * (1.0 + CONE_TRAVEL * push);
     let surr_outer = base_r * SPEAKER_SURROUND_OUTER;
     let cap_r = base_r * SPEAKER_CAP_FRACTION * (1.0 + (CONE_TRAVEL + SCREEN_TRAVEL) * cap_push);
@@ -2051,7 +2055,12 @@ pub fn show_appearance_modal(app: &mut App, ctx: &egui::Context) {
     let photo = app.rechord.face_config.enabled;
 
     let area_id = egui::Id::new("rechord_appearance_unified");
-    ctx.move_to_top(egui::LayerId::new(egui::Order::Foreground, area_id));
+    let any_popup_open = egui::Popup::is_any_open(ctx);
+    // Never call `move_to_top` while a child popup (like the Custom Color picker wheel!) is open,
+    // or the modal steals top Foreground z-order and hides the color wheel behind itself!
+    if !any_popup_open {
+        ctx.move_to_top(egui::LayerId::new(egui::Order::Foreground, area_id));
+    }
 
     egui::Area::new(area_id)
         .order(egui::Order::Foreground)
@@ -2065,7 +2074,8 @@ pub fn show_appearance_modal(app: &mut App, ctx: &egui::Context) {
 
             let scrim_resp = ui.allocate_rect(screen, Sense::click());
             ui.painter().rect_filled(screen, 0.0, Color32::from_black_alpha(155));
-            if scrim_resp.clicked()
+            if !any_popup_open
+                && scrim_resp.clicked()
                 && scrim_resp.interact_pointer_pos().is_none_or(|p| !card_rect.contains(p))
             {
                 app.rechord.show_customize_modal = false;

@@ -338,7 +338,7 @@ pub fn export_story_snippet_mp4(spec: &StoryClipSpec, ffmpeg_bin: &Path) -> Resu
         None
     };
     let spk_surr_img: Option<RgbaImage> = if spec.face == PlaybackFace::Speaker && !spec.photorealistic {
-        let dim = ((spk_r_px as f32 * 0.86 * 2.0).round() as usize).max(320);
+        let dim = ((spk_r_px as f32 * 0.892 * 2.0).round() as usize).max(320);
         RgbaImage::from_raw(dim as u32, dim as u32, generate_speaker_surround_rgba(dim))
     } else {
         None
@@ -542,10 +542,10 @@ pub fn export_story_snippet_mp4(spec: &StoryClipSpec, ffmpeg_bin: &Path) -> Resu
                 let tak_y = 445i32;
 
                 if let Some(mech) = &flanges_mech_crop {
-                    draw_thick_line(&mut frame, sup_x - 185, sup_y - 320, 108, 392, 7, tape_c);
-                    draw_thick_line(&mut frame, 108, 392, 392, 132, 7, tape_c);
-                    draw_thick_line(&mut frame, 392, 132, tak_x - 210, tak_y - 355, 7, tape_c);
-                    blit_rotated_image(&mut frame, mech, 248, 258, (-42.0_f32).to_radians());
+                    // Two clean straight tangent tape strands from the exact left/right roller edges to the two reels
+                    draw_butt_bar_aa(&mut frame, (108.0, 386.0), (sup_x as f32 - 215.0, sup_y as f32 - 220.0), 6.0, tape_c);
+                    draw_butt_bar_aa(&mut frame, (370.0, 84.0), (tak_x as f32 - 140.0, tak_y as f32 - 395.0), 6.0, tape_c);
+                    blit_rotated_image(&mut frame, mech, 244, 260, (-45.0_f32).to_radians());
                 } else {
                     // Stylized 3-pinhole rollers + tilted 2-screw head + dual green/red LED block along diagonal!
                     let r1 = (55i32, 540i32);
@@ -591,7 +591,8 @@ pub fn export_story_snippet_mp4(spec: &StoryClipSpec, ffmpeg_bin: &Path) -> Resu
 
                 let (scx, scy) = if spec.speaker_whole_view { (540i32, 760i32) } else { (230i32, 735i32) };
                 let base_r = spk_r_px as i32;
-                let cone_r = ((base_r as f32 * 0.72) * (1.0 + 0.070 * push)) as i32;
+                let cone_frac = if spec.photorealistic { 0.72_f32 } else { 0.745_f32 };
+                let cone_r = ((base_r as f32 * cone_frac) * (1.0 + 0.070 * push)) as i32;
                 let cap_r = ((base_r as f32 * 0.33) * (1.0 + 0.115 * cap_push)) as i32;
                 let bezel_r = (cap_r as f32 * 1.07) as i32;
 
@@ -942,20 +943,22 @@ fn draw_real_reel_flange(
     tape_c: Rgba<u8>,
     full_art: bool,
 ) {
-    fill_circle(dst, cx, cy, (r as f32 * 1.03) as i32, Rgba([52, 56, 64, 255]));
-    if let Some(fl) = flange {
-        blit_circle_rotated(dst, fl, cx, cy, r, spin);
-    } else {
-        fill_circle(dst, cx, cy, r, Rgba([180, 190, 206, 255]));
-    }
     if full_art
         && let Some(cov) = cover
     {
-        blit_circle_rotated(dst, cov, cx, cy, (r as f32 * 0.972) as i32, spin);
-        for i in 1..6 {
-            draw_ring(dst, cx, cy, (r as f32 * (0.28 + i as f32 * 0.12)) as i32, 2, Rgba([255, 255, 255, 20]));
+        // Sculpted 1.18 3D dark metallic outer flange bevel (matching `image_e9b4a9.png` left 1:1!)
+        fill_circle_aa(dst, cx as f32, cy as f32, r as f32 * 1.032, Rgba([24, 26, 30, 255]));
+        draw_ring_aa(dst, cx as f32, cy as f32, r as f32 * 1.005, (r as f32 * 0.038).max(8.0), Rgba([138, 144, 152, 220]));
+        draw_ring_aa(dst, cx as f32, cy as f32, r as f32 * 0.976, (r as f32 * 0.016).max(4.0), Rgba([34, 38, 44, 235]));
+        blit_circle_rotated(dst, cov, cx, cy, (r as f32 * 0.964) as i32, spin);
+        draw_ring_aa(dst, cx as f32, cy as f32, r as f32 * 0.56, 2.0, Rgba([20, 22, 26, 75]));
+    } else {
+        fill_circle_aa(dst, cx as f32, cy as f32, r as f32 * 1.03, Rgba([52, 56, 64, 255]));
+        if let Some(fl) = flange {
+            blit_circle_rotated(dst, fl, cx, cy, r, spin);
+        } else {
+            fill_circle(dst, cx, cy, r, Rgba([180, 190, 206, 255]));
         }
-    } else if !full_art {
         fill_circle(dst, cx, cy, (r as f32 * 0.72) as i32, tape_c);
         for k in 0..3 {
             let a = spin + k as f32 * (TAU / 3.0);
@@ -964,18 +967,18 @@ fn draw_real_reel_flange(
             draw_thick_line(dst, cx, cy, x2, y2, (r as f32 * 0.14) as i32, Rgba([206, 214, 226, 235]));
         }
     }
-    // Exact 3-prong metallic NAB hub matching live UI & approved v1.18 Tape Deck clips!
-    let hub_r = (r as f32 * 0.145) as i32;
-    let hole_r = (r as f32 * 0.082) as i32;
-    fill_circle(dst, cx, cy, hub_r, Rgba([196, 202, 214, 255]));
-    fill_circle(dst, cx, cy, hole_r, Rgba([18, 20, 24, 255]));
+    // Sleek v1.18 3-prong metallic NAB hub (slim proportions matching `image_e9b4a9.png` left!)
+    let hub_r = r as f32 * 0.094;
+    let hole_r = r as f32 * 0.056;
+    draw_ring_aa(dst, cx as f32, cy as f32, hub_r, (r as f32 * 0.022).max(4.5), Rgba([158, 164, 174, 238]));
+    draw_ring_aa(dst, cx as f32, cy as f32, hub_r + 2.5, 2.2, Rgba([28, 30, 36, 215]));
+    fill_circle_aa(dst, cx as f32, cy as f32, hole_r, Rgba([44, 48, 56, 210]));
+    fill_circle_aa(dst, cx as f32, cy as f32, r as f32 * 0.026, Rgba([16, 18, 22, 255]));
     for k in 0..3 {
         let a = spin + k as f32 * (TAU / 3.0);
-        let p0x = cx + (a.cos() * r as f32 * 0.045) as i32;
-        let p0y = cy + (a.sin() * r as f32 * 0.045) as i32;
-        let p1x = cx + (a.cos() * r as f32 * 0.142) as i32;
-        let p1y = cy + (a.sin() * r as f32 * 0.142) as i32;
-        draw_thick_line(dst, p0x, p0y, p1x, p1y, (r as f32 * 0.032).max(5.0) as i32, Rgba([16, 18, 22, 255]));
+        let p0 = (cx as f32 + a.cos() * r as f32 * 0.032, cy as f32 + a.sin() * r as f32 * 0.032);
+        let p1 = (cx as f32 + a.cos() * (hub_r + 1.5), cy as f32 + a.sin() * (hub_r + 1.5));
+        draw_butt_bar_aa(dst, p0, p1, (r as f32 * 0.016).max(3.6), Rgba([24, 26, 32, 240]));
     }
 }
 
