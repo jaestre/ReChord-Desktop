@@ -153,7 +153,32 @@ impl App {
                 self.queue_source = None;
                 self.queue_list = None;
                 self.play_for_radio(t.clone());
-                if !self.radio_pending {
+                if crate::local::is_local(&t.id) {
+                    // Build a real Local Music radio queue instead of asking YouTube Music's API for a `local:` ID!
+                    let all = crate::local::tracks();
+                    if all.len() > 1 {
+                        let seed_artist = t.artist_line().to_ascii_lowercase();
+                        let mut same_artist: Vec<Track> = Vec::new();
+                        let mut others: Vec<Track> = Vec::new();
+                        for cand in all {
+                            if cand.id == t.id {
+                                continue;
+                            }
+                            if !seed_artist.is_empty() && cand.artist_line().to_ascii_lowercase() == seed_artist {
+                                same_artist.push(cand);
+                            } else {
+                                others.push(cand);
+                            }
+                        }
+                        super::shuffle(&mut same_artist);
+                        super::shuffle(&mut others);
+                        for next in same_artist.into_iter().chain(others).take(24) {
+                            self.queue.tracks.push(next);
+                        }
+                    }
+                } else if crate::rechord_addons::is_addon_id(&t.id) || crate::rechord_servers::is_server_id(&t.id) {
+                    // Add-on and Jellyfin/Plex tracks don't exist as YouTube video IDs; play cleanly without an error toast.
+                } else if !self.radio_pending {
                     self.radio_pending = true;
                     // the taste travels with the ask: the song itself plays whatever it
                     // is (the listener chose it), only what lines up around it is ruled on

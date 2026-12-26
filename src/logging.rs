@@ -216,7 +216,7 @@ pub fn export_diagnostics_bundle(
     let _ = writeln!(report, "============================================================");
     let _ = writeln!(report, "ReChord Desktop Diagnostic & Error Log Bundle");
     let _ = writeln!(report, "============================================================");
-    let _ = writeln!(report, "Build: ReChord Desktop v1.20.0 (Wave 14 Verified, pkg {})", env!("CARGO_PKG_VERSION"));
+    let _ = writeln!(report, "Build: ReChord Desktop v{}", env!("CARGO_PKG_VERSION"));
     let _ = writeln!(report, "Platform: {} / {}", std::env::consts::OS, std::env::consts::ARCH);
     let _ = writeln!(report, "Exported Unix Timestamp: {now_secs}");
     let _ = writeln!(report, "Data Dir: {}", data_dir.display());

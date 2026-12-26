@@ -1003,12 +1003,19 @@ pub fn extract_clean_tape_mechanism_rgba(upper_crop_only: bool) -> Option<(Vec<u
         let resized = image::imageops::resize(&cropped, rw, rh, image::imageops::FilterType::Lanczos3);
         Some((resized.into_raw(), rw, rh))
     } else {
-        Some((rgba.into_raw(), w, h))
+        // Tightly crop the empty transparent padding (`x=196..1832, y=96..1122` in 2048x1152)
+        // so Photorealistic Tape Deck scales to match Simple Tape Deck's footprint!
+        let cx0 = (196.0 * sx).round() as u32;
+        let cy0 = (96.0 * sy).round() as u32;
+        let cw = (1636.0 * sx).round().min((w - cx0) as f32) as u32;
+        let ch = (1026.0 * sy).round().min((h - cy0) as f32) as u32;
+        let cropped = image::imageops::crop_imm(&rgba, cx0, cy0, cw, ch).to_image();
+        Some((cropped.into_raw(), cw, ch))
     }
 }
 
 fn clean_tape_mechanism_texture(ctx: &egui::Context) -> Option<TextureHandle> {
-    let key = egui::Id::new("rechord-clean-tape-mech-v13");
+    let key = egui::Id::new("rechord-clean-tape-mech-v17");
     if let Some(tex) = ctx.data(|d| d.get_temp::<TextureHandle>(key)) {
         return Some(tex);
     }
@@ -1185,9 +1192,7 @@ fn paint_25d_speaker_driver(
         && let Some(th) = thumbs
         && !th.is_empty()
     {
-        // Clean 1.18 `drawScreenBezel`: subtle offset drop shadow on cone + dark gunmetal bezel + crisp chrome lip
-        let lift = cap_r * (0.05 + 0.06 * cap_push.clamp(-0.6, 1.2));
-        painter.circle_filled(center + vec2(lift, lift * 1.2), bezel_r * 1.05, Color32::from_black_alpha(105));
+        // Clean flush center cap bezel (ZERO offset dark drop-shadow crescent!)
         painter.circle_filled(center, bezel_r, Color32::from_rgb(20, 22, 28));
         painter.circle_stroke(center, bezel_r, Stroke::new((bezel_r * 0.030).max(1.2), Color32::from_white_alpha(64)));
         widgets::paint_disc(
@@ -1665,13 +1670,17 @@ pub fn paint_now_playing_face(
             let right_w = progress_01.clamp(0.0, 1.0);
 
             let (spool_a, spool_b, hit_r, photo_rect) = if photo {
-                let aspect = 2048.0_f32 / 1152.0_f32;
+                // Tightly cropped `1636x1026` mechanism space (`offset = (196, 96)` in `2048x1152`)
+                // so Photorealistic Tape Deck scales dynamically to match Simple Tape Deck!
+                let crop_w = 1636.0_f32;
+                let crop_h = 1026.0_f32;
+                let aspect = crop_w / crop_h;
                 let w = stage.width().min(stage.height() * aspect);
                 let h = w / aspect;
                 let img_rect = Rect::from_center_size(stage.center(), vec2(w, h));
-                let sr = (356.0 / 2048.0) * w;
-                let lc = pos2(img_rect.left() + (575.0 / 2048.0) * w, img_rect.top() + (562.0 / 1152.0) * h);
-                let rc = pos2(img_rect.left() + (1454.0 / 2048.0) * w, img_rect.top() + (561.0 / 1152.0) * h);
+                let sr = (356.0 / crop_w) * w;
+                let lc = pos2(img_rect.left() + ((575.0 - 196.0) / crop_w) * w, img_rect.top() + ((562.0 - 96.0) / crop_h) * h);
+                let rc = pos2(img_rect.left() + ((1454.0 - 196.0) / crop_w) * w, img_rect.top() + ((561.0 - 96.0) / crop_h) * h);
                 (lc, rc, sr, Some(img_rect))
             } else {
                 let rr = ((stage.height() - 16.0) / 3.58).min((stage.width() - 16.0) / 3.74).max(52.0);

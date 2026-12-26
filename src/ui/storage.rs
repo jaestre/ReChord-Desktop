@@ -7,7 +7,7 @@ use egui::{Color32, Sense, Ui, pos2, vec2};
 use crate::cache::{self, Drive, Usage};
 use crate::theme;
 
-use super::{App, Dialog, Page, pages, widgets};
+use super::{App, Dialog, pages, widgets};
 
 // Mochy's storage palette, with light counterparts for the app's second mode: the
 // cards sit on the page's own background, so their fill is a card's rather than the
@@ -104,22 +104,8 @@ pub(super) fn settings_section(app: &mut App, ui: &mut Ui) {
     if action_button(ui, "Remove all cover & lyrics cache", true, !busy, None) {
         ask = Some(Dialog::ConfirmClearCache);
     }
-    ui.add_space(10.0);
-    if action_button(ui, "Manage downloads", false, count > 0, None) {
-        app.go(Page::Downloads);
-    }
     if let Some(d) = ask {
         app.dialog = Some(d);
-    }
-
-    ui.add_space(26.0);
-    section_text(ui, "Or");
-    ui.add_space(14.0);
-    // The folder names the one place besides the data folder the app keeps songs; a
-    // pick is measured as soon as it lands.
-    let detail = folder.display().to_string();
-    if action_button(ui, "Choose where downloads are saved", false, !busy, Some(&detail)) {
-        crate::downloads::pick_folder(ui.ctx());
     }
 }
 

@@ -623,12 +623,10 @@ pub fn export_story_snippet_mp4(spec: &StoryClipSpec, ffmpeg_bin: &Path) -> Resu
                     }
                 }
 
-                // Clean 1.18 `drawScreenBezel`: subtle offset drop shadow on cone + dark gunmetal bezel + crisp chrome lip (ZERO fixed halo!)
+                // Clean flush center cap bezel (ZERO offset dark drop-shadow crescent!)
                 if spec.speaker_center_album_art
                     && let Some(lbl) = &label_cap
                 {
-                    let lift = (cap_r as f32 * (0.05 + 0.06 * cap_push.clamp(-0.6, 1.2))) as i32;
-                    fill_circle_aa(&mut frame, (scx + lift) as f32, (scy + (lift as f32 * 1.2) as i32) as f32, bezel_r as f32 * 1.05, Rgba([0, 0, 0, 105]));
                     fill_circle_aa(&mut frame, scx as f32, scy as f32, bezel_r as f32, Rgba([20, 22, 28, 255]));
                     draw_ring_aa(&mut frame, scx as f32, scy as f32, bezel_r as f32, 3.0, Rgba([255, 255, 255, 64]));
                     blit_circle_rotated(&mut frame, lbl, scx, scy, cap_r, 0.0);

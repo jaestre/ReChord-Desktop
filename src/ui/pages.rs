@@ -4034,19 +4034,53 @@ fn settings_updates(app: &mut App, ui: &mut Ui) {
 /// engine, the UI, the jam sync, the installers — is ytm-rs's code, and the credit
 /// for that belongs with ytm-rs. The README's Acknowledgements has the whole list.
 fn settings_about(ui: &mut Ui) {
-    settings_section(ui, tr!("settings-about"), Some("v1.20.0 · Wave 16"), None, |ui| {
+    settings_section(ui, tr!("settings-about"), Some(concat!("v", env!("CARGO_PKG_VERSION"))), None, |ui| {
         setting_row(
             ui,
             "ReChord Desktop Build",
-            Some("v1.20.0 (Wave 16 Verified) · Pixel-Connected Tape Deck Share Strands, Zero Cone White-Flash Glare (Live + Share), Zero Rubber White Ring & 1.18-Accurate Sparse Speaker Ripples"),
+            Some(concat!(
+                "v",
+                env!("CARGO_PKG_VERSION"),
+                " · Locked Speaker Physics (Zero Center Cap Shadow), Scaled Photorealistic Tape Deck, KuGou + NetEase + JP/KR East Asian Lyrics, Local Radio Auto-Queue, Clean Storage Settings & Full Credits"
+            )),
             |_| {},
+        );
+        divider(ui);
+        about_row(
+            ui,
+            "ReChord by @dabestakoh",
+            "The Android app which shares this name and whose UI language, feature set and hundreds of careful design decisions shaped this desktop version. The artist pages, listening-experience cards, tag editor, playback architecture and countless details were studied from it. Profound thanks for building ReChord in the open under GPL-3.0.",
+            "github.com/dabestakoh/ReChord",
+            "https://github.com/dabestakoh/ReChord",
+        );
+        divider(ui);
+        about_row(
+            ui,
+            "Bitchord Desktop Revived by @LoserDenji",
+            "The desktop foundation this fork is based on. Its Rust/egui architecture, audio stack and years of accumulated fixes are the reason a Windows ReChord could exist at all. Enormous thanks for carrying that project.",
+            "github.com/LoserDenji/Bitchord-Desktop-Revived",
+            "https://github.com/LoserDenji/Bitchord-Desktop-Revived",
+        );
+        divider(ui);
+        about_row(
+            ui,
+            "Upstream BitChord by @kushagrasinghx and contributors",
+            "The original Android project and community that everything ultimately descends from.",
+            "github.com/kushagrasinghx/BitChord",
+            "https://github.com/kushagrasinghx/BitChord",
         );
         divider(ui);
         about_row(ui, "A fork of ytm-rs", "By grapedjuice — most of the code this app runs, from playback to the installers, comes from ytm-rs.", "github.com/grapedjuice/ytm-rs", "https://github.com/grapedjuice/ytm-rs");
         divider(ui);
-        about_row(ui, "It continues BitChord-PC-Continued", "By jackychan4891 — in the style of the BitChord Android app by kushagrasinghx, which made the icon and hosts the Listen Together relay.", "github.com/jackychan4891/BitChord-PC-Continued", "https://github.com/jackychan4891/BitChord-PC-Continued");
+        about_row(ui, "It continues BitChord-PC-Continued", "By jackychan4891 — building on the BitChord Android ecosystem and Listen Together relay.", "github.com/jackychan4891/BitChord-PC-Continued", "https://github.com/jackychan4891/BitChord-PC-Continued");
         divider(ui);
-        about_row(ui, "Credits", "Changes and additions by LoserDenji and nxfu, with lyrics providers following ForkChord and ideas from Sonora and Mochy-Music. The full list is in the README's Acknowledgements.", "github.com/LoserDenji/Bitchord-Desktop-Revived", "https://github.com/LoserDenji/Bitchord-Desktop-Revived");
+        about_row(
+            ui,
+            "Credits & Open-Source Libraries",
+            "Additional changes by nxfu, with lyrics providers following ForkChord and ideas from Sonora and Mochy-Music. Powered by egui/eframe, Symphonia, wasapi-rs, reqwest, and the rest of the Rust ecosystem.",
+            "github.com/LoserDenji/Bitchord-Desktop-Revived",
+            "https://github.com/LoserDenji/Bitchord-Desktop-Revived",
+        );
         divider(ui);
         about_row(ui, "License", "ReChord Desktop is free software under the GPL-3.0 license.", "gnu.org/licenses/gpl-3.0", "https://www.gnu.org/licenses/gpl-3.0");
         if filter_show(ui, "Noto Sans Devanagari font license") {
@@ -4067,7 +4101,7 @@ fn about_row(ui: &mut Ui, title: &str, desc: &str, label: &str, url: &str) {
     }
     let w = ui.available_width();
     let title_g = widgets::galley(ui, title, theme::semibold(14.5), theme::text(), w);
-    let desc_g = widgets::galley_wrapped(ui, desc, theme::regular(12.5), theme::text_dim(), w, 3);
+    let desc_g = widgets::galley_wrapped(ui, desc, theme::regular(12.5), theme::text_dim(), w, 6);
     let (title_h, desc_h) = (title_g.size().y, desc_g.size().y);
     let color = if theme::light() { Color32::from_rgb(0, 102, 204) } else { Color32::from_rgb(62, 166, 255) };
     let link_g = egui::WidgetText::from(RichText::new(label).font(theme::regular(13.5)).color(color))
