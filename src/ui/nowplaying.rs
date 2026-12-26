@@ -1492,27 +1492,33 @@ fn cover_column(app: &mut App, ui: &mut Ui, col: Rect, track: &crate::model::Tra
     };
 
     // Quality mark + ReChord format sticker + clickable 5-tier Audio Pipeline fidelity badge
+    // All three elements share one exact horizontal centerline `row_cy` for crisp pixel-level alignment!
     let badge_w = audio_badge_width(ui, app, false);
     let local_stkr = crate::local::format_sticker(&track.id);
-    let stkr_w = if local_stkr.is_some() { 32.0 } else { 0.0 };
+    let stkr_w = if local_stkr.is_some() { 30.0 } else { 0.0 };
     let fid = super::rechord_ui::assess_current_fidelity(app);
     let fid_col = fid.tier.ring_color();
     let fid_txt = format!("{}/100 ({})", fid.score, fid.grade);
     let fid_g = widgets::galley(ui, &fid_txt, theme::semibold(11.0), fid_col, 190.0);
-    let fid_w = fid_g.size().x + 14.0;
-    let gap_b = if badge_w > 0.0 { 6.0 } else { 0.0 };
-    let total_mid_w = stkr_w + badge_w + gap_b + fid_w;
+    let fid_w = fid_g.size().x + 12.0;
+    let badge_h = fid_g.size().y.max(glyph_side(false));
+    let row_cy = badge_y + 10.0;
+    let gap_a = if stkr_w > 0.0 && badge_w > 0.0 { 4.0 } else { 0.0 };
+    let gap_b = if badge_w > 0.0 || stkr_w > 0.0 { 6.0 } else { 0.0 };
+    let total_mid_w = stkr_w + gap_a + badge_w + gap_b + fid_w;
     let mut mx = x0 + (w - total_mid_w) / 2.0;
     if let Some(stkr) = local_stkr {
-        let sr = Rect::from_center_size(pos2(mx + 14.0, badge_y + 9.0), vec2(26.0, 20.0));
+        let sr = Rect::from_center_size(pos2(mx + 13.0, row_cy), vec2(26.0, 18.0));
         super::rechord_ui::paint_format_sticker(ui, sr, stkr);
-        mx += stkr_w;
+        mx += stkr_w + gap_a;
     }
     if badge_w > 0.0 {
-        audio_badge(app, ui, pos2(mx, badge_y), false);
+        audio_badge(app, ui, pos2(mx, row_cy - badge_h * 0.5), false);
         mx += badge_w + gap_b;
+    } else if stkr_w > 0.0 {
+        mx += gap_b;
     }
-    let fid_r = Rect::from_min_size(pos2(mx, badge_y - 1.0), vec2(fid_w, 20.0));
+    let fid_r = Rect::from_center_size(pos2(mx + fid_w * 0.5, row_cy), vec2(fid_w, 20.0));
     let fid_resp = ui
         .interact(fid_r, ui.scope_id().with("np-audio-pipeline-pill"), Sense::click())
         .on_hover_text(format!("Audio Pipeline · {} · Click for live signal path", fid.detail))
@@ -1520,7 +1526,7 @@ fn cover_column(app: &mut App, ui: &mut Ui, col: Rect, track: &crate::model::Tra
     if fid_resp.hovered() {
         ui.painter().rect_filled(fid_r, egui::CornerRadius::same(10), fid.tier.badge_bg());
     }
-    ui.painter().galley(pos2(fid_r.left() + 7.0, fid_r.center().y - fid_g.size().y * 0.5), fid_g, fid_col);
+    ui.painter().galley(pos2(fid_r.left() + 6.0, row_cy - fid_g.size().y * 0.5), fid_g, fid_col);
     if fid_resp.clicked() {
         app.rechord.show_audio_pipeline = true;
     }
@@ -1746,19 +1752,27 @@ fn paint_karaoke_stage(app: &mut App, ui: &mut Ui, rect: Rect, id: &str, lyrics:
     let p = ui.painter_at(rect);
     let spec = crate::rechord_phase4::KaraokeVoiceFadeSpec::default();
 
+    let display_line = |idx: usize, l: &crate::lyrics::Line| -> String {
+        if let Some(Some(karaoke::Roman::Text(r_txt) | karaoke::Roman::Timed(_, r_txt))) = roman.get(idx) {
+            (*r_txt).to_owned()
+        } else {
+            crate::lyrics::line_words(l)
+        }
+    };
+
     // 1. Subtle previous lead line above center
     if let Some(ai) = active_lead
         && let Some(pi) = (0..ai).rev().find(|&k| !lyrics.lines[k].instrumental && !matches!(lyrics.lines[k].agent.as_deref(), Some("v2" | "v3")))
     {
-        let prev_txt = crate::lyrics::line_words(&lyrics.lines[pi]);
+        let prev_txt = display_line(pi, &lyrics.lines[pi]);
         let g = widgets::galley(ui, &prev_txt, theme::semibold(sub_sz), Color32::from_white_alpha(66), max_w);
         p.galley(pos2(cx - g.size().x * 0.5, cy - lead_sz * 2.1 - g.size().y * 0.5), g, Color32::from_white_alpha(66));
     }
 
-    // 2. Active lead line with word-by-word glow sweep + inline translation/romanization
+    // 2. Active lead line (romanized when Romanization is ON) with word-by-word glow sweep + minor English translation
     if let Some(ai) = active_lead {
         let line = &lyrics.lines[ai];
-        let full_txt = crate::lyrics::line_words(line);
+        let full_txt = display_line(ai, line);
         let main_font = theme::bold(lead_sz);
         let base_g = widgets::galley(ui, &full_txt, main_font.clone(), Color32::from_white_alpha(92), max_w);
         let base_pos = pos2(cx - base_g.size().x * 0.5, cy - base_g.size().y * 0.5);
@@ -1816,14 +1830,10 @@ fn paint_karaoke_stage(app: &mut App, ui: &mut Ui, rect: Rect, id: &str, lyrics:
             let g = widgets::galley(ui, tr_txt, theme::regular(sub_sz * 0.85), Color32::from_white_alpha(185), max_w);
             p.galley(pos2(cx - g.size().x * 0.5, bg_y), g.clone(), Color32::from_white_alpha(185));
             bg_y += g.size().y + 4.0;
-        } else if let Some(Some(karaoke::Roman::Text(r_txt) | karaoke::Roman::Timed(_, r_txt))) = roman.get(ai) {
-            let g = widgets::galley(ui, r_txt, theme::regular(sub_sz * 0.82), Color32::from_white_alpha(165), max_w);
-            p.galley(pos2(cx - g.size().x * 0.5, bg_y), g.clone(), Color32::from_white_alpha(165));
-            bg_y += g.size().y + 4.0;
         }
 
         // 3. Disappearing 2nd & 3rd voice lines (`agent == v2 | v3`) rendered ONLY while active!
-        for l in &lyrics.lines {
+        for (bi, l) in lyrics.lines.iter().enumerate() {
             let role = match l.agent.as_deref() {
                 Some("v2") => crate::rechord_phase4::VoiceTrackRole::BackingSecond,
                 Some("v3") => crate::rechord_phase4::VoiceTrackRole::BackingThird,
@@ -1833,7 +1843,7 @@ fn paint_karaoke_stage(app: &mut App, ui: &mut Ui, rect: Rect, id: &str, lyrics:
             let e = s + (l.dur.max(500) as f64) / 1000.0;
             let a = crate::rechord_phase4::compute_voice_fade_alpha(role, t, s, e, spec);
             if a > 0.01 {
-                let txt = crate::lyrics::line_words(l);
+                let txt = display_line(bi, l);
                 let col = theme::with_alpha(Color32::WHITE, a);
                 let g = widgets::galley(ui, &txt, theme::semibold(sub_sz * 0.92), col, max_w);
                 p.galley(pos2(cx - g.size().x * 0.5, bg_y), g.clone(), col);
@@ -1843,13 +1853,13 @@ fn paint_karaoke_stage(app: &mut App, ui: &mut Ui, rect: Rect, id: &str, lyrics:
 
         // 4. Upcoming next lead line preview below
         if let Some(ni) = (ai + 1..lyrics.lines.len()).find(|&k| !lyrics.lines[k].instrumental && !matches!(lyrics.lines[k].agent.as_deref(), Some("v2" | "v3"))) {
-            let next_txt = crate::lyrics::line_words(&lyrics.lines[ni]);
+            let next_txt = display_line(ni, &lyrics.lines[ni]);
             let ny = (bg_y + 22.0).max(cy + lead_sz * 2.1);
             let g = widgets::galley(ui, &next_txt, theme::semibold(sub_sz), Color32::from_white_alpha(105), max_w);
             p.galley(pos2(cx - g.size().x * 0.5, ny), g, Color32::from_white_alpha(105));
         }
-    } else if let Some(first) = lyrics.lines.iter().find(|l| !l.instrumental) {
-        let preview = crate::lyrics::line_words(first);
+    } else if let Some((fi, first)) = lyrics.lines.iter().enumerate().find(|(_, l)| !l.instrumental) {
+        let preview = display_line(fi, first);
         let g = widgets::galley(ui, &preview, theme::semibold(sub_sz), Color32::from_white_alpha(120), max_w);
         p.galley(pos2(cx - g.size().x * 0.5, cy), g, Color32::from_white_alpha(120));
     }

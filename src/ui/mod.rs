@@ -3749,6 +3749,10 @@ fn keep_maximized_on(storage: &mut dyn eframe::Storage, area: egui::Rect) {
 }
 
 /// Fisher-Yates with a clock-seeded xorshift; shuffling doesn't need a real RNG crate.
+/// Run a file-picker closure (rfd dialogs). Kept as a named wrapper so call
+/// sites stay uniform and the picker can be swapped per-platform if needed.
+pub fn picking<T>(f: impl FnOnce() -> Option<T>) -> Option<T> { f() }
+
 pub fn shuffle<T>(v: &mut [T]) {
     let mut x = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)

@@ -772,7 +772,7 @@ pub fn search_extra_body(app: &mut App, ui: &mut Ui, q: &str) {
 
             let any_signed = app.rechord.qobuz_enabled || app.rechord.tidal_enabled || app.rechord.deezer_enabled;
             ui.add_space(12.0);
-            ui.horizontal(|ui| {
+            ui.allocate_ui_with_layout(vec2(ui.available_width(), 34.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
                 ui.label(
                     RichText::new(format!("Add-ons Search ({} results)", app.rechord.addon_search_results.len()))
                         .font(theme::bold(16.0))

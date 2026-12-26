@@ -237,6 +237,7 @@ pub async fn plex_start_pin(http: &reqwest::Client) -> Result<PlexPin, String> {
         encode_q(PLEX_CLIENT_ID),
         encode_q(&code),
     );
+    log::info!("plex oauth: created PIN id={id}");
     Ok(PlexPin { id, code, auth_url })
 }
 
@@ -449,6 +450,7 @@ pub async fn plex_discover_and_bind(
         candidates.extend(parse_plex_xml_resources(&xml, tok));
     }
 
+    log::info!("plex discover: {} cloud candidate connection(s) found (note: '{}')", candidates.len(), cloud_note);
     candidates.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.cmp(&a.1)));
     for (_, _, uri, srv_tok, srv_name) in &candidates {
         let mut req = http
@@ -492,11 +494,11 @@ pub async fn plex_discover_and_bind(
     }
 
     let detail = if let Some(st) = local_status {
-        format!("Local server at 127.0.0.1:32400 answered HTTP {st} — sign in/claim it in Plex Settings › General or use Manual fallback.")
+        format!("Local server at 127.0.0.1:32400 answered HTTP {st} — claim your server under Plex Settings › General with this Plex account.")
     } else if !cloud_note.is_empty() {
         format!("{cloud_note}; no local server reachable at 127.0.0.1:32400.")
     } else {
-        "No server linked to this plex.tv account and none reachable at 127.0.0.1:32400. Claim your server in Plex Settings › General or use Manual fallback.".to_owned()
+        "No server linked to this plex.tv account and none reachable at 127.0.0.1:32400. Sign in & claim your server under Plex Settings › General.".to_owned()
     };
     Err(format!("Signed into Plex, but no Plex Media Server was found ({detail})"))
 }
@@ -696,45 +698,6 @@ pub async fn jellyfin_list_tracks(
         }
     }
     Ok(out)
-}
-
-/// Connects and validates a Plex Media Server using Server URL + `X-Plex-Token`.
-pub async fn plex_connect(
-    http: &reqwest::Client,
-    raw_url: &str,
-    token: &str,
-) -> Result<PlexVaultSession, String> {
-    let base = normalize_server_url(raw_url);
-    if base.is_empty() {
-        return Err("Enter your Plex server URL (e.g. http://192.168.1.10:32400).".to_owned());
-    }
-    let tok = token.trim();
-    if tok.is_empty() {
-        return Err("Enter your X-Plex-Token.".to_owned());
-    }
-    let resp = http
-        .get(format!("{base}/"))
-        .timeout(Duration::from_secs(12))
-        .header("User-Agent", BROWSER_UA)
-        .header("Accept", "application/json")
-        .header("X-Plex-Token", tok)
-        .send()
-        .await
-        .map_err(|e| format!("Could not connect to Plex server: {e}"))?;
-    if !resp.status().is_success() {
-        return Err(format!("Plex server rejected connection (HTTP {}). Check X-Plex-Token.", resp.status().as_u16()));
-    }
-    let val: Value = resp.json().await.map_err(|e| format!("Invalid Plex JSON: {e}"))?;
-    let name = val
-        .pointer("/MediaContainer/friendlyName")
-        .and_then(|v| v.as_str())
-        .unwrap_or("Plex Media Server")
-        .to_owned();
-    Ok(PlexVaultSession {
-        server_url: base,
-        token: tok.to_owned(),
-        server_name: name,
-    })
 }
 
 /// Lists audio tracks from all Music library sections (`type == "artist"`) on a Plex Media Server.

@@ -200,9 +200,13 @@ pub fn spawn_plex_pin(
             let mut outcome = Outcome::Cancelled;
             let deadline = std::time::Instant::now() + std::time::Duration::from_secs(300);
             loop {
-                if let Ok(Some(_)) = child.try_wait() {
+                if let Ok(Some(status)) = child.try_wait() {
+                    log::info!("plex pin login: sign-in window exited ({status}); performing final PIN check");
                     if let Ok(Some(tok)) = rt.block_on(crate::rechord_servers::plex_poll_pin(&http, pin_id, &pin_code)) {
+                        log::info!("plex pin login: verified authToken received on final poll");
                         outcome = Outcome::Token(tok);
+                    } else if !status.success() {
+                        outcome = Outcome::Failed(format!("Plex sign-in window closed unexpectedly ({status}). Export diagnostic logs for details."));
                     }
                     break;
                 }
@@ -212,13 +216,18 @@ pub fn spawn_plex_pin(
                     outcome = Outcome::Failed("Plex sign-in timed out after 5 minutes.".to_owned());
                     break;
                 }
-                if let Ok(Some(tok)) = rt.block_on(crate::rechord_servers::plex_poll_pin(&http, pin_id, &pin_code)) {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    outcome = Outcome::Token(tok);
-                    break;
+                match rt.block_on(crate::rechord_servers::plex_poll_pin(&http, pin_id, &pin_code)) {
+                    Ok(Some(tok)) => {
+                        log::info!("plex pin login: verified OAuth authToken issued by plex.tv");
+                        let _ = child.kill();
+                        let _ = child.wait();
+                        outcome = Outcome::Token(tok);
+                        break;
+                    }
+                    Ok(None) => {}
+                    Err(e) => log::warn!("plex pin login poll warning: {e}"),
                 }
-                std::thread::sleep(std::time::Duration::from_millis(1200));
+                std::thread::sleep(std::time::Duration::from_millis(1000));
             }
             done(outcome);
         })
@@ -480,7 +489,11 @@ fn run(site: Site, profile_dir: PathBuf, custom_url: Option<String>) -> anyhow::
         return run_token_window(site, profile_dir, JELLYFIN_TOKEN_SCRIPT, custom_url);
     }
     if matches!(site, Site::Plex) {
-        return run_token_window(site, profile_dir, PLEX_TOKEN_SCRIPT, custom_url);
+        // When launched via the official Plex OAuth PIN URL (`custom_url.is_some()`), NEVER inject
+        // `PLEX_TOKEN_SCRIPT` — otherwise WebView2 sees a cached localStorage/header token on first
+        // load and exits immediately before the user can complete OAuth consent!
+        let script = if custom_url.is_some() { "" } else { PLEX_TOKEN_SCRIPT };
+        return run_token_window(site, profile_dir, script, custom_url);
     }
     let mut event_loop = EventLoopBuilder::<()>::with_user_event().build();
 

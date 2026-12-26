@@ -19,7 +19,7 @@ use image::{Rgba, RgbaImage};
 use crate::rechord_phase1::PlaybackFace;
 use crate::rechord_phase2::format_streaming_flac_stem;
 use crate::ui::rechord_faces::{
-    SpeakerPhotoLayer, SpeakerPhysicsState, extract_clean_tape_mechanism_rgba,
+    RIPPLE_DUR_SECS, SpeakerPhotoLayer, SpeakerPhysicsState, extract_clean_tape_mechanism_rgba,
     extract_speaker_photo_layer_rgba, generate_speaker_cone_rgba, generate_speaker_dome_cap_rgba,
     generate_speaker_frame_rgba, generate_speaker_surround_rgba, generate_vinyl_finish_rgba,
 };
@@ -584,10 +584,10 @@ pub fn export_story_snippet_mp4(spec: &StoryClipSpec, ffmpeg_bin: &Path) -> Resu
             PlaybackFace::Speaker => {
                 // Approved v1.18 close-up left-bleed (or whole-speaker when toggled) + true SpeakerSpring physics +
                 // upright circular album art seated cleanly in center cone throat, ZERO rim progress arc!
-                let synth_bass = ((t * 4.0).sin().abs().powf(3.0) * 0.78 + (t * 8.0).sin().abs().powf(4.0) * 0.28 + 0.14).clamp(0.0, 1.0);
+                let synth_bass = ((t * 3.8).sin().abs().powf(4.0) * 0.85 + (t * 7.6).sin().abs().powf(5.0) * 0.30 + 0.12).clamp(0.0, 1.0);
                 spk_phys.step_active(synth_bass, 1.0 / FPS as f32);
-                let push = spk_phys.cone_pos;
-                let cap_push = spk_phys.cap_pos;
+                let push = spk_phys.cone_pos_vis;
+                let cap_push = spk_phys.cap_pos_vis;
 
                 let (scx, scy) = if spec.speaker_whole_view { (540i32, 760i32) } else { (230i32, 735i32) };
                 let base_r = spk_r_px as i32;
@@ -631,16 +631,35 @@ pub fn export_story_snippet_mp4(spec: &StoryClipSpec, ffmpeg_bin: &Path) -> Resu
                     }
                 }
 
+                // 1.18 `SpeakerDriver.kt::drawRipple`: crisp thin white lined sound-wave circles emanating outward on beats!
+                for rip in &spk_phys.ripples {
+                    if rip.age < 0.0 || rip.age >= RIPPLE_DUR_SECS {
+                        continue;
+                    }
+                    let age = (rip.age / RIPPLE_DUR_SECS).clamp(0.0, 1.0);
+                    let fade = 1.0 - age;
+                    let rr = bezel_r as f32 + ((cone_r - bezel_r) as f32 - 6.0).max(8.0) * age;
+                    let w_white = (4.5 * (1.0 - age * 0.5)).max(2.0);
+                    let w_dark = (3.5 * (1.0 - age * 0.5)).max(1.6);
+                    let a_w = (0.30 * rip.strength * fade * 255.0).clamp(0.0, 255.0) as u8;
+                    let a_b = (0.18 * rip.strength * fade * 255.0).clamp(0.0, 255.0) as u8;
+                    if a_w > 2 {
+                        draw_ring_aa(&mut frame, scx as f32, scy as f32, rr, w_white, Rgba([255, 255, 255, a_w]));
+                        draw_ring_aa(&mut frame, scx as f32, scy as f32, rr + 3.5, w_dark, Rgba([0, 0, 0, a_b]));
+                    }
+                }
+
+                // Clean 1.18 `drawScreenBezel`: subtle offset drop shadow on cone + dark gunmetal bezel + crisp chrome lip (ZERO fixed halo!)
                 if spec.speaker_center_album_art
                     && let Some(lbl) = &label_cap
                 {
-                    let glow_a = ((0.12 + cap_push.max(0.0) * 0.06) * 255.0).clamp(0.0, 56.0) as u8;
-                    draw_ring(&mut frame, scx, scy, (bezel_r as f32 * 1.05) as i32, (bezel_r as f32 * 0.12).max(6.0) as i32, Rgba([spec.accent_rgb[0], spec.accent_rgb[1], spec.accent_rgb[2], glow_a]));
-                    fill_circle(&mut frame, scx, scy, bezel_r, Rgba([22, 24, 30, 255]));
-                    draw_ring(&mut frame, scx, scy, bezel_r, 3, Rgba([255, 255, 255, 68]));
+                    let lift = (cap_r as f32 * (0.05 + 0.06 * cap_push.clamp(-0.6, 1.2))) as i32;
+                    fill_circle_aa(&mut frame, (scx + lift) as f32, (scy + (lift as f32 * 1.2) as i32) as f32, bezel_r as f32 * 1.05, Rgba([0, 0, 0, 105]));
+                    fill_circle_aa(&mut frame, scx as f32, scy as f32, bezel_r as f32, Rgba([20, 22, 28, 255]));
+                    draw_ring_aa(&mut frame, scx as f32, scy as f32, bezel_r as f32, 3.0, Rgba([255, 255, 255, 64]));
                     blit_circle_rotated(&mut frame, lbl, scx, scy, cap_r, 0.0);
                     fill_circle(&mut frame, scx - cap_r / 3, scy - cap_r / 3, cap_r / 3, Rgba([255, 255, 255, 16]));
-                    draw_ring(&mut frame, scx, scy, cap_r, 2, Rgba([255, 255, 255, 56]));
+                    draw_ring_aa(&mut frame, scx as f32, scy as f32, cap_r as f32, 2.0, Rgba([255, 255, 255, 56]));
                 } else if let Some(cap) = &spk_cap_img {
                     let cd = (cap_r * 2).max(100) as u32;
                     let scaled_cap = image::imageops::resize(cap, cd, cd, image::imageops::FilterType::Triangle);

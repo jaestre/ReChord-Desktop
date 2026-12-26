@@ -170,3 +170,105 @@ impl Write for Tee {
         Ok(())
     }
 }
+
+
+/// Redacts sensitive tokens, cookies, and authorization headers from log lines before export.
+fn redact_sensitive_line(line: &str) -> String {
+    let mut out = line.to_owned();
+    for key in [
+        "X-Plex-Token=",
+        "x-plex-token=",
+        "api_key=",
+        "Token=\"",
+        "access_token=",
+        "Authorization: ",
+        "Cookie: ",
+        "cookie ",
+    ] {
+        if let Some(pos) = out.find(key) {
+            let start = pos + key.len();
+            let rest = &out[start..];
+            let end_rel = rest
+                .find(|c: char| matches!(c, '&' | ' ' | '"' | '\'' | '\r' | '\n' | ',' | ';'))
+                .unwrap_or(rest.len());
+            if end_rel > 0 {
+                out.replace_range(start..start + end_rel, "<REDACTED>");
+            }
+        }
+    }
+    out
+}
+
+/// Writes a unified, privacy-redacted ReChord diagnostic report containing system/build info,
+/// audio pipeline state, bundled tool checks, and recent main/previous/child error logs.
+pub fn export_diagnostics_bundle(
+    data_dir: &Path,
+    runtime_summary: &str,
+    dest_path: &Path,
+) -> anyhow::Result<PathBuf> {
+    use std::fmt::Write as FmtWrite;
+
+    let mut report = String::with_capacity(64 * 1024);
+    let now_secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let _ = writeln!(report, "============================================================");
+    let _ = writeln!(report, "ReChord Desktop Diagnostic & Error Log Bundle");
+    let _ = writeln!(report, "============================================================");
+    let _ = writeln!(report, "Build: ReChord Desktop v1.20.0 (Wave 14 Verified, pkg {})", env!("CARGO_PKG_VERSION"));
+    let _ = writeln!(report, "Platform: {} / {}", std::env::consts::OS, std::env::consts::ARCH);
+    let _ = writeln!(report, "Exported Unix Timestamp: {now_secs}");
+    let _ = writeln!(report, "Data Dir: {}", data_dir.display());
+    let _ = writeln!(report, "\n--- Runtime State ---\n{runtime_summary}");
+
+    let mut log_files: Vec<PathBuf> = Vec::new();
+    for primary in ["bitchord.log", "bitchord.prev.log"] {
+        let p = data_dir.join(primary);
+        if p.is_file() {
+            log_files.push(p);
+        }
+    }
+    if let Ok(rd) = std::fs::read_dir(data_dir) {
+        let mut extras: Vec<PathBuf> = rd
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| p.is_file() && p.extension().is_some_and(|e| e == "log") && !log_files.contains(p))
+            .collect();
+        extras.sort();
+        log_files.extend(extras);
+    }
+
+    if log_files.is_empty() {
+        let _ = writeln!(report, "\n--- Logs ---\n(No .log files found in data directory yet.)");
+    } else {
+        const MAX_LINES_PER_FILE: usize = 600;
+        for path in log_files {
+            let name = path.file_name().and_then(|s| s.to_str()).unwrap_or("log");
+            let _ = writeln!(report, "\n============================================================");
+            let _ = writeln!(report, "LOG FILE: {name}");
+            let _ = writeln!(report, "============================================================");
+            match std::fs::read_to_string(&path) {
+                Ok(content) => {
+                    let lines: Vec<&str> = content.lines().collect();
+                    let start = lines.len().saturating_sub(MAX_LINES_PER_FILE);
+                    if start > 0 {
+                        let _ = writeln!(report, "... (showing last {MAX_LINES_PER_FILE} of {} lines) ...", lines.len());
+                    }
+                    for line in &lines[start..] {
+                        let _ = writeln!(report, "{}", redact_sensitive_line(line));
+                    }
+                }
+                Err(e) => {
+                    let _ = writeln!(report, "(Could not read {name}: {e})");
+                }
+            }
+        }
+    }
+
+    if let Some(parent) = dest_path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    std::fs::write(dest_path, report.as_bytes())?;
+    Ok(dest_path.to_path_buf())
+}

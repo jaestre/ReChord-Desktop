@@ -4034,11 +4034,11 @@ fn settings_updates(app: &mut App, ui: &mut Ui) {
 /// engine, the UI, the jam sync, the installers — is ytm-rs's code, and the credit
 /// for that belongs with ytm-rs. The README's Acknowledgements has the whole list.
 fn settings_about(ui: &mut Ui) {
-    settings_section(ui, tr!("settings-about"), Some("v1.20.0 · Wave 13"), None, |ui| {
+    settings_section(ui, tr!("settings-about"), Some("v1.20.0 · Wave 14"), None, |ui| {
         setting_row(
             ui,
             "ReChord Desktop Build",
-            Some("v1.20.0 (Wave 13 Verified) · Android 1.32.5 5-Tier Audio Pipeline, Official Plex OAuth PIN + Registry Discovery, 3-Layer Photo & Simple Speaker (Live + Share), Unwrapped Continuous Tape Deck + Clean Masked Mechanism, Sharp 1.18 Tonearm, Zero Replay Corner Bleed & Single-Scroll Local Music A–Z Rail"),
+            Some("v1.20.0 (Wave 14 Verified) · 1.18 Speaker Parity (Smooth Finishes, Post-Spring Rumble & Beat-Driven White Sound-Wave Ripples), 1:1 Share Overhaul, Fixed Plex OAuth PIN (Zero Manual Token Bypass), 100% Romanization in Simplified & Standard, Systematic Settings Text Wrap, Aligned Badges/Headers & Redacted Diagnostic Log Export"),
             |_| {},
         );
         divider(ui);
@@ -4762,6 +4762,39 @@ fn settings_advanced(app: &mut App, ui: &mut Ui) {
                 }
             }
         });
+        divider(ui);
+        setting_row_wide(
+            ui,
+            "Diagnostic & error logs",
+            Some("Export a privacy-redacted report containing app logs, crash logs, audio pipeline state, and sign-in logs for troubleshooting."),
+            275.0,
+            |ui| {
+                if pill(ui, "Open folder", Some(icon::FOLDER_OPEN), false).clicked() {
+                    crate::downloads::show_file(app.backend.data_dir());
+                }
+                ui.add_space(6.0);
+                if pill(ui, "Export logs…", Some(icon::DOWNLOAD), true).clicked() {
+                    let data_dir = app.backend.data_dir().to_path_buf();
+                    let summary = super::rechord_ui::build_diagnostics_summary(app);
+                    let slot = app.rechord.diag_export_rx.clone();
+                    let ctx = ui.ctx().clone();
+                    std::thread::spawn(move || {
+                        if let Some(dest) = super::picking(|| {
+                            rfd::FileDialog::new()
+                                .set_title("Export ReChord Diagnostic Logs")
+                                .set_file_name("rechord-diagnostics.txt")
+                                .add_filter("Diagnostic Log", &["txt", "log"])
+                                .save_file()
+                        }) {
+                            let res = crate::logging::export_diagnostics_bundle(&data_dir, &summary, &dest)
+                                .map_err(|e| e.to_string());
+                            *slot.lock().unwrap() = Some(res);
+                            ctx.request_repaint();
+                        }
+                    });
+                }
+            },
+        );
     });
 }
 
@@ -5647,26 +5680,50 @@ pub(super) fn setting_row_wide(ui: &mut Ui, title: &str, desc: Option<&str>, con
 
 /// The row itself, without the filter check: for a block that's gated as one unit — a row
 /// and the widgets that belong to it show together or not at all.
+/// Self-measuring settings row: dynamically tracks each row's actual rendered control width so
+/// titles & descriptions ALWAYS wrap cleanly before buttons (on all existing and future settings!),
+/// and stacks controls cleanly below the description when horizontal space gets narrow.
 fn setting_row_shown(ui: &mut Ui, title: &str, desc: Option<&str>, control_w: f32, control: impl FnOnce(&mut Ui)) {
     let w = ui.available_width();
-    let text_w = (w - control_w - 20.0).max(200.0);
+    let mem_id = ui.id().with(("setting-row-ctl-w", title));
+    let prev_ctl_w = ui.ctx().data(|d| d.get_temp::<f32>(mem_id)).unwrap_or(0.0);
+    let eff_ctl_w = control_w.max(prev_ctl_w);
+    let gap = 24.0_f32;
+    let stack = w - eff_ctl_w - gap < 170.0;
+    let text_w = if stack { w.max(140.0) } else { (w - eff_ctl_w - gap).max(170.0) };
+
     let title_g = widgets::galley_based(ui, title, theme::semibold(14.5), theme::text(), text_w, widgets::ui_base());
-    // Up to three lines, and as many again for each line the description starts itself.
-    let desc_g = desc.map(|d| widgets::galley_wrapped_based(ui, d, theme::regular(12.5), theme::text_dim(), text_w, 3 * (1 + d.matches('\n').count()), widgets::ui_base()));
+    let desc_g = desc.map(|d| widgets::galley_wrapped_based(ui, d, theme::regular(12.5), theme::text_dim(), text_w, 4 * (1 + d.matches('\n').count()), widgets::ui_base()));
     let text_h = title_g.size().y + desc_g.as_ref().map_or(0.0, |g| g.size().y + 3.0);
-    let h = (text_h + 26.0).max(58.0);
+    let h = if stack { (text_h + 62.0).max(94.0) } else { (text_h + 26.0).max(58.0) };
     let (rect, _) = ui.allocate_exact_size(vec2(w, h), Sense::hover());
     let fade = if ui.is_enabled() { 1.0 } else { 0.45 };
-    let top = rect.center().y - text_h / 2.0;
+    let top = if stack { rect.top() + 12.0 } else { rect.center().y - text_h / 2.0 };
     let title_pos = pos2(rect.left(), top);
     widgets::galley_tipped(ui, title_pos, title_g.clone(), theme::with_alpha(theme::text(), fade), title);
     if let (Some(d), Some(g)) = (desc, desc_g) {
         let desc_pos = pos2(rect.left(), top + title_g.size().y + 3.0);
         widgets::galley_tipped(ui, desc_pos, g, theme::with_alpha(theme::text_dim(), fade), d);
     }
-    let ctl = Rect::from_min_max(pos2(rect.left() + text_w + 20.0, rect.top()), rect.max);
-    let mut cui = ui.new_child(egui::UiBuilder::new().max_rect(ctl).layout(egui::Layout::right_to_left(egui::Align::Center)));
+    let ctl = if stack {
+        Rect::from_min_max(pos2(rect.left(), top + text_h + 10.0), pos2(rect.right(), rect.bottom() - 8.0))
+    } else {
+        Rect::from_min_max(pos2(rect.left() + text_w + gap, rect.top()), rect.max)
+    };
+    let layout = if stack {
+        egui::Layout::left_to_right(egui::Align::Center)
+    } else {
+        egui::Layout::right_to_left(egui::Align::Center)
+    };
+    let mut cui = ui.new_child(egui::UiBuilder::new().max_rect(ctl).layout(layout));
     control(&mut cui);
+    if !stack {
+        let used_w = (rect.right() - cui.min_rect().left()).max(cui.min_size().x).clamp(0.0, w * 0.72);
+        if used_w > prev_ctl_w + 2.0 && used_w > control_w {
+            ui.ctx().data_mut(|d| d.insert_temp(mem_id, used_w.ceil()));
+            ui.ctx().request_repaint();
+        }
+    }
 }
 
 pub(super) fn divider(ui: &mut Ui) {
@@ -5919,7 +5976,7 @@ fn settings_dsd_playback(app: &mut App, ui: &mut Ui) {
                 }
             });
             divider(ui);
-            setting_row_wide(ui, "DSD→PCM Low-Pass Filter", Some("Ultrasonic noise cutoff (30 kHz recommended for most DACs)."), 300.0, |ui| {
+            setting_row_wide(ui, "DSD→PCM Low-Pass Filter", Some("Ultrasonic noise cutoff (30 kHz recommended for most DACs)."), 370.0, |ui| {
                 for khz in [50u32, 40, 30, 24] {
                     if pill(ui, &format!("{khz} kHz"), None, app.rechord.dsd_lpf_khz == khz).clicked() {
                         app.rechord.dsd_lpf_khz = khz;
@@ -5931,7 +5988,7 @@ fn settings_dsd_playback(app: &mut App, ui: &mut Ui) {
                 }
             });
             divider(ui);
-            setting_row_wide(ui, "DSD→PCM Gain", Some("Headroom boost for DSD tracks (SACD is typically recorded 6 dB lower than PCM)."), 240.0, |ui| {
+            setting_row_wide(ui, "DSD→PCM Gain", Some("Headroom boost for DSD tracks (SACD is typically recorded 6 dB lower than PCM)."), 270.0, |ui| {
                 for db in [6i32, 3, 0] {
                     if pill(ui, &format!("+{db} dB"), None, app.rechord.dsd_gain_db == db).clicked() {
                         app.rechord.dsd_gain_db = db;

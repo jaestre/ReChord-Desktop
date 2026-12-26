@@ -311,6 +311,7 @@ impl Cfg {
     fn bg_font(&self, text: &str) -> FontId {
         theme::lyric_font_for(&self.font, Weight::Semibold, self.size * self.bg_em, text)
     }
+    #[allow(dead_code)]
     fn roman_font(&self, text: &str) -> FontId {
         theme::lyric_font_for(&self.font, Weight::Semibold, self.rem() * 2.0 / 1.25, text)
     }
@@ -358,6 +359,7 @@ struct Group {
 
 #[derive(Clone)]
 enum DecoBody {
+    #[allow(dead_code)]
     Timed { words: Vec<Word>, groups: Vec<Group> },
     Text(String, FontId),
 }
@@ -690,12 +692,38 @@ fn build_block(fonts: &mut FontsView<'_>, cfg: &Cfg, l: &Line, index: usize, wid
         block.height = cfg.padding * 2.0 + line_h;
         return block;
     }
-    let parts = if l.parts.is_empty() { line_synced_parts(l) } else { l.parts.clone() };
-    let toks: Vec<Tok> = parts.iter().flat_map(split_part).collect();
-    let (main, bg): (Vec<Tok>, Vec<Tok>) = toks.into_iter().partition(|t| !t.bg);
+    let orig_parts = if l.parts.is_empty() { line_synced_parts(l) } else { l.parts.clone() };
+    let orig_toks: Vec<Tok> = orig_parts.iter().flat_map(split_part).collect();
+    let (orig_main, bg): (Vec<Tok>, Vec<Tok>) = orig_toks.into_iter().partition(|t| !t.bg);
+    // When Romanization is active and available for this line, replace the primary non-Latin script
+    // directly with romanized words (timed when available, else line-synced across `l.start..l.dur`)
+    // so Standard lyrics NEVER triple-stack native script + romanization pill + English translation!
+    let (main, main_rtl) = if let Some(r) = roman {
+        let r_parts: Vec<Part> = match r {
+            Roman::Timed(parts, _) => parts.to_vec(),
+            Roman::Text(t) => {
+                let synthetic = Line {
+                    start: l.start,
+                    dur: l.dur,
+                    text: t.to_owned(),
+                    parts: Vec::new(),
+                    agent: l.agent.clone(),
+                    instrumental: false,
+                    translations: Vec::new(),
+                    romanization: None,
+                    timed_roman: Vec::new(),
+                };
+                line_synced_parts(&synthetic)
+            }
+        };
+        let r_toks: Vec<Tok> = r_parts.iter().flat_map(split_part).collect();
+        if r_toks.iter().any(|t| !t.space) { (r_toks, false) } else { (orig_main, rtl) }
+    } else {
+        (orig_main, rtl)
+    };
     let joined = |toks: &[Tok]| toks.iter().map(|t| t.text.as_str()).collect::<String>();
     let font = cfg.main_font(&joined(&main));
-    let f = flow(fonts, main, &font, content_w, line_h, align, rtl);
+    let f = flow(fonts, main, &font, content_w, line_h, align, main_rtl);
     for w in f.words {
         block.words.push(Word { pos: w.pos + vec2(0.0, y), ..w });
     }
@@ -714,39 +742,6 @@ fn build_block(fonts: &mut FontsView<'_>, cfg: &Cfg, l: &Line, index: usize, wid
         y += f.height;
     }
     let gap = em / 6.0; // margin-top: 8px at 48 px
-    if let Some(r) = roman {
-        y += gap;
-        let pad = vec2(cfg.rem() * 0.75, cfg.rem() * 0.25);
-        let inner_w = content_w - pad.x * 2.0 - 2.0;
-        let (body, inner) = match r {
-            Roman::Timed(parts, text) => {
-                let toks: Vec<Tok> = parts.iter().flat_map(split_part).collect();
-                let font = cfg.roman_font(text);
-                let lh = fonts.row_height(&font);
-                let f = flow(fonts, toks, &font, inner_w, lh, Align::Left, false);
-                (DecoBody::Timed { words: f.words, groups: f.groups }, vec2(f.width, f.height))
-            }
-            Roman::Text(t) => {
-                let font = cfg.roman_font(t);
-                let g = fonts.layout(t.to_owned(), font.clone(), Color32::WHITE, inner_w);
-                (DecoBody::Text(t.to_owned(), font), g.size())
-            }
-        };
-        let size = inner + pad * 2.0 + vec2(2.0, 2.0);
-        let x = match align {
-            Align::Left => 0.0,
-            Align::Right => content_w - size.x,
-            Align::Center => (content_w - size.x) * 0.5,
-        };
-        let rect = Rect::from_min_size(pos2(x, y), size);
-        // Timed words sit inside the pill's padding.
-        let body = match body {
-            DecoBody::Timed { words, groups } => DecoBody::Timed { words: words.into_iter().map(|w| Word { pos: w.pos + rect.min.to_vec2() + pad + vec2(1.0, 1.0), ..w }).collect(), groups },
-            b => b,
-        };
-        block.decos.push(Deco { body, rect, pill: true });
-        y += size.y;
-    }
     if let Some(t) = trans {
         y += gap;
         let font = cfg.trans_font(t);

@@ -83,24 +83,33 @@ const SCREEN_TRAVEL: f32 = 0.045;
 
 /// True damped voice-coil suspension + adaptive beat onset detector + inertial center-cap follower
 /// ported 1:1 from ReChord Android `SpeakerDriver.kt` (`SpeakerSpring` + `SpeakerBeat` + `SpeakerFollower`).
-#[derive(Clone, Debug)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct SpeakerRipple {
+    pub age: f32,
+    pub strength: f32,
+}
+
+pub const RIPPLE_DUR_SECS: f32 = 0.60;
+
 pub struct SpeakerPhysicsState {
-    // SpeakerSpring (9 Hz damped suspension with air-draw pullback)
     pub cone_pos: f32,
     pub cone_vel: f32,
     pub spring_push: f32,
     pub spring_draw: f32,
-    // SpeakerFollower (5 Hz lagging center glass screen)
     pub cap_pos: f32,
     pub cap_vel: f32,
-    // SpeakerBeat (adaptive peak-normalized onset + bass-line sway)
+    pub cone_pos_vis: f32,
+    pub cap_pos_vis: f32,
+    pub ripples: [SpeakerRipple; 4],
+    pub ripple_next: usize,
     pub beat_slow: f32,
     pub beat_peak: f32,
     pub beat_avg: f32,
     pub beat_level: f32,
     pub beat_last: f32,
     pub since_kick: f32,
-    // Continuous low-frequency rumble clock
+    pub silent_secs: f32,
+    pub fallback_beat_idx: i32,
     pub clock_secs: f32,
     pub rumble_amp: f32,
 }
@@ -114,12 +123,18 @@ impl Default for SpeakerPhysicsState {
             spring_draw: 0.0,
             cap_pos: 0.0,
             cap_vel: 0.0,
+            cone_pos_vis: 0.0,
+            cap_pos_vis: 0.0,
+            ripples: [SpeakerRipple { age: -1.0, strength: 0.0 }; 4],
+            ripple_next: 0,
             beat_slow: 0.0,
             beat_peak: 0.15,
             beat_avg: 0.0,
             beat_level: 0.0,
             beat_last: 0.0,
             since_kick: 1.0,
+            silent_secs: 0.0,
+            fallback_beat_idx: -1,
             clock_secs: 0.0,
             rumble_amp: 0.0,
         }
@@ -127,44 +142,81 @@ impl Default for SpeakerPhysicsState {
 }
 
 impl SpeakerPhysicsState {
+    pub fn emit_ripple(&mut self, strength: f32) {
+        self.ripples[self.ripple_next] = SpeakerRipple {
+            age: 0.0,
+            strength: strength.clamp(0.28, 1.0),
+        };
+        self.ripple_next = (self.ripple_next + 1) % self.ripples.len();
+    }
+
+    pub fn has_live_ripples(&self) -> bool {
+        self.ripples.iter().any(|r| r.age >= 0.0 && r.age < RIPPLE_DUR_SECS)
+    }
+
     pub fn step_active(&mut self, heard_bass: f32, dt: f32) {
         let dt = dt.clamp(0.0, 0.05);
         self.clock_secs += dt;
         self.since_kick += dt;
 
-        // 1. Adaptive beat detector (`SpeakerBeat::feed`)
-        self.beat_peak = heard_bass.max(self.beat_peak * (-dt / 8.0).exp());
-        let bass = heard_bass / self.beat_peak.max(0.15);
-        let rise = bass - self.beat_slow;
-        let onset = rise > 0.10 && bass > self.beat_last && self.since_kick >= 0.11;
-        self.beat_slow += rise * (1.0 - (-dt / 0.25).exp());
-        self.beat_avg += (bass - self.beat_avg) * (1.0 - (-dt / 1.2).exp());
-        let lvl_tau = if bass > self.beat_level { 0.07 } else { 0.25 };
-        self.beat_level += (bass - self.beat_level) * (1.0 - (-dt / lvl_tau).exp());
-        self.beat_last = bass;
+        for r in &mut self.ripples {
+            if r.age >= 0.0 {
+                r.age += dt;
+                if r.age >= RIPPLE_DUR_SECS {
+                    r.age = -1.0;
+                }
+            }
+        }
 
-        let kick = if onset {
-            self.since_kick = 0.0;
-            ((0.35 + 1.4 * rise) * (0.5 + 0.5 * bass * bass)).min(1.05)
+        if heard_bass > 0.015 {
+            self.silent_secs = 0.0;
         } else {
-            0.0
+            self.silent_secs += dt;
+        }
+
+        let kick = if self.silent_secs < 0.75 {
+            self.beat_peak = heard_bass.max(self.beat_peak * (-dt / 8.0).exp());
+            let bass = heard_bass / self.beat_peak.max(0.12);
+            let rise = bass - self.beat_slow;
+            let onset = rise > 0.085 && bass > self.beat_last && self.since_kick >= 0.11;
+            self.beat_slow += rise * (1.0 - (-dt / 0.25).exp());
+            self.beat_avg += (bass - self.beat_avg) * (1.0 - (-dt / 1.2).exp());
+            let lvl_tau = if bass > self.beat_level { 0.06 } else { 0.24 };
+            self.beat_level += (bass - self.beat_level) * (1.0 - (-dt / lvl_tau).exp());
+            self.beat_last = bass;
+
+            if onset {
+                self.since_kick = 0.0;
+                ((0.38 + 1.45 * rise) * (0.5 + 0.5 * bass * bass)).min(1.08)
+            } else {
+                0.0
+            }
+        } else {
+            let beat_idx = (self.clock_secs * (116.0 / 60.0)).floor() as i32;
+            self.beat_level += (0.52 - self.beat_level) * (dt * 4.0).min(1.0);
+            self.beat_avg += (0.45 - self.beat_avg) * (dt * 2.0).min(1.0);
+            if beat_idx != self.fallback_beat_idx {
+                self.fallback_beat_idx = beat_idx;
+                self.since_kick = 0.0;
+                if beat_idx % 2 == 0 { 0.95 } else { 0.62 }
+            } else {
+                0.0
+            }
         };
+
         if kick > 0.0 {
             self.spring_push = (self.spring_push + kick * 1.25).min(2.1);
             self.cone_vel += kick * 14.5;
+            if kick >= 0.44 {
+                self.emit_ripple(kick);
+            }
         }
 
-        // 2. Sustained sub-bass rumble + breathing sway (`SpeakerBeat::sway` + `speakerBreath`)
         let sway = 1.2 * (self.beat_level - 0.75 * self.beat_avg);
         let turn = TAU * self.clock_secs;
-        let breath = 0.08 * (turn * 0.7).sin() + 0.04 * (turn * 1.9).sin();
-        // Micro-rumble during sustained bass notes (22–38 Hz physical diaphragm flutter)
-        let target_rumble = (self.beat_level - 0.22).max(0.0) * 0.22;
-        self.rumble_amp += (target_rumble - self.rumble_amp) * (dt * 14.0).min(1.0);
-        let micro_rumble = self.rumble_amp * ((turn * 26.0).sin() * 0.65 + (turn * 41.0).sin() * 0.35);
-        let rest = (sway + breath * self.beat_level.clamp(0.15, 1.0) + micro_rumble).clamp(-0.55, 0.85);
+        let breath = 0.13 * (turn * 0.7).sin() + 0.06 * (turn * 1.9).sin();
+        let rest = (sway + breath * self.beat_level.clamp(0.18, 1.0)).clamp(-0.55, 0.85);
 
-        // 3. Sub-stepped 9 Hz damped suspension (`SpeakerSpring::step`) + 5 Hz cap follower (`SpeakerFollower::step`)
         let w_cone = TAU * 9.0;
         let w_cap = TAU * 5.0;
         let mut left = dt;
@@ -181,10 +233,24 @@ impl SpeakerPhysicsState {
             left -= h;
         }
 
+        // Physical post-spring sub-bass rumble (24 Hz + 39 Hz diaphragm flutter applied AFTER 9 Hz suspension)
+        let target_rumble = ((self.beat_level - 0.14).max(0.0) * 0.26 + self.spring_push * 0.14).min(0.34);
+        self.rumble_amp += (target_rumble - self.rumble_amp) * (dt * 16.0).min(1.0);
+        let rumble = self.rumble_amp * ((turn * 24.0).sin() * 0.65 + (turn * 39.0).sin() * 0.35);
+        self.cone_pos_vis = (self.cone_pos + rumble).clamp(-0.75, 1.48);
+        self.cap_pos_vis = (self.cap_pos + rumble * 0.55).clamp(-1.0, 1.65);
     }
 
     pub fn step_idle(&mut self, dt: f32) {
         let dt = dt.clamp(0.0, 0.05);
+        for r in &mut self.ripples {
+            if r.age >= 0.0 {
+                r.age += dt;
+                if r.age >= RIPPLE_DUR_SECS {
+                    r.age = -1.0;
+                }
+            }
+        }
         let decay = (dt * 10.0).min(1.0);
         self.cone_pos *= 1.0 - decay;
         self.cone_vel *= 1.0 - decay;
@@ -192,6 +258,8 @@ impl SpeakerPhysicsState {
         self.spring_draw *= 1.0 - decay;
         self.cap_pos *= 1.0 - decay;
         self.cap_vel *= 1.0 - decay;
+        self.cone_pos_vis *= 1.0 - decay;
+        self.cap_pos_vis *= 1.0 - decay;
         self.rumble_amp *= 1.0 - decay;
     }
 }
@@ -719,23 +787,34 @@ pub fn generate_speaker_cone_rgba(finish_idx: usize, base_rgb: [u8; 3], dim: usi
             let dir_grad = (nx * 0.48 + ny * 0.86).clamp(-1.0, 1.0);
             let outer_ao = smoothstep(0.86, 1.0, r) * (0.40 + 0.22 * (-dir_grad).max(0.0));
 
+            // Exact 1.18 `SpeakerDriver.kt::drawSpeakerCone`: 14 subtle lit/shaded concentric ridges + angular sheen
+            let ridge_phase = depth_t * 15.0;
+            let ridge_f = ridge_phase - ridge_phase.floor();
+            let ridge_band = smoothstep(0.0, 0.12, ridge_f) * smoothstep(0.28, 0.14, ridge_f);
+            let ridge_lit = -nx * 0.7071 - ny * 0.7071;
+            let ridge_delta = ridge_band * (ridge_lit.max(0.0) * 0.065 - (-ridge_lit).max(0.0) * 0.115);
+
+            let deg = ang.to_degrees();
+            let lobe = |peak_deg: f32, width_deg: f32| -> f32 {
+                let mut d = (deg - peak_deg).rem_euclid(360.0);
+                if d > 180.0 { d = 360.0 - d; }
+                let x = (d / width_deg).clamp(0.0, 1.0);
+                (1.0 - x * x * (3.0 - 2.0 * x)).powf(1.5)
+            };
+
             let mut col = match fin {
                 0 => {
-                    // Paper: 19 crisp concentric corrugated pressed ribs + fine fibrous pulp
-                    let rib = (depth_t * 19.0 * TAU).cos();
-                    let rib_shade = rib * 0.175 + rib.max(0.0).powf(2.0) * 0.075;
-                    let fine = (hash2(px as f32 * 0.7, py as f32 * 0.7) - 0.5) * 0.032;
-                    let shade = (0.96 - center_ao - outer_ao + rib_shade + fine).clamp(0.08, 1.28);
-                    let spec = rib.max(0.0).powf(3.0) * (0.045 + 0.055 * dir_grad.max(0.0));
+                    let fine = (hash2(px as f32 * 0.85, py as f32 * 0.85) - 0.5) * 0.048;
+                    let sheen = (lobe(170.0, 46.0) + lobe(-10.0, 46.0)) * 0.15;
+                    let shade = (0.98 - center_ao * 0.92 - outer_ao + ridge_delta + fine).clamp(0.08, 1.25);
                     [
-                        base[0] * shade + spec * 0.75,
-                        base[1] * shade + spec * 0.82,
-                        base[2] * shade + spec * 0.90,
+                        base[0] * shade + sheen * 0.82,
+                        base[1] * shade + sheen * 0.88,
+                        base[2] * shade + sheen * 0.95,
                     ]
                 }
                 1 => {
-                    // Woven: true 45° diagonal 2×2 carbon/Kevlar twill basketweave
-                    let scale = 30.0;
+                    let scale = 32.0;
                     let u = (nx * 0.7071 - ny * 0.7071) * scale;
                     let v = (nx * 0.7071 + ny * 0.7071) * scale;
                     let iu = u.floor() as i32;
@@ -747,30 +826,29 @@ pub fn generate_speaker_cone_rgba(finish_idx: usize, base_rgb: [u8; 3], dim: usi
                     let bundle_h = (across * std::f32::consts::PI).sin().powf(0.55);
                     let edge_crevice = smoothstep(0.0, 0.14, across) * smoothstep(1.0, 0.86, across)
                         * smoothstep(0.0, 0.08, along) * smoothstep(1.0, 0.92, along);
-                    let sheen_dir = if warp_top { 0.88 + 0.24 * dir_grad } else { 0.68 - 0.14 * dir_grad };
-                    let thread_lit = (0.28 + 0.88 * bundle_h * sheen_dir) * (0.22 + 0.78 * edge_crevice);
-                    let bowl = (1.0 - center_ao * 0.88 - outer_ao * 0.95).clamp(0.14, 1.15);
-                    let shade = (thread_lit * bowl).clamp(0.05, 1.32);
-                    let gloss = (bundle_h.powf(4.0) * edge_crevice * (0.08 + 0.11 * dir_grad.max(0.0))) * if warp_top { 1.0 } else { 0.45 };
+                    let sheen_dir = if warp_top { 0.88 + 0.24 * dir_grad } else { 0.72 - 0.14 * dir_grad };
+                    let thread_lit = (0.34 + 0.78 * bundle_h * sheen_dir) * (0.26 + 0.74 * edge_crevice);
+                    let bowl = (1.0 - center_ao * 0.90 - outer_ao * 0.95).clamp(0.14, 1.15);
+                    let sheen = (lobe(170.0, 44.0) + lobe(-10.0, 44.0)) * 0.14;
+                    let shade = (thread_lit * bowl + ridge_delta * 0.7).clamp(0.06, 1.26);
                     [
-                        base[0] * shade + gloss * 0.85,
-                        base[1] * shade + gloss * 0.88,
-                        base[2] * shade + gloss * 0.95,
+                        base[0] * shade + sheen * 0.85,
+                        base[1] * shade + sheen * 0.88,
+                        base[2] * shade + sheen * 0.95,
                     ]
                 }
                 _ => {
-                    // Brushed aluminum: 128-ring concentric lathe micro-grooves + twin diagonal metallic fans
-                    let fan_a = (ang * 2.0 - 0.92).cos().abs().powf(1.85);
-                    let fan_b = (ang * 2.0 + 2.22).cos().abs().powf(2.4);
-                    let lathe = (r * 128.0 * TAU).sin() * 0.036 + (r * 42.0 * TAU).sin() * 0.014;
-                    let bowl = (0.76 - center_ao * 0.78 - outer_ao * 0.92 + lathe).clamp(0.12, 1.05);
-                    let metal_base = lerp3(base, [0.84, 0.87, 0.92], 0.28);
-                    let metal_hi = lerp3(base, [0.96, 0.98, 1.0], 0.56);
-                    let hi = (fan_a * 0.56 + fan_b * 0.22) * (1.0 - center_ao * 0.5 - outer_ao * 0.65);
+                    let lathe = (r * 140.0 * TAU).sin() * 0.028;
+                    let sheen4 = (lobe(225.0, 38.0) + lobe(45.0, 38.0)) * 0.30
+                        + (lobe(135.0, 38.0) + lobe(-45.0, 38.0)) * 0.16;
+                    let dark_lobe = (lobe(180.0, 32.0) + lobe(0.0, 32.0)) * 0.14;
+                    let bowl = (0.90 - center_ao * 0.82 - outer_ao * 0.90 + lathe + ridge_delta * 0.8 - dark_lobe).clamp(0.10, 1.24);
+                    let metal_base = lerp3(base, [0.82, 0.85, 0.90], 0.25);
+                    let metal_hi = lerp3(base, [0.96, 0.98, 1.0], 0.58);
                     [
-                        metal_base[0] * bowl + metal_hi[0] * hi,
-                        metal_base[1] * bowl + metal_hi[1] * hi,
-                        metal_base[2] * bowl + metal_hi[2] * hi,
+                        metal_base[0] * bowl + metal_hi[0] * sheen4,
+                        metal_base[1] * bowl + metal_hi[1] * sheen4,
+                        metal_base[2] * bowl + metal_hi[2] * sheen4,
                     ]
                 }
             };
@@ -799,7 +877,7 @@ pub fn speaker_cone_only_texture(
 ) -> TextureHandle {
     let fin = finish_idx % 3;
     let q = [base_rgb[0] & 0xFC, base_rgb[1] & 0xFC, base_rgb[2] & 0xFC];
-    let key = egui::Id::new(("rechord-spk-cone-v9", fin, q, dim));
+    let key = egui::Id::new(("rechord-spk-cone-v14", fin, q, dim));
     if let Some(tex) = ctx.data(|d| d.get_temp::<TextureHandle>(key)) {
         return tex;
     }
@@ -1009,10 +1087,11 @@ fn paint_25d_speaker_driver(
     fin: usize,
     base_rgb: [u8; 3],
     color_mode: usize,
-    accent: Color32,
+    _accent: Color32,
     photo: bool,
     push: f32,
     cap_push: f32,
+    ripples: &[SpeakerRipple],
     show_album_art_cap: bool,
     thumbs: Option<&[crate::model::Thumb]>,
     px: u32,
@@ -1094,13 +1173,34 @@ fn paint_25d_speaker_driver(
         );
     }
 
+    // 1.18 `SpeakerDriver.kt::drawRipple`: thin white lined sound-wave circles emanating outward
+    // from the center cap across the cone on beats (ZERO fixed glowing ring around center!)
+    for rip in ripples {
+        if rip.age < 0.0 || rip.age >= RIPPLE_DUR_SECS {
+            continue;
+        }
+        let age = (rip.age / RIPPLE_DUR_SECS).clamp(0.0, 1.0);
+        let fade = 1.0 - age;
+        let rr = bezel_r + (cone_r - bezel_r - 3.0).max(4.0) * age;
+        let w_white = (2.5 * (1.0 - age * 0.5)).max(1.1);
+        let w_dark = (2.0 * (1.0 - age * 0.5)).max(0.9);
+        let a_w = (0.30 * rip.strength * fade * 255.0).clamp(0.0, 255.0) as u8;
+        let a_b = (0.18 * rip.strength * fade * 255.0).clamp(0.0, 255.0) as u8;
+        if a_w > 2 {
+            painter.circle_stroke(center, rr, Stroke::new(w_white, Color32::from_white_alpha(a_w)));
+            painter.circle_stroke(center, rr + 2.0, Stroke::new(w_dark, Color32::from_black_alpha(a_b)));
+        }
+    }
+
     if show_album_art_cap
         && let Some(th) = thumbs
         && !th.is_empty()
     {
-        painter.circle_stroke(center, bezel_r * 1.05, Stroke::new(bezel_r * 0.12, theme::with_alpha(accent, 0.11 + cap_push.max(0.0) * 0.06)));
-        painter.circle_filled(center, bezel_r, Color32::from_rgb(22, 24, 30));
-        painter.circle_stroke(center, bezel_r, Stroke::new((bezel_r * 0.032).max(1.3), Color32::from_white_alpha(70)));
+        // Clean 1.18 `drawScreenBezel`: subtle offset drop shadow on cone + dark gunmetal bezel + crisp chrome lip
+        let lift = cap_r * (0.05 + 0.06 * cap_push.clamp(-0.6, 1.2));
+        painter.circle_filled(center + vec2(lift, lift * 1.2), bezel_r * 1.05, Color32::from_black_alpha(105));
+        painter.circle_filled(center, bezel_r, Color32::from_rgb(20, 22, 28));
+        painter.circle_stroke(center, bezel_r, Stroke::new((bezel_r * 0.030).max(1.2), Color32::from_white_alpha(64)));
         widgets::paint_disc(
             ui,
             egui::Id::unique(("rechord-spk-cap-art", salt)),
@@ -1713,16 +1813,18 @@ pub fn paint_now_playing_face(
                 }
                 let left = app.audio.status.spectrum.left();
                 let right = app.audio.status.spectrum.right();
-                // Weighted sub-bass + punch bins (matches Android HeardSpectrum bass band)
-                let bass_l = left.iter().take(6).copied().fold(0.0f32, f32::max);
-                let bass_r = right.iter().take(6).copied().fold(0.0f32, f32::max);
+                let bass_l = left.iter().take(8).copied().fold(0.0f32, f32::max);
+                let bass_r = right.iter().take(8).copied().fold(0.0f32, f32::max);
                 let raw_bass = ((bass_l + bass_r) * 0.5).clamp(0.0, 1.0);
                 app.rechord.speaker_phys.step_active(raw_bass, dt);
                 ui.ctx().request_repaint();
             } else {
                 app.rechord.speaker_listening = None;
                 app.rechord.speaker_phys.step_idle(dt);
-                if app.rechord.speaker_phys.cone_pos.abs() > 0.002 || app.rechord.speaker_phys.cap_pos.abs() > 0.002 {
+                if app.rechord.speaker_phys.cone_pos.abs() > 0.002
+                    || app.rechord.speaker_phys.cap_pos.abs() > 0.002
+                    || app.rechord.speaker_phys.has_live_ripples()
+                {
                     ui.ctx().request_repaint();
                 }
             }
@@ -1732,8 +1834,9 @@ pub fn paint_now_playing_face(
             let dual = app.rechord.speaker_dual_output;
             let zoom_scale = if app.rechord.speaker_whole_view { 0.46 } else { 0.52 };
             let count = if dual { 2 } else { 1 };
-            let push = app.rechord.speaker_phys.cone_pos;
-            let cap_push = app.rechord.speaker_phys.cap_pos;
+            let push = app.rechord.speaker_phys.cone_pos_vis;
+            let cap_push = app.rechord.speaker_phys.cap_pos_vis;
+            let ripples = app.rechord.speaker_phys.ripples;
             let color_mode = app.rechord.speaker_color_mode;
             let album_cap = app.rechord.speaker_center_album_art;
 
@@ -1760,6 +1863,7 @@ pub fn paint_now_playing_face(
                     photo,
                     push,
                     cap_push,
+                    &ripples,
                     album_cap,
                     Some(&track.thumbs),
                     px,
@@ -2230,6 +2334,7 @@ fn show_speaker_appearance_body(app: &mut App, ui: &mut Ui, accent: Color32, pho
             photo,
             0.0,
             0.0,
+            &[],
             app.rechord.speaker_center_album_art,
             cur_thumbs.as_deref(),
             128,
@@ -2280,6 +2385,7 @@ fn show_speaker_appearance_body(app: &mut App, ui: &mut Ui, accent: Color32, pho
                     false,
                     0.0,
                     0.0,
+                    &[],
                     false,
                     None,
                     64,
