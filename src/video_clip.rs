@@ -19,7 +19,7 @@ use image::{Rgba, RgbaImage};
 use crate::rechord_phase1::PlaybackFace;
 use crate::rechord_phase2::format_streaming_flac_stem;
 use crate::ui::rechord_faces::{
-    RIPPLE_DUR_SECS, SpeakerPhotoLayer, SpeakerPhysicsState, extract_clean_tape_mechanism_rgba,
+    SpeakerPhotoLayer, SpeakerPhysicsState, extract_clean_tape_mechanism_rgba,
     extract_speaker_photo_layer_rgba, generate_speaker_cone_rgba, generate_speaker_dome_cap_rgba,
     generate_speaker_frame_rgba, generate_speaker_surround_rgba, generate_vinyl_finish_rgba,
 };
@@ -542,9 +542,10 @@ pub fn export_story_snippet_mp4(spec: &StoryClipSpec, ffmpeg_bin: &Path) -> Resu
                 let tak_y = 445i32;
 
                 if let Some(mech) = &flanges_mech_crop {
-                    // Two clean straight tangent tape strands from the exact left/right roller edges to the two reels
-                    draw_butt_bar_aa(&mut frame, (108.0, 386.0), (sup_x as f32 - 215.0, sup_y as f32 - 220.0), 6.0, tape_c);
-                    draw_butt_bar_aa(&mut frame, (370.0, 84.0), (tak_x as f32 - 140.0, tak_y as f32 - 395.0), 6.0, tape_c);
+                    // Pixel-verified tangent tape strands starting directly INSIDE the rotated roller edges
+                    // (`(84, 379)` BL roller & `(330, 66)` TR roller, alpha > 180) and ending 30px INSIDE both reel flanges!
+                    draw_butt_bar_aa(&mut frame, (84.0, 379.0), (14.0, 650.0), 5.5, tape_c);
+                    draw_butt_bar_aa(&mut frame, (330.0, 66.0), (660.0, 74.0), 5.5, tape_c);
                     blit_rotated_image(&mut frame, mech, 244, 260, (-45.0_f32).to_radians());
                 } else {
                     // Stylized 3-pinhole rollers + tilted 2-screw head + dual green/red LED block along diagonal!
@@ -604,11 +605,6 @@ pub fn export_story_snippet_mp4(spec: &StoryClipSpec, ffmpeg_bin: &Path) -> Resu
                     let scaled_cone = image::imageops::resize(pcone, qd, qd, image::imageops::FilterType::Triangle);
                     let qr = qd as i32 / 2;
                     blit_over(&mut frame, &scaled_cone, scx - qr, scy - qr);
-                    if push > 0.02 {
-                        fill_circle(&mut frame, scx, scy, cone_r, Rgba([255, 255, 255, (push * 26.0).clamp(0.0, 32.0) as u8]));
-                    } else if push < -0.02 {
-                        fill_circle(&mut frame, scx, scy, cone_r, Rgba([0, 0, 0, (-push * 38.0).clamp(0.0, 44.0) as u8]));
-                    }
                     let fr_r = pframe.width() as i32 / 2;
                     blit_over(&mut frame, pframe, scx - fr_r, scy - fr_r);
                 } else {
@@ -622,31 +618,8 @@ pub fn export_story_snippet_mp4(spec: &StoryClipSpec, ffmpeg_bin: &Path) -> Resu
                         let scaled = image::imageops::resize(cone, d, d, image::imageops::FilterType::Triangle);
                         blit_over(&mut frame, &scaled, scx - cone_r, scy - cone_r);
                     }
-                    if push > 0.02 {
-                        fill_circle(&mut frame, scx, scy, cone_r, Rgba([255, 255, 255, (push * 26.0).clamp(0.0, 32.0) as u8]));
-                    } else if push < -0.02 {
-                        fill_circle(&mut frame, scx, scy, cone_r, Rgba([0, 0, 0, (-push * 38.0).clamp(0.0, 44.0) as u8]));
-                    }
                     if let Some(fr) = &spk_frame_img {
                         blit_over(&mut frame, fr, scx - base_r, scy - base_r);
-                    }
-                }
-
-                // 1.18 `SpeakerDriver.kt::drawRipple`: crisp thin white lined sound-wave circles emanating outward on beats!
-                for rip in &spk_phys.ripples {
-                    if rip.age < 0.0 || rip.age >= RIPPLE_DUR_SECS {
-                        continue;
-                    }
-                    let age = (rip.age / RIPPLE_DUR_SECS).clamp(0.0, 1.0);
-                    let fade = 1.0 - age;
-                    let rr = bezel_r as f32 + ((cone_r - bezel_r) as f32 - 6.0).max(8.0) * age;
-                    let w_white = (4.5 * (1.0 - age * 0.5)).max(2.0);
-                    let w_dark = (3.5 * (1.0 - age * 0.5)).max(1.6);
-                    let a_w = (0.30 * rip.strength * fade * 255.0).clamp(0.0, 255.0) as u8;
-                    let a_b = (0.18 * rip.strength * fade * 255.0).clamp(0.0, 255.0) as u8;
-                    if a_w > 2 {
-                        draw_ring_aa(&mut frame, scx as f32, scy as f32, rr, w_white, Rgba([255, 255, 255, a_w]));
-                        draw_ring_aa(&mut frame, scx as f32, scy as f32, rr + 3.5, w_dark, Rgba([0, 0, 0, a_b]));
                     }
                 }
 

@@ -1,4 +1,4 @@
-﻿//! Faithful 1:1 port of ReChord v1.18 + ReChord Android `SpeakerDriver.kt` Player Faces
+//! Faithful 1:1 port of ReChord v1.18 + ReChord Android `SpeakerDriver.kt` Player Faces
 //! (Vinyl, Tape Reel, 2.5D Multi-Layer Speaker with Center Cover Screen & Inside-Out Ripples),
 //! 3 live-preview Appearance modals (single-layer Foreground, scrollable), pixel-centered
 //! geometric vector icons, and proportionally scaled 8-button Liquid Glass side rail.
@@ -105,6 +105,7 @@ pub struct SpeakerPhysicsState {
     pub cap_pos_vis: f32,
     pub ripples: [SpeakerRipple; 4],
     pub ripple_next: usize,
+    pub since_ripple: f32,
     pub beat_slow: f32,
     pub beat_peak: f32,
     pub beat_avg: f32,
@@ -130,6 +131,7 @@ impl Default for SpeakerPhysicsState {
             cap_pos_vis: 0.0,
             ripples: [SpeakerRipple { age: -1.0, strength: 0.0 }; 4],
             ripple_next: 0,
+            since_ripple: 1.0,
             beat_slow: 0.0,
             beat_peak: 0.15,
             beat_avg: 0.0,
@@ -161,6 +163,7 @@ impl SpeakerPhysicsState {
         let dt = dt.clamp(0.0, 0.05);
         self.clock_secs += dt;
         self.since_kick += dt;
+        self.since_ripple += dt;
 
         for r in &mut self.ripples {
             if r.age >= 0.0 {
@@ -177,40 +180,43 @@ impl SpeakerPhysicsState {
             self.silent_secs += dt;
         }
 
+        // Exact 1.18 `SpeakerDriver.kt::SpeakerBeat` onset thresholds (no over-triggered constant ripples!)
         let kick = if self.silent_secs < 0.75 {
             self.beat_peak = heard_bass.max(self.beat_peak * (-dt / 8.0).exp());
-            let bass = heard_bass / self.beat_peak.max(0.12);
+            let bass = heard_bass / self.beat_peak.max(0.15);
             let rise = bass - self.beat_slow;
-            let onset = rise > 0.085 && bass > self.beat_last && self.since_kick >= 0.11;
+            let onset = rise > 0.10 && bass > self.beat_last && self.since_kick >= 0.11;
             self.beat_slow += rise * (1.0 - (-dt / 0.25).exp());
             self.beat_avg += (bass - self.beat_avg) * (1.0 - (-dt / 1.2).exp());
-            let lvl_tau = if bass > self.beat_level { 0.06 } else { 0.24 };
+            let lvl_tau = if bass > self.beat_level { 0.07 } else { 0.25 };
             self.beat_level += (bass - self.beat_level) * (1.0 - (-dt / lvl_tau).exp());
             self.beat_last = bass;
 
             if onset {
                 self.since_kick = 0.0;
-                ((0.38 + 1.45 * rise) * (0.5 + 0.5 * bass * bass)).min(1.08)
+                ((0.35 + 1.40 * rise) * (0.5 + 0.5 * bass * bass)).min(1.05)
             } else {
                 0.0
             }
         } else {
             let beat_idx = (self.clock_secs * (116.0 / 60.0)).floor() as i32;
-            self.beat_level += (0.52 - self.beat_level) * (dt * 4.0).min(1.0);
+            self.beat_level += (0.50 - self.beat_level) * (dt * 4.0).min(1.0);
             self.beat_avg += (0.45 - self.beat_avg) * (dt * 2.0).min(1.0);
             if beat_idx != self.fallback_beat_idx {
                 self.fallback_beat_idx = beat_idx;
                 self.since_kick = 0.0;
-                if beat_idx % 2 == 0 { 0.95 } else { 0.62 }
+                if beat_idx % 2 == 0 { 0.88 } else { 0.56 }
             } else {
                 0.0
             }
         };
 
         if kick > 0.0 {
-            self.spring_push = (self.spring_push + kick * 1.25).min(2.1);
-            self.cone_vel += kick * 14.5;
-            if kick >= 0.44 {
+            self.spring_push = (self.spring_push + kick * 1.20).min(2.0);
+            self.cone_vel += kick * 14.0;
+            // Only emit a subtle ripple on genuinely heavy bass hits (never continuously every beat!)
+            if kick >= 0.72 && self.since_ripple >= 0.60 {
+                self.since_ripple = 0.0;
                 self.emit_ripple(kick);
             }
         }
@@ -1127,11 +1133,6 @@ fn paint_25d_speaker_driver(
         if let Some(pcone) = speaker_photo_layer_texture(ui.ctx(), fin, 512, SpeakerPhotoLayer::Cone) {
             painter.image(pcone.id(), Rect::from_center_size(center, Vec2::splat(quad_rest * p_scale)), Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0)), cone_tint);
         }
-        if push > 0.02 {
-            painter.circle_filled(center, cone_r, Color32::from_white_alpha((push * 26.0).clamp(0.0, 32.0) as u8));
-        } else if push < -0.02 {
-            painter.circle_filled(center, cone_r, Color32::from_black_alpha((-push * 38.0).clamp(0.0, 44.0) as u8));
-        }
         if let Some(pframe) = speaker_photo_layer_texture(ui.ctx(), fin, 512, SpeakerPhotoLayer::OuterFrame) {
             painter.image(pframe.id(), Rect::from_center_size(center, Vec2::splat(quad_rest)), Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0)), Color32::WHITE);
         }
@@ -1144,17 +1145,6 @@ fn paint_25d_speaker_driver(
             Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0)),
             Color32::WHITE,
         );
-        if push.abs() > 0.015 {
-            let crest_r = cone_r + (surr_outer - cone_r) * (0.50 - 0.18 * push).clamp(0.24, 0.68);
-            let ring_w = ((surr_outer - cone_r) * 0.26).max(2.0);
-            let col = if push > 0.0 {
-                Color32::from_white_alpha((push * 24.0).clamp(0.0, 28.0) as u8)
-            } else {
-                Color32::from_black_alpha((-push * 36.0).clamp(0.0, 40.0) as u8)
-            };
-            painter.circle_stroke(center, crest_r, Stroke::new(ring_w, col));
-        }
-
         let cone_tex = speaker_cone_only_texture(ui.ctx(), fin, base_rgb, 512);
         painter.image(
             cone_tex.id(),
@@ -1162,11 +1152,6 @@ fn paint_25d_speaker_driver(
             Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0)),
             Color32::WHITE,
         );
-        if push > 0.02 {
-            painter.circle_filled(center, cone_r, Color32::from_white_alpha((push * 26.0).clamp(0.0, 32.0) as u8));
-        } else if push < -0.02 {
-            painter.circle_filled(center, cone_r, Color32::from_black_alpha((-push * 38.0).clamp(0.0, 44.0) as u8));
-        }
 
         let frame_tex = speaker_frame_texture(ui.ctx(), 512);
         painter.image(
@@ -1186,10 +1171,10 @@ fn paint_25d_speaker_driver(
         let age = (rip.age / RIPPLE_DUR_SECS).clamp(0.0, 1.0);
         let fade = 1.0 - age;
         let rr = bezel_r + (cone_r - bezel_r - 3.0).max(4.0) * age;
-        let w_white = (2.5 * (1.0 - age * 0.5)).max(1.1);
-        let w_dark = (2.0 * (1.0 - age * 0.5)).max(0.9);
-        let a_w = (0.30 * rip.strength * fade * 255.0).clamp(0.0, 255.0) as u8;
-        let a_b = (0.18 * rip.strength * fade * 255.0).clamp(0.0, 255.0) as u8;
+        let w_white = (1.8 * (1.0 - age * 0.5)).max(0.9);
+        let w_dark = (1.4 * (1.0 - age * 0.5)).max(0.7);
+        let a_w = (0.18 * rip.strength * fade * 255.0).clamp(0.0, 255.0) as u8;
+        let a_b = (0.12 * rip.strength * fade * 255.0).clamp(0.0, 255.0) as u8;
         if a_w > 2 {
             painter.circle_stroke(center, rr, Stroke::new(w_white, Color32::from_white_alpha(a_w)));
             painter.circle_stroke(center, rr + 2.0, Stroke::new(w_dark, Color32::from_black_alpha(a_b)));

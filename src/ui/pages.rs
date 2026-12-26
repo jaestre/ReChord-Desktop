@@ -4034,11 +4034,11 @@ fn settings_updates(app: &mut App, ui: &mut Ui) {
 /// engine, the UI, the jam sync, the installers — is ytm-rs's code, and the credit
 /// for that belongs with ytm-rs. The README's Acknowledgements has the whole list.
 fn settings_about(ui: &mut Ui) {
-    settings_section(ui, tr!("settings-about"), Some("v1.20.0 · Wave 15"), None, |ui| {
+    settings_section(ui, tr!("settings-about"), Some("v1.20.0 · Wave 16"), None, |ui| {
         setting_row(
             ui,
             "ReChord Desktop Build",
-            Some("v1.20.0 (Wave 15 Verified) · Buzz-Free 1.18 Speaker Spring Motion (Simple + Photo), Exact v1.18 Simple Speaker Finishes (19-Rib Paper, Tight 44× Woven, Crisp Lathe Aluminum, Slim Frame & Jet-Black Surround), Photorealistic Renders Untouched, Front-Layer Color Wheel Picker & Clean 1.18 Tape Deck Share Strands + NAB Hub"),
+            Some("v1.20.0 (Wave 16 Verified) · Pixel-Connected Tape Deck Share Strands, Zero Cone White-Flash Glare (Live + Share), Zero Rubber White Ring & 1.18-Accurate Sparse Speaker Ripples"),
             |_| {},
         );
         divider(ui);
