@@ -261,11 +261,14 @@ pub struct EqParams {
     version: AtomicU32,
     /// ReChord 64-bit Parametric EQ (Peace / AutoEQ) shared state + version counter.
     peq_cfg: std::sync::RwLock<crate::rechord_phase3::ParametricEqConfig>,
+    peq_enabled: AtomicBool,
     peq_version: AtomicU32,
 }
 
 impl EqParams {
     pub fn set_parametric(&self, cfg: crate::rechord_phase3::ParametricEqConfig) {
+        let on = cfg.enabled && cfg.bands.iter().any(|b| b.enabled);
+        self.peq_enabled.store(on, Ordering::Relaxed);
         if let Ok(mut g) = self.peq_cfg.write() {
             *g = cfg;
         }
@@ -274,7 +277,7 @@ impl EqParams {
 
     #[cfg(target_os = "macos")]
     pub fn enabled(&self) -> bool {
-        self.on.load(Ordering::Relaxed) || self.peq_cfg.read().map(|g| g.enabled).unwrap_or(false)
+        self.on.load(Ordering::Relaxed) || self.peq_enabled.load(Ordering::Relaxed)
     }
 
     pub fn set(&self, on: bool, gains: &Gains, no_clip: bool) {
@@ -791,13 +794,21 @@ mod tests {
 
 fn design_peq_band(b: &crate::rechord_phase3::ParametricEqBand, rate: f64) -> Coefs {
     use crate::rechord_phase3::ParametricFilterType;
-    if !b.enabled || b.frequency_hz <= 5.0 || b.frequency_hz >= rate * 0.48 {
+    if !b.enabled
+        || !rate.is_finite()
+        || rate <= 0.0
+        || !b.frequency_hz.is_finite()
+        || !b.gain_db.is_finite()
+        || !b.q.is_finite()
+        || b.frequency_hz <= 5.0
+        || b.frequency_hz >= rate * 0.48
+    {
         return IDENTITY;
     }
     let w0 = 2.0 * PI * b.frequency_hz / rate;
     let (sin, cos) = w0.sin_cos();
-    let q = b.q.max(0.1);
-    let a = 10f64.powf(b.gain_db / 40.0);
+    let q = b.q.clamp(0.1, 30.0);
+    let a = 10f64.powf(b.gain_db.clamp(-24.0, 24.0) / 40.0);
     let alpha = sin / (2.0 * q);
     let (b0, b1, b2, a0, a1, a2) = match b.filter {
         ParametricFilterType::Peaking => (

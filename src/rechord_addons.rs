@@ -283,6 +283,22 @@ pub fn extract_qobuz_bundle_path(login_html: &str) -> Option<String> {
 /// Exact Qobuz web-bundle extractor matching v1.18 `src/integrations/qobuz.rs::parse_qobuz_bundle`:
 /// matches `initialSeed("<seed>", window.utimezone.<tz>)` with `{name:".../<Tz>",info:"...",extras:"..."}`
 /// across the full 3 MB bundle (where seeds and timezone tables sit hundreds of KB apart!).
+fn floor_char_boundary(s: &str, mut idx: usize) -> usize {
+    idx = idx.min(s.len());
+    while idx > 0 && !s.is_char_boundary(idx) {
+        idx -= 1;
+    }
+    idx
+}
+
+fn ceil_char_boundary(s: &str, mut idx: usize) -> usize {
+    idx = idx.min(s.len());
+    while idx < s.len() && !s.is_char_boundary(idx) {
+        idx += 1;
+    }
+    idx
+}
+
 pub fn parse_qobuz_bundle(bundle_js: &str) -> Option<(String, Vec<String>)> {
     let app_id = bundle_js
         .find("production:{api:{appId:\"")
@@ -329,12 +345,13 @@ pub fn parse_qobuz_bundle(bundle_js: &str) -> Option<(String, Vec<String>)> {
         let rest = &scan2[pos + 6..];
         let Some(end_info) = rest.find('"') else { break };
         let info_str = &rest[..end_info];
-        let after = &rest[end_info..rest.len().min(end_info + 220)];
+        let after_end = ceil_char_boundary(rest, rest.len().min(end_info + 220));
+        let after = &rest[end_info..after_end];
         if let Some(ep) = after.find("extras:\"") {
             let erest = &after[ep + 8..];
             if let Some(end_ex) = erest.find('"') {
                 let extras_str = &erest[..end_ex];
-                let back_start = pos.saturating_sub(140);
+                let back_start = floor_char_boundary(scan2, pos.saturating_sub(140));
                 let back = &scan2[back_start..pos];
                 let tz_name = back.rfind("name:\"").and_then(|np| {
                     let nr = &back[np + 6..];
@@ -345,7 +362,7 @@ pub fn parse_qobuz_bundle(bundle_js: &str) -> Option<(String, Vec<String>)> {
                 });
                 let mut try_seed = |seed: &str| {
                     let combined = format!("{seed}{info_str}{extras_str}");
-                    if combined.len() > 44 {
+                    if combined.len() > 44 && combined.is_char_boundary(combined.len() - 44) {
                         let trimmed = &combined[..combined.len() - 44];
                         if let Ok(decoded) = base64::engine::general_purpose::STANDARD.decode(trimmed)
                             && let Ok(s) = String::from_utf8(decoded)

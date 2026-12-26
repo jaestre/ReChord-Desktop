@@ -607,14 +607,26 @@ pub fn resolve_or_add_for_play(paths: Vec<PathBuf>, ctx: Option<egui::Context>) 
         return Vec::new();
     }
     let _ = add_with_progress("Loading dropped music…", audio_files.clone(), ctx);
-    let st = STATE.read().unwrap();
+    // Pre-index existing paths once so matching is O(N+M) instead of O(N*M) canonicalize syscalls.
+    let by_path: std::collections::HashMap<PathBuf, Track> = {
+        let st = STATE.read().unwrap();
+        let mut map = std::collections::HashMap::with_capacity(st.index.len() * 2);
+        for e in &st.index {
+            map.insert(e.path.clone(), e.track.clone());
+            if let Ok(c) = std::fs::canonicalize(&e.path) {
+                map.entry(c).or_insert_with(|| e.track.clone());
+            }
+        }
+        map
+    };
     let mut out = Vec::with_capacity(audio_files.len());
     for p in audio_files {
-        let canon = std::fs::canonicalize(&p).unwrap_or_else(|_| p.clone());
-        if let Some(entry) = st.index.iter().find(|e| {
-            e.path == p || std::fs::canonicalize(&e.path).map(|c| c == canon).unwrap_or(false)
-        }) {
-            out.push(entry.track.clone());
+        if let Some(tr) = by_path.get(&p) {
+            out.push(tr.clone());
+        } else if let Ok(canon) = std::fs::canonicalize(&p)
+            && let Some(tr) = by_path.get(&canon)
+        {
+            out.push(tr.clone());
         }
     }
     out

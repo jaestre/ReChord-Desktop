@@ -196,64 +196,171 @@ pub async fn jellyfin_bind_from_capture(
     })
 }
 
+fn xml_attr<'a>(tag: &'a str, key: &str) -> Option<&'a str> {
+    let needle = format!("{key}=\"");
+    let start = tag.find(&needle)? + needle.len();
+    let end = tag[start..].find('"')?;
+    Some(&tag[start..start + end])
+}
+
+fn parse_plex_xml_resources(xml: &str, fallback_tok: &str) -> Vec<(bool, bool, String, String, String)> {
+    let mut out = Vec::new();
+    for dev in xml.split("<Device ").skip(1) {
+        let Some(dev_end) = dev.find("</Device>").or_else(|| dev.find("/>")) else {
+            continue;
+        };
+        let block = &dev[..dev_end];
+        let head = &block[..block.find('>').unwrap_or(block.len())];
+        if !xml_attr(head, "provides").unwrap_or("").contains("server") {
+            continue;
+        }
+        let srv_name = xml_attr(head, "name").unwrap_or("Plex Media Server").to_owned();
+        let srv_tok = xml_attr(head, "accessToken").filter(|s| !s.is_empty()).unwrap_or(fallback_tok).to_owned();
+        let owned = xml_attr(head, "owned").is_some_and(|v| v == "1" || v.eq_ignore_ascii_case("true"));
+        for conn in block.split("<Connection ").skip(1) {
+            let ctag = &conn[..conn.find("/>").or_else(|| conn.find('>')).unwrap_or(conn.len())];
+            let Some(uri) = xml_attr(ctag, "uri").filter(|s| !s.is_empty()) else {
+                continue;
+            };
+            let local = xml_attr(ctag, "local").is_some_and(|v| v == "1" || v.eq_ignore_ascii_case("true"));
+            let relay = xml_attr(ctag, "relay").is_some_and(|v| v == "1" || v.eq_ignore_ascii_case("true"));
+            out.push((owned, local && !relay, uri.trim_end_matches('/').to_owned(), srv_tok.clone(), srv_name.clone()));
+        }
+    }
+    out
+}
+
+fn append_plex_token(url: &str, token: &str) -> String {
+    let tok = token.trim();
+    if tok.is_empty() {
+        return url.to_owned();
+    }
+    let sep = if url.contains('?') { '&' } else { '?' };
+    format!("{url}{sep}X-Plex-Token={}", encode_q(tok))
+}
+
+async fn probe_plex_direct(http: &reqwest::Client, base: &str, tok: &str) -> Result<Option<PlexVaultSession>, Option<u16>> {
+    let mut last_status = None;
+    let attempts: [&str; 2] = [tok, ""];
+    let count = if tok.is_empty() { 1 } else { 2 };
+    for t in &attempts[..count] {
+        let mut req = http
+            .get(format!("{base}/library/sections"))
+            .timeout(Duration::from_secs(4))
+            .header("User-Agent", BROWSER_UA)
+            .header("Accept", "application/json");
+        if !t.is_empty() {
+            req = req.header("X-Plex-Token", *t);
+        }
+        match req.send().await {
+            Ok(r) if r.status().is_success() => {
+                let mut name_req = http
+                    .get(format!("{base}/"))
+                    .timeout(Duration::from_secs(4))
+                    .header("User-Agent", BROWSER_UA)
+                    .header("Accept", "application/json");
+                if !t.is_empty() {
+                    name_req = name_req.header("X-Plex-Token", *t);
+                }
+                let srv_name = match name_req.send().await {
+                    Ok(nr) if nr.status().is_success() => nr
+                        .json::<Value>()
+                        .await
+                        .ok()
+                        .and_then(|v| v.pointer("/MediaContainer/friendlyName").and_then(|s| s.as_str()).map(str::to_owned))
+                        .unwrap_or_else(|| "Local Plex Server".to_owned()),
+                    _ => "Local Plex Server".to_owned(),
+                };
+                return Ok(Some(PlexVaultSession {
+                    server_url: base.to_owned(),
+                    token: (*t).to_owned(),
+                    server_name: srv_name,
+                }));
+            }
+            Ok(r) => last_status = Some(r.status().as_u16()),
+            Err(_) => {}
+        }
+    }
+    Err(last_status)
+}
+
 /// Discovers and binds the user's reachable Plex Media Server automatically using the account token
-/// captured by the native Plex WebView2 login (`https://app.plex.tv`).
+/// captured by WebView2 (`plex.tv` v2 JSON -> legacy v1 XML -> local `127.0.0.1:32400` / `localhost:32400` fallback).
 pub async fn plex_discover_and_bind(
     http: &reqwest::Client,
     account_token: &str,
 ) -> Result<PlexVaultSession, String> {
-    let tok = account_token.trim();
+    let tok = account_token.trim().trim_matches('"');
     if tok.is_empty() {
         return Err("Captured Plex token is empty.".to_owned());
     }
-    let resp = http
-        .get("https://plex.tv/api/v2/resources?includeHttps=1&includeRelay=1")
-        .timeout(Duration::from_secs(14))
+    let mut candidates: Vec<(bool, bool, String, String, String)> = Vec::new();
+    let mut cloud_note = String::new();
+
+    match http
+        .get("https://plex.tv/api/v2/resources?includeHttps=1&includeRelay=1&includeIPv6=1")
+        .timeout(Duration::from_secs(12))
         .header("User-Agent", BROWSER_UA)
         .header("Accept", "application/json")
         .header("X-Plex-Token", tok)
         .header("X-Plex-Client-Identifier", "rechord-desktop-v4")
         .header("X-Plex-Product", "ReChord")
-        .header("X-Plex-Version", "4.0.0")
+        .header("X-Plex-Version", "1.20.0")
+        .header("X-Plex-Platform", "Windows")
+        .header("X-Plex-Device-Name", "ReChord Desktop")
         .send()
         .await
-        .map_err(|e| format!("Failed querying Plex servers: {e}"))?;
-    if !resp.status().is_success() {
-        return Err(format!("Plex account token rejected (HTTP {}).", resp.status().as_u16()));
-    }
-    let resources: Value = resp
-        .json()
-        .await
-        .map_err(|e| format!("Invalid Plex resources JSON: {e}"))?;
-    let mut candidates: Vec<(bool, bool, String, String, String)> = Vec::new();
-    for res in resources.as_array().into_iter().flatten() {
-        let provides = res.get("provides").and_then(|v| v.as_str()).unwrap_or("");
-        if !provides.contains("server") {
-            continue;
+    {
+        Ok(resp) if resp.status().is_success() => {
+            if let Ok(resources) = resp.json::<Value>().await {
+                for res in resources.as_array().into_iter().flatten() {
+                    if !res.get("provides").and_then(|v| v.as_str()).unwrap_or("").contains("server") {
+                        continue;
+                    }
+                    let srv_name = res.get("name").and_then(|v| v.as_str()).unwrap_or("Plex Media Server").to_owned();
+                    let srv_tok = res.get("accessToken").and_then(|v| v.as_str()).filter(|s| !s.is_empty()).unwrap_or(tok).to_owned();
+                    let owned = res.get("owned").and_then(|v| v.as_bool()).unwrap_or(false);
+                    for conn in res.get("connections").and_then(|v| v.as_array()).into_iter().flatten() {
+                        let Some(uri) = conn.get("uri").and_then(|v| v.as_str()).filter(|s| !s.is_empty()) else {
+                            continue;
+                        };
+                        let local = conn.get("local").and_then(|v| v.as_bool()).unwrap_or(false);
+                        let relay = conn.get("relay").and_then(|v| v.as_bool()).unwrap_or(false);
+                        candidates.push((owned, local && !relay, uri.trim_end_matches('/').to_owned(), srv_tok.clone(), srv_name.clone()));
+                    }
+                }
+            }
         }
-        let srv_name = res.get("name").and_then(|v| v.as_str()).unwrap_or("Plex Media Server").to_owned();
-        let srv_tok = res.get("accessToken").and_then(|v| v.as_str()).unwrap_or(tok).to_owned();
-        let owned = res.get("owned").and_then(|v| v.as_bool()).unwrap_or(false);
-        for conn in res.get("connections").and_then(|v| v.as_array()).into_iter().flatten() {
-            let Some(uri) = conn.get("uri").and_then(|v| v.as_str()).filter(|s| !s.is_empty()) else {
-                continue;
-            };
-            let local = conn.get("local").and_then(|v| v.as_bool()).unwrap_or(false);
-            let relay = conn.get("relay").and_then(|v| v.as_bool()).unwrap_or(false);
-            candidates.push((owned, local && !relay, uri.trim_end_matches('/').to_owned(), srv_tok.clone(), srv_name.clone()));
-        }
+        Ok(resp) => cloud_note = format!("plex.tv v2 returned HTTP {}", resp.status().as_u16()),
+        Err(e) => cloud_note = format!("plex.tv v2 unreachable ({e})"),
     }
-    candidates.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.cmp(&a.1)));
-    for (_, _, uri, srv_tok, srv_name) in &candidates {
-        if let Ok(r) = http
-            .get(format!("{uri}/library/sections"))
-            .timeout(Duration::from_secs(5))
-            .header("Accept", "application/json")
-            .header("X-Plex-Token", srv_tok)
+
+    if candidates.is_empty()
+        && let Ok(resp) = http
+            .get("https://plex.tv/api/resources?includeHttps=1&includeRelay=1")
+            .timeout(Duration::from_secs(12))
+            .header("User-Agent", BROWSER_UA)
+            .header("X-Plex-Token", tok)
+            .header("X-Plex-Client-Identifier", "rechord-desktop-v4")
+            .header("X-Plex-Product", "ReChord")
             .send()
             .await
-            && r.status().is_success()
-        {
+        && resp.status().is_success()
+        && let Ok(xml) = resp.text().await
+    {
+        candidates.extend(parse_plex_xml_resources(&xml, tok));
+    }
+
+    candidates.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.cmp(&a.1)));
+    for (_, _, uri, srv_tok, srv_name) in &candidates {
+        let mut req = http
+            .get(format!("{uri}/library/sections"))
+            .timeout(Duration::from_secs(5))
+            .header("Accept", "application/json");
+        if !srv_tok.is_empty() {
+            req = req.header("X-Plex-Token", srv_tok);
+        }
+        if let Ok(r) = req.send().await && r.status().is_success() {
             return Ok(PlexVaultSession {
                 server_url: uri.clone(),
                 token: srv_tok.clone(),
@@ -261,6 +368,16 @@ pub async fn plex_discover_and_bind(
             });
         }
     }
+
+    let mut local_status = None;
+    for local_url in ["http://127.0.0.1:32400", "http://localhost:32400"] {
+        match probe_plex_direct(http, local_url, tok).await {
+            Ok(Some(sess)) => return Ok(sess),
+            Err(st) if st.is_some() => local_status = st,
+            _ => {}
+        }
+    }
+
     if let Some((_, _, uri, srv_tok, srv_name)) = candidates.into_iter().next() {
         return Ok(PlexVaultSession {
             server_url: uri,
@@ -268,7 +385,15 @@ pub async fn plex_discover_and_bind(
             server_name: srv_name,
         });
     }
-    Err("Signed into Plex, but no Plex Media Server was found on this account.".to_owned())
+
+    let detail = if let Some(st) = local_status {
+        format!("Local server at 127.0.0.1:32400 answered HTTP {st} — sign in/claim it in Plex Settings › General or use Manual fallback.")
+    } else if !cloud_note.is_empty() {
+        format!("{cloud_note}; no local server reachable at 127.0.0.1:32400.")
+    } else {
+        "No server linked to this plex.tv account and none reachable at 127.0.0.1:32400. Claim your server in Plex Settings › General or use Manual fallback.".to_owned()
+    };
+    Err(format!("Signed into Plex, but no Plex Media Server was found ({detail})"))
 }
 
 /// Signs in to a Jellyfin server (`POST /Users/AuthenticateByName`) matching ReChord Android `JellyfinClient.kt`.
@@ -513,12 +638,15 @@ pub async fn plex_list_tracks(
     session: &PlexVaultSession,
     search_term: Option<&str>,
 ) -> Result<Vec<ServerTrack>, String> {
-    let sec_resp = http
+    let mut sec_req = http
         .get(format!("{}/library/sections", session.server_url))
         .timeout(Duration::from_secs(12))
         .header("User-Agent", BROWSER_UA)
-        .header("Accept", "application/json")
-        .header("X-Plex-Token", &session.token)
+        .header("Accept", "application/json");
+    if !session.token.trim().is_empty() {
+        sec_req = sec_req.header("X-Plex-Token", &session.token);
+    }
+    let sec_resp = sec_req
         .send()
         .await
         .map_err(|e| format!("Plex sections request failed: {e}"))?;
@@ -539,17 +667,17 @@ pub async fn plex_list_tracks(
     let q_lower = search_term.map(|s| s.trim().to_ascii_lowercase()).filter(|s| !s.is_empty());
 
     for key in music_keys {
-        let mut url = format!("{}/library/sections/{key}/all?type=10", session.server_url);
-        if let Some(q) = search_term.filter(|s| !s.trim().is_empty()) {
-            url.push_str("&title=");
-            url.push_str(&encode_q(q.trim()));
-        }
-        let Ok(resp) = http
+        // Fetch all music tracks in the section and filter client-side across title/artist/album.
+        let url = format!("{}/library/sections/{key}/all?type=10", session.server_url);
+        let mut list_req = http
             .get(&url)
             .timeout(Duration::from_secs(20))
             .header("User-Agent", BROWSER_UA)
-            .header("Accept", "application/json")
-            .header("X-Plex-Token", &session.token)
+            .header("Accept", "application/json");
+        if !session.token.trim().is_empty() {
+            list_req = list_req.header("X-Plex-Token", &session.token);
+        }
+        let Ok(resp) = list_req
             .send()
             .await
         else {
@@ -591,11 +719,18 @@ pub async fn plex_list_tracks(
                 .and_then(|m| m.pointer("/Part/0/key").and_then(|v| v.as_str()))
                 .unwrap_or("")
                 .to_owned();
+            let stream0 = media.and_then(|m| m.pointer("/Part/0/Stream/0"));
+            let sample_rate_hz = stream0
+                .and_then(|s| s.get("samplingRate").and_then(|v| v.as_u64()))
+                .unwrap_or(0) as u32;
+            let bit_depth = stream0
+                .and_then(|s| s.get("bitDepth").and_then(|v| v.as_u64()))
+                .map(|b| b as u8);
             let thumb = item
                 .get("thumb")
                 .or_else(|| item.get("parentThumb"))
                 .and_then(|v| v.as_str())
-                .map(|t| format!("{}{t}?X-Plex-Token={}", session.server_url, encode_q(&session.token)));
+                .map(|t| append_plex_token(&format!("{}{t}", session.server_url), &session.token));
 
             // Encode part_key into the plex track ID (`plex:<ratingKey>|<partKey>`) so streaming works directly!
             let full_id = if part_key.is_empty() {
@@ -618,8 +753,8 @@ pub async fn plex_list_tracks(
                 track,
                 codec,
                 bitrate_kbps,
-                sample_rate_hz: 0,
-                bit_depth: None,
+                sample_rate_hz,
+                bit_depth,
             });
             if out.len() >= JELLYFIN_MAX_ITEMS {
                 return Ok(out);
@@ -680,11 +815,14 @@ pub async fn open_server_stream(
             pk.to_owned()
         } else {
             // Resolve part key on demand from `/library/metadata/{ratingKey}`
-            let mval: Value = http
+            let mut mreq = http
                 .get(format!("{}/library/metadata/{rest}", session.server_url))
                 .timeout(Duration::from_secs(12))
-                .header("Accept", "application/json")
-                .header("X-Plex-Token", &session.token)
+                .header("Accept", "application/json");
+            if !session.token.trim().is_empty() {
+                mreq = mreq.header("X-Plex-Token", &session.token);
+            }
+            let mval: Value = mreq
                 .send()
                 .await?
                 .error_for_status()?
@@ -695,12 +833,15 @@ pub async fn open_server_stream(
                 .ok_or_else(|| anyhow::anyhow!("Plex track part key missing."))?
                 .to_owned()
         };
-        let url = format!("{}{part_key}?X-Plex-Token={}", session.server_url, encode_q(&session.token));
-        let resp = http
+        let url = append_plex_token(&format!("{}{part_key}", session.server_url), &session.token);
+        let mut sreq = http
             .get(&url)
             .timeout(Duration::from_secs(90))
-            .header("User-Agent", BROWSER_UA)
-            .header("X-Plex-Token", &session.token)
+            .header("User-Agent", BROWSER_UA);
+        if !session.token.trim().is_empty() {
+            sreq = sreq.header("X-Plex-Token", &session.token);
+        }
+        let resp = sreq
             .send()
             .await?
             .error_for_status()?;

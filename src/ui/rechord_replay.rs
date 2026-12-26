@@ -701,8 +701,9 @@ pub fn search_extra_body(app: &mut App, ui: &mut Ui, q: &str) {
                 ui.painter().rect_filled(rect, CornerRadius::same(8), if resp.hovered() { theme::glass(0.11) } else { theme::glass(0.03) });
                 let art = Rect::from_min_size(pos2(rect.left() + 8.0, rect.top() + 6.0), vec2(40.0, 40.0));
                 widgets::paint_cover(ui, art, &meta.track.thumbs, 6.0, 1.0);
-                ui.painter().text(pos2(art.right() + 12.0, rect.top() + 10.0), Align2::LEFT_TOP, &meta.track.title, theme::semibold(13.5), theme::text());
-                ui.painter().text(pos2(art.right() + 12.0, rect.top() + 29.0), Align2::LEFT_TOP, format!("{} · {}", meta.track.artist_line(), meta.format_ext), theme::regular(11.5), theme::text_dim());
+                let text_max_w = (rect.width() - 165.0).max(80.0);
+                widgets::text_at(ui, pos2(art.right() + 12.0, rect.top() + 10.0), &meta.track.title, theme::semibold(13.5), theme::text(), text_max_w);
+                widgets::text_at(ui, pos2(art.right() + 12.0, rect.top() + 29.0), &format!("{} · {}", meta.track.artist_line(), meta.format_ext), theme::regular(11.5), theme::text_dim(), text_max_w);
                 let stkr = classify_format_sticker(&meta.format_ext, meta.sample_rate, meta.bit_depth);
                 rechord_ui::paint_format_sticker(ui, Rect::from_center_size(pos2(rect.right() - 78.0, rect.center().y), vec2(32.0, 22.0)), stkr);
                 if resp.clicked() {

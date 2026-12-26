@@ -3552,7 +3552,7 @@ fn bitchord_addons_editor(app: &mut App, ui: &mut Ui) {
     for i in 0..app.hires_sources.len() {
         let link = app.hires_sources[i].trim().to_owned();
         // One addon: switch, field, Test and × are one unit in a search.
-        if !filter_show(ui, &format!("Bitchord addon {link} test")) {
+        if !filter_show(ui, &format!("ReChord addon {link} test")) {
             continue;
         }
         ui.allocate_ui_with_layout(vec2(row_w, 42.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
@@ -3631,7 +3631,7 @@ fn bitchord_addons_editor(app: &mut App, ui: &mut Ui) {
         app.backend.set_hires_source(&live_sources(app));
     }
     if app.hires_adding {
-        if filter_show(ui, "Bitchord addon add a source link test") {
+        if filter_show(ui, "ReChord addon add a source link test") {
             let resp = super::text_field(ui, "", &mut app.hires_draft, false, "https://your-addon.example");
             if app.hires_focus {
                 resp.request_focus();
@@ -3661,7 +3661,7 @@ fn bitchord_addons_editor(app: &mut App, ui: &mut Ui) {
             }
             ui.add_space(6.0);
         }
-    } else if filter_show(ui, "Bitchord addon add a source") && pill(ui, "+  Add a source", None, false).clicked() {
+    } else if filter_show(ui, "ReChord addon add a source") && pill(ui, "+  Add a source", None, false).clicked() {
         app.hires_adding = true;
         app.hires_focus = true;
         app.hires_draft.clear();
@@ -3828,7 +3828,7 @@ fn source_blurb(kind: crate::backend::MusicSource) -> &'static str {
     }
 }
 
-/// Adding a custom provider: whatever is pasted is asked in the Bitchord addon
+/// Adding a custom provider: whatever is pasted is asked in the ReChord addon
 /// protocol, and the link is added when it answers, with the format's verdict (its Test,
 /// which asks for real search results) on its own line. When it plays for a song is the
 /// priority list's say.
@@ -3935,7 +3935,7 @@ fn provider_verdicts(app: &mut App, ui: &mut Ui, typed: &str, state: &Option<Opt
     }
 }
 
-/// The providers already added: the Bitchord addons, each row with its Test and its
+/// The providers already added: the ReChord addons, each row with its Test and its
 /// switch; removing is the ×. New ones come from the one button above.
 fn settings_sources_lists(app: &mut App, ui: &mut Ui) {
     settings_section(ui, "ReChord addons", None, Some("Addon servers that serve hi-res copies of songs. A switched-off addon keeps its place in the list, but no song is looked up on it."), |ui| {
@@ -4011,11 +4011,11 @@ fn settings_updates(app: &mut App, ui: &mut Ui) {
 /// engine, the UI, the jam sync, the installers — is ytm-rs's code, and the credit
 /// for that belongs with ytm-rs. The README's Acknowledgements has the whole list.
 fn settings_about(ui: &mut Ui) {
-    settings_section(ui, tr!("settings-about"), Some("v1.19.0 · Wave 9"), None, |ui| {
+    settings_section(ui, tr!("settings-about"), Some("v1.20.0 · Wave 12"), None, |ui| {
         setting_row(
             ui,
             "ReChord Desktop Build",
-            Some("v1.19.0 (Wave 9 Verified) · 7-Button Side Rail + Face Dropdown, All 9 Simple Speaker Materials, Zero Tooltip/Speaker Shadows, Simplified Lyrics, 7-Button Share Engine & Native WebView2 Jellyfin/Plex Login"),
+            Some("v1.20.0 (Wave 12 Verified) · Full 19-Item Sweep: Live-Matched 7-Button Share Skin, White R-Wave Mark, Approved 1.18 Tonearm, 3-Layer Photo Speaker, Plex Cloud+XML+Loopback Discovery, UTF-8 Qobuz Safe, PEQ/DSD Persistence, Virtualized Server Lists & Zero Orphan i18n Failures"),
             |_| {},
         );
         divider(ui);

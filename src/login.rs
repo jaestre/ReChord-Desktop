@@ -578,22 +578,30 @@ const JELLYFIN_TOKEN_SCRIPT: &str = concat!(
     "check();window.addEventListener('load',check);setInterval(check,900);})();"
 );
 
-/// Captures Plex account `myPlexAccessToken` from `app.plex.tv` after native Plex sign-in.
+/// Captures Plex account `myPlexAccessToken` from `app.plex.tv` after native Plex sign-in
+/// (monitors `localStorage`, `sessionStorage`, `XMLHttpRequest`, and `window.fetch`).
 const PLEX_TOKEN_SCRIPT: &str = concat!(
     "(function(){var sent=false;",
-    "function emit(t){if(sent)return;if(typeof t==='string'){t=t.trim();if(t.length>=16&&t.indexOf(' ')===-1){sent=true;try{window.ipc.postMessage(t);}catch(e){}}}}",
-    "function check(){if(sent)return;try{",
-    "var direct=window.localStorage.getItem('myPlexAccessToken');if(direct){emit(direct);return;}",
-    "for(var i=0;i<window.localStorage.length;i++){var k=window.localStorage.key(i)||'';",
-    "if(k.toLowerCase().indexOf('plex')!==-1||k.toLowerCase().indexOf('token')!==-1||k.toLowerCase().indexOf('user')!==-1){",
-    "var v=window.localStorage.getItem(k)||'';",
-    "if(v.indexOf('authToken')!==-1){try{var o=JSON.parse(v);if(o&&o.authToken){emit(o.authToken);return;}}catch(e){}}",
-    "if(v.indexOf('myPlexAccessToken')!==-1){try{var o2=JSON.parse(v);if(o2&&o2.myPlexAccessToken){emit(o2.myPlexAccessToken);return;}}catch(e){}}",
+    "function emit(t){if(sent)return;if(typeof t==='string'){t=t.trim().replace(/^\"|\"$/g,'');if(t.length>=16&&t.indexOf(' ')===-1&&t!=='null'&&t!=='undefined'){sent=true;try{window.ipc.postMessage(t);}catch(e){}}}}",
+    "function scanStore(st){if(!st)return;try{",
+    "var direct=st.getItem('myPlexAccessToken');if(direct){emit(direct);return;}",
+    "for(var i=0;i<st.length;i++){var k=st.key(i)||'';var kl=k.toLowerCase();",
+    "if(kl.indexOf('plex')!==-1||kl.indexOf('token')!==-1||kl.indexOf('user')!==-1){",
+    "var v=st.getItem(k)||'';",
+    "if(v.indexOf('authToken')!==-1||v.indexOf('myPlexAccessToken')!==-1){try{var o=JSON.parse(v);if(o&&o.authToken){emit(o.authToken);return;}if(o&&o.myPlexAccessToken){emit(o.myPlexAccessToken);return;}if(o&&o.users&&o.users.length){for(var u=0;u<o.users.length;u++){if(o.users[u]&&o.users[u].authToken){emit(o.users[u].authToken);return;}}}}catch(e){}}",
     "}}",
     "}catch(e){}}",
-    "var origOpen=XMLHttpRequest.prototype.setRequestHeader;",
-    "if(origOpen){XMLHttpRequest.prototype.setRequestHeader=function(k,v){try{if(String(k).toLowerCase()==='x-plex-token'&&v)emit(String(v));}catch(e){}return origOpen.apply(this,arguments);};}",
-    "check();window.addEventListener('load',check);setInterval(check,900);})();"
+    "function check(){if(sent)return;scanStore(window.localStorage);scanStore(window.sessionStorage);}",
+    "var origSet=XMLHttpRequest.prototype.setRequestHeader;",
+    "if(origSet){XMLHttpRequest.prototype.setRequestHeader=function(k,v){try{if(String(k).toLowerCase()==='x-plex-token'&&v)emit(String(v));}catch(e){}return origSet.apply(this,arguments);};}",
+    "var origFetch=window.fetch;",
+    "if(origFetch){window.fetch=function(input,init){try{",
+    "var hdrs=init&&init.headers;",
+    "if(hdrs){if(typeof hdrs.get==='function'){var ft=hdrs.get('X-Plex-Token')||hdrs.get('x-plex-token');if(ft)emit(ft);}else if(Array.isArray(hdrs)){for(var j=0;j<hdrs.length;j++){if(String(hdrs[j][0]).toLowerCase()==='x-plex-token')emit(String(hdrs[j][1]));}}else{for(var hk in hdrs){if(hk.toLowerCase()==='x-plex-token')emit(String(hdrs[hk]));}}}",
+    "var url=(typeof input==='string')?input:(input&&input.url||'');",
+    "var m=url.match(/[?&]X-Plex-Token=([^&]+)/i);if(m&&m[1])emit(decodeURIComponent(m[1]));",
+    "}catch(e){}return origFetch.apply(this,arguments);};}",
+    "check();window.addEventListener('load',check);setInterval(check,850);})();"
 );
 
 /// Token-capture login window (Discord, ListenBrainz, Qobuz, TIDAL, Jellyfin, Plex): injects `script`

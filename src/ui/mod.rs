@@ -1791,6 +1791,9 @@ impl App {
             rechord: rechord_ui::ReChordState::load_from(&get, &data_dir),
         };
         app.request_liked(false);
+        if app.rechord.peq_cfg.enabled {
+            app.audio.set_parametric_eq(app.rechord.peq_cfg.clone());
+        }
         // The transitions multiplier, before the first frame styles its animation time.
         theme::set_motion(!app.reduce_motion);
         // A saved bundle re-asserts itself at launch, so a setting it came to own since

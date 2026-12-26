@@ -307,3 +307,56 @@ impl OutputModeBridge {
         }
     }
 }
+
+
+/// Encodes `ParametricEqConfig` into a compact ASCII persistence string (zero extra serde derives).
+pub fn encode_peq_config(cfg: &ParametricEqConfig) -> String {
+    let en = if cfg.enabled { "1" } else { "0" };
+    let hr = if cfg.intersample_headroom_3db { "1" } else { "0" };
+    let pre = if cfg.preamp_db.is_finite() { cfg.preamp_db.clamp(-18.0, 12.0) } else { 0.0 };
+    let mut bands_out = Vec::with_capacity(cfg.bands.len());
+    for b in &cfg.bands {
+        let ben = if b.enabled { "1" } else { "0" };
+        let ft = match b.filter {
+            ParametricFilterType::Peaking => "PK",
+            ParametricFilterType::LowShelf => "LS",
+            ParametricFilterType::HighShelf => "HS",
+            ParametricFilterType::LowPass => "LP",
+            ParametricFilterType::HighPass => "HP",
+        };
+        let f = if b.frequency_hz.is_finite() { b.frequency_hz.clamp(20.0, 20000.0) } else { 1000.0 };
+        let g = if b.gain_db.is_finite() { b.gain_db.clamp(-18.0, 18.0) } else { 0.0 };
+        let q = if b.q.is_finite() { b.q.clamp(0.1, 12.0) } else { 1.0 };
+        bands_out.push(format!("{ben}:{ft}:{f:.3}:{g:.3}:{q:.3}"));
+    }
+    format!("{en}|{pre:.3}|{hr}|{}", bands_out.join(";"))
+}
+
+/// Decodes a string written by `encode_peq_config()`, rejecting NaN/Inf and clamping values.
+pub fn decode_peq_config(raw: &str) -> Option<ParametricEqConfig> {
+    let mut parts = raw.splitn(4, '|');
+    let enabled = parts.next()? == "1";
+    let preamp_db = parts.next()?.parse::<f64>().ok().filter(|v| v.is_finite())?.clamp(-18.0, 12.0);
+    let intersample_headroom_3db = parts.next()? == "1";
+    let bands_raw = parts.next().unwrap_or("");
+    let mut bands = Vec::new();
+    for entry in bands_raw.split(';').filter(|s| !s.is_empty()) {
+        let mut fs = entry.split(':');
+        let b_en = fs.next()? == "1";
+        let filter = match fs.next()? {
+            "LS" => ParametricFilterType::LowShelf,
+            "HS" => ParametricFilterType::HighShelf,
+            "LP" => ParametricFilterType::LowPass,
+            "HP" => ParametricFilterType::HighPass,
+            _ => ParametricFilterType::Peaking,
+        };
+        let frequency_hz = fs.next()?.parse::<f64>().ok().filter(|v| v.is_finite())?.clamp(20.0, 20000.0);
+        let gain_db = fs.next()?.parse::<f64>().ok().filter(|v| v.is_finite())?.clamp(-18.0, 18.0);
+        let q = fs.next()?.parse::<f64>().ok().filter(|v| v.is_finite())?.clamp(0.1, 12.0);
+        bands.push(ParametricEqBand { enabled: b_en, filter, frequency_hz, gain_db, q });
+    }
+    if bands.is_empty() {
+        bands = ParametricEqConfig::default().bands;
+    }
+    Some(ParametricEqConfig { enabled, preamp_db, intersample_headroom_3db, bands })
+}
