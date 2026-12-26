@@ -147,6 +147,84 @@ pub fn spawn(site: Site, profile_dir: PathBuf, done: impl FnOnce(Outcome) + Send
     spawn_with_url(site, profile_dir, None, done);
 }
 
+/// Opens Plex's official OAuth PIN consent page inside a native WebView2 child window while
+/// polling `GET https://plex.tv/api/v2/pins/{pin_id}` in the background; closes the window and
+/// delivers the verified `authToken` immediately upon sign-in.
+pub fn spawn_plex_pin(
+    http: reqwest::Client,
+    profile_dir: PathBuf,
+    auth_url: String,
+    pin_id: u64,
+    pin_code: String,
+    done: impl FnOnce(Outcome) + Send + 'static,
+) {
+    std::thread::Builder::new()
+        .name("login-plex-pin".into())
+        .spawn(move || {
+            let child_res = std::env::current_exe().and_then(|exe| {
+                let mut cmd = std::process::Command::new(exe);
+                crate::proxy::pass_to(&mut cmd);
+                webkit_env(&mut cmd);
+                #[cfg(target_os = "linux")]
+                {
+                    cmd.env("WEBKIT_DISABLE_DMABUF_RENDERER", "1").env("WEBKIT_DISABLE_COMPOSITING_MODE", "1");
+                }
+                cmd.arg(Site::Plex.flag())
+                    .arg(&profile_dir)
+                    .arg(crate::i18n::current())
+                    .arg(&auth_url)
+                    .stdin(std::process::Stdio::null())
+                    .stdout(std::process::Stdio::piped())
+                    .stderr(std::process::Stdio::piped());
+                cmd.spawn()
+            });
+            let mut child = match child_res {
+                Ok(c) => c,
+                Err(e) => {
+                    done(Outcome::Failed(format!("could not start Plex sign-in window: {e}")));
+                    return;
+                }
+            };
+            if let Some(stderr) = child.stderr.take() {
+                log_stderr("plex sign-in window", stderr);
+            }
+            let rt = match tokio::runtime::Builder::new_current_thread().enable_all().build() {
+                Ok(r) => r,
+                Err(e) => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    done(Outcome::Failed(format!("could not start Plex PIN poller: {e}")));
+                    return;
+                }
+            };
+            let mut outcome = Outcome::Cancelled;
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(300);
+            loop {
+                if let Ok(Some(_)) = child.try_wait() {
+                    if let Ok(Some(tok)) = rt.block_on(crate::rechord_servers::plex_poll_pin(&http, pin_id, &pin_code)) {
+                        outcome = Outcome::Token(tok);
+                    }
+                    break;
+                }
+                if std::time::Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    outcome = Outcome::Failed("Plex sign-in timed out after 5 minutes.".to_owned());
+                    break;
+                }
+                if let Ok(Some(tok)) = rt.block_on(crate::rechord_servers::plex_poll_pin(&http, pin_id, &pin_code)) {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    outcome = Outcome::Token(tok);
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(1200));
+            }
+            done(outcome);
+        })
+        .expect("spawn plex pin login thread");
+}
+
 /// Show the sign-in window in a child process with an optional custom start URL (used by Jellyfin).
 pub fn spawn_with_url(site: Site, profile_dir: PathBuf, custom_url: Option<String>, done: impl FnOnce(Outcome) + Send + 'static) {
     std::thread::Builder::new()
@@ -402,7 +480,7 @@ fn run(site: Site, profile_dir: PathBuf, custom_url: Option<String>) -> anyhow::
         return run_token_window(site, profile_dir, JELLYFIN_TOKEN_SCRIPT, custom_url);
     }
     if matches!(site, Site::Plex) {
-        return run_token_window(site, profile_dir, PLEX_TOKEN_SCRIPT, None);
+        return run_token_window(site, profile_dir, PLEX_TOKEN_SCRIPT, custom_url);
     }
     let mut event_loop = EventLoopBuilder::<()>::with_user_event().build();
 

@@ -80,6 +80,23 @@ pub fn page(app: &mut App, ui: &mut Ui, now: f64) {
     if let Some(y) = super::dev_var("YTM_SCROLL").and_then(|v| v.parse::<f32>().ok()) {
         area = area.vertical_scroll_offset(y);
     }
+    let is_local_self_scroll = page == Page::LocalMusic
+        || (matches!(page, Page::Library(_)) && app.rechord.library_source == super::rechord_ui::LibrarySourceTab::Local);
+    if is_local_self_scroll {
+        let bar_clear = 92.0_f32;
+        let view_r = Rect::from_min_max(outer.min, pos2(outer.right(), (outer.bottom() - bar_clear).max(outer.top() + 220.0)));
+        let mut pui = ui.new_child(egui::UiBuilder::new().max_rect(view_r).layout(egui::Layout::top_down(egui::Align::Min)));
+        pui.set_clip_rect(view_r);
+        pui.set_max_width((view_r.width() - 16.0).max(0.0));
+        pui.add_space(18.0 * (1.0 - t));
+        match &page {
+            Page::LocalMusic => super::rechord_ui::local_music_page(app, &mut pui),
+            Page::Library(tab) => library(app, &mut pui, *tab, now),
+            _ => {}
+        }
+        selection_bar(app, ui.ctx(), &page, view_r);
+        return;
+    }
     let out = area.show(ui, |ui| {
         ui.set_max_width((ui.available_width() - 20.0).max(0.0));
         ui.add_space(18.0 * (1.0 - t));
@@ -3300,7 +3317,13 @@ fn settings_audio_output(app: &mut App, ui: &mut Ui) {
         } else {
             format!("{} (opens on playback)", live.device_name)
         };
-        setting_row(ui, "Active output", Some(&status_text), |_ui| {});
+        let fid = super::rechord_ui::assess_current_fidelity(app);
+        setting_row(ui, "Active output", Some(&status_text), |ui| {
+            let lbl = format!("{} · {}", fid.score, fid.grade);
+            if pill(ui, &lbl, Some(icon::SPARKLES), false).on_hover_text("Open Audio Pipeline signal path").clicked() {
+                app.rechord.show_audio_pipeline = true;
+            }
+        });
     });
 }
 
@@ -3329,7 +3352,7 @@ fn settings_tempo(app: &mut App, ui: &mut Ui) {
     let note = if jam { Some(tempo_in_jam()) } else if bp { Some(BIT_PERFECT_BYPASS) } else { None };
     settings_section(ui, "Playback speed", None, note, |ui| {
         ui.add_enabled_ui(!bp, |ui| {
-            setting_row(ui, "Playback speed", Some("Play songs faster or slower, also from a button in the player bar. Lyrics stay in time. Back to 1× each time BitChord starts."), |ui| {
+            setting_row(ui, "Playback speed", Some("Play songs faster or slower, also from a button in the player bar. Lyrics stay in time. Back to 1× each time ReChord starts."), |ui| {
                 toggle(ui, &mut app.tempo_on, "Playback speed");
             });
             ui.add_enabled_ui(app.tempo_on && !jam, |ui| {
@@ -4011,11 +4034,11 @@ fn settings_updates(app: &mut App, ui: &mut Ui) {
 /// engine, the UI, the jam sync, the installers — is ytm-rs's code, and the credit
 /// for that belongs with ytm-rs. The README's Acknowledgements has the whole list.
 fn settings_about(ui: &mut Ui) {
-    settings_section(ui, tr!("settings-about"), Some("v1.20.0 · Wave 12"), None, |ui| {
+    settings_section(ui, tr!("settings-about"), Some("v1.20.0 · Wave 13"), None, |ui| {
         setting_row(
             ui,
             "ReChord Desktop Build",
-            Some("v1.20.0 (Wave 12 Verified) · Full 19-Item Sweep: Live-Matched 7-Button Share Skin, White R-Wave Mark, Approved 1.18 Tonearm, 3-Layer Photo Speaker, Plex Cloud+XML+Loopback Discovery, UTF-8 Qobuz Safe, PEQ/DSD Persistence, Virtualized Server Lists & Zero Orphan i18n Failures"),
+            Some("v1.20.0 (Wave 13 Verified) · Android 1.32.5 5-Tier Audio Pipeline, Official Plex OAuth PIN + Registry Discovery, 3-Layer Photo & Simple Speaker (Live + Share), Unwrapped Continuous Tape Deck + Clean Masked Mechanism, Sharp 1.18 Tonearm, Zero Replay Corner Bleed & Single-Scroll Local Music A–Z Rail"),
             |_| {},
         );
         divider(ui);
@@ -5218,6 +5241,13 @@ pub(super) fn play_on_menu(app: &mut App, btn: &egui::Response, width: f32) {
                     app.lock_volume = !app.lock_volume;
                     app.set_lock_volume();
                 }
+            }
+            super::nowplaying::menu_divider(ui);
+            let fid = super::rechord_ui::assess_current_fidelity(app);
+            let pipe_lbl = format!("Audio Pipeline ({}/100 · {})", fid.score, fid.grade);
+            if option_row_marked(ui, &pipe_lbl, Some(theme::icon::SPARKLES), false).clicked() {
+                app.rechord.show_audio_pipeline = true;
+                ui.close();
             }
             // The paired phones this computer can hand its music to (Mochy Link).
             let link = app.connect.link.state();

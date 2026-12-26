@@ -320,6 +320,46 @@ pub fn your_listening_experience_page(app: &mut App, ui: &mut Ui) {
 
 /// Interactive 11-Slide Replay Story Deck Modal (`REPLAY '26` / `'27`) with progress segments,
 /// floating particles, keyboard & click navigation, 1080×1920 PNG Share export, and Replay Mix CTA!
+fn replay_rounded_gradient_tex(ctx: &egui::Context, top_col: Color32, bot_col: Color32, radius_frac_w: f32) -> egui::TextureHandle {
+    let key = egui::Id::new((
+        "rechord-replay-bg-v13",
+        top_col.r() / 4,
+        top_col.g() / 4,
+        top_col.b() / 4,
+        (radius_frac_w * 200.0) as u32,
+    ));
+    if let Some(tex) = ctx.data(|d| d.get_temp::<egui::TextureHandle>(key)) {
+        return tex;
+    }
+    let (w, h) = (180usize, 320usize);
+    let r = (radius_frac_w * w as f32).clamp(6.0, 26.0);
+    let mut pixels = vec![0u8; w * h * 4];
+    for py in 0..h {
+        let fy = py as f32 + 0.5;
+        let t = (py as f32 / (h - 1) as f32).clamp(0.0, 1.0);
+        let top_mix = (1.0 - t) * 0.58;
+        let cr = (bot_col.r() as f32 * (1.0 - top_mix) + top_col.r() as f32 * top_mix).clamp(0.0, 255.0) as u8;
+        let cg = (bot_col.g() as f32 * (1.0 - top_mix) + top_col.g() as f32 * top_mix).clamp(0.0, 255.0) as u8;
+        let cb = (bot_col.b() as f32 * (1.0 - top_mix) + top_col.b() as f32 * top_mix).clamp(0.0, 255.0) as u8;
+        for px in 0..w {
+            let fx = px as f32 + 0.5;
+            let qx = (fx - w as f32 * 0.5).abs() - (w as f32 * 0.5 - r);
+            let qy = (fy - h as f32 * 0.5).abs() - (h as f32 * 0.5 - r);
+            let sdf = (qx.max(0.0).powi(2) + qy.max(0.0).powi(2)).sqrt() + qx.max(qy).min(0.0) - r;
+            let cov = (0.5 - sdf).clamp(0.0, 1.0);
+            let i = (py * w + px) * 4;
+            pixels[i] = cr;
+            pixels[i + 1] = cg;
+            pixels[i + 2] = cb;
+            pixels[i + 3] = (cov * 255.0) as u8;
+        }
+    }
+    let ci = egui::ColorImage::from_rgba_unmultiplied([w, h], &pixels);
+    let tex = ctx.load_texture(format!("replay_bg_{}_{}_{}", top_col.r(), top_col.g(), top_col.b()), ci, egui::TextureOptions::LINEAR);
+    ctx.data_mut(|d| d.insert_temp(key, tex.clone()));
+    tex
+}
+
 pub fn show_replay_story_modal(app: &mut App, ctx: &egui::Context) {
     if !app.rechord.replay_story_open {
         return;
@@ -382,7 +422,6 @@ pub fn show_replay_story_modal(app: &mut App, ctx: &egui::Context) {
             let stage_w = (stage_h * (9.0 / 16.0)).clamp(340.0, 585.0).min(screen.width() - 32.0);
             let stage = Rect::from_center_size(screen.center(), vec2(stage_w, stage_h));
 
-            // Clipped stage painter so NO text or particle can ever paint past the card border!
             let sp = ui.painter_at(stage);
             let hue_shift = (slide as f32 * 0.14).sin() * 28.0;
             let top_col = Color32::from_rgb(
@@ -391,13 +430,14 @@ pub fn show_replay_story_modal(app: &mut App, ctx: &egui::Context) {
                 ((accent.b() as f32 * 0.56 + 38.0 - hue_shift).clamp(26.0, 230.0)) as u8,
             );
             let bot_col = Color32::from_rgb(13, 16, 24);
-            sp.rect_filled(stage, CornerRadius::same(22), bot_col);
-            super::shell::vgradient(&sp, stage.shrink(1.0), theme::with_alpha(top_col, 0.58), theme::with_alpha(bot_col, 0.96));
+            let bg_tex = replay_rounded_gradient_tex(ctx, top_col, bot_col, 22.0 / stage.width().max(1.0));
+            sp.image(bg_tex.id(), stage, Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0)), Color32::WHITE);
             for k in 0..8 {
                 let phase = now as f32 * 0.35 + k as f32 * 1.1;
-                let px = stage.left() + stage.width() * (0.12 + 0.76 * ((phase * 0.6 + k as f32).sin() * 0.5 + 0.5));
-                let py = stage.top() + stage.height() * (0.14 + 0.72 * ((phase * 0.4 + k as f32 * 1.7).cos() * 0.5 + 0.5));
-                sp.circle_filled(pos2(px, py), 18.0 + (k % 3) as f32 * 10.0, theme::with_alpha(accent, 0.12));
+                let rad = 18.0 + (k % 3) as f32 * 10.0;
+                let px = stage.left() + (rad + 24.0) + (stage.width() - (rad + 24.0) * 2.0).max(1.0) * ((phase * 0.6 + k as f32).sin() * 0.5 + 0.5);
+                let py = stage.top() + (rad + 28.0) + (stage.height() - (rad + 28.0) * 2.0).max(1.0) * ((phase * 0.4 + k as f32 * 1.7).cos() * 0.5 + 0.5);
+                sp.circle_filled(pos2(px, py), rad, theme::with_alpha(accent, 0.12));
             }
             sp.rect_stroke(stage, CornerRadius::same(22), Stroke::new(1.2, Color32::from_white_alpha(58)), StrokeKind::Inside);
 
@@ -636,7 +676,8 @@ pub fn show_replay_story_modal(app: &mut App, ctx: &egui::Context) {
 /// Renders Search in **Local Music** or **Add-ons (Qobuz · TIDAL · Deezer)** inside `pages::search()` (#20).
 pub fn search_extra_body(app: &mut App, ui: &mut Ui, q: &str) {
     // Poll completed async add-on search & download results
-    if let Some((sq, report)) = app.rechord.addon_search_rx.lock().unwrap().take() {
+    let addon_search_res = app.rechord.addon_search_rx.lock().unwrap().take();
+    if let Some((sq, report)) = addon_search_res {
         app.rechord.addon_search_busy = false;
         app.rechord.addon_search_last_q = sq;
         app.rechord.addon_search_results = report.tracks;

@@ -196,6 +196,106 @@ pub async fn jellyfin_bind_from_capture(
     })
 }
 
+pub const PLEX_CLIENT_ID: &str = "rechord-desktop-v4";
+
+#[derive(Clone, Debug)]
+pub struct PlexPin {
+    pub id: u64,
+    pub code: String,
+    pub auth_url: String,
+}
+
+/// Starts Plex's official first-party OAuth PIN flow (`POST https://plex.tv/api/v2/pins?strong=true`).
+pub async fn plex_start_pin(http: &reqwest::Client) -> Result<PlexPin, String> {
+    let resp = http
+        .post("https://plex.tv/api/v2/pins?strong=true")
+        .timeout(Duration::from_secs(12))
+        .header("User-Agent", BROWSER_UA)
+        .header("Accept", "application/json")
+        .header("X-Plex-Product", "ReChord")
+        .header("X-Plex-Version", "1.20.0")
+        .header("X-Plex-Client-Identifier", PLEX_CLIENT_ID)
+        .header("X-Plex-Platform", "Windows")
+        .header("X-Plex-Device", "PC")
+        .header("X-Plex-Device-Name", "ReChord Desktop")
+        .send()
+        .await
+        .map_err(|e| format!("Could not reach plex.tv to start sign-in: {e}"))?;
+    if !resp.status().is_success() {
+        return Err(format!("Plex OAuth PIN request failed (HTTP {}).", resp.status().as_u16()));
+    }
+    let val: Value = resp.json().await.map_err(|e| format!("Invalid Plex PIN JSON: {e}"))?;
+    let id = val.get("id").and_then(|v| v.as_u64()).ok_or_else(|| "Plex PIN response missing id.".to_owned())?;
+    let code = val
+        .get("code")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| "Plex PIN response missing code.".to_owned())?
+        .to_owned();
+    let auth_url = format!(
+        "https://app.plex.tv/auth#?clientID={}&code={}&context%5Bdevice%5D%5Bproduct%5D=ReChord",
+        encode_q(PLEX_CLIENT_ID),
+        encode_q(&code),
+    );
+    Ok(PlexPin { id, code, auth_url })
+}
+
+/// Polls Plex's OAuth PIN endpoint (`GET https://plex.tv/api/v2/pins/{id}?code={code}`).
+pub async fn plex_poll_pin(http: &reqwest::Client, pin_id: u64, pin_code: &str) -> Result<Option<String>, String> {
+    let url = format!("https://plex.tv/api/v2/pins/{pin_id}?code={}", encode_q(pin_code));
+    let resp = http
+        .get(&url)
+        .timeout(Duration::from_secs(10))
+        .header("User-Agent", BROWSER_UA)
+        .header("Accept", "application/json")
+        .header("X-Plex-Product", "ReChord")
+        .header("X-Plex-Client-Identifier", PLEX_CLIENT_ID)
+        .send()
+        .await
+        .map_err(|e| format!("Plex PIN poll error: {e}"))?;
+    if !resp.status().is_success() {
+        return Ok(None);
+    }
+    let val: Value = resp.json().await.map_err(|e| format!("Invalid Plex PIN poll JSON: {e}"))?;
+    let tok = val
+        .get("authToken")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+    Ok(tok)
+}
+
+#[cfg(windows)]
+fn read_windows_local_plex_token() -> Option<String> {
+    use windows::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_SZ, RegGetValueW};
+    use windows::core::w;
+    let mut buf = [0u16; 256];
+    let mut len = (buf.len() * 2) as u32;
+    let ok = unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            w!(r"Software\Plex, Inc.\Plex Media Server"),
+            w!("PlexOnlineToken"),
+            RRF_RT_REG_SZ,
+            None,
+            Some(buf.as_mut_ptr().cast()),
+            Some(&mut len),
+        )
+    };
+    if ok.is_err() || len < 4 {
+        return None;
+    }
+    let words = (len as usize / 2).saturating_sub(1).min(buf.len());
+    let s = String::from_utf16_lossy(&buf[..words]).trim().to_owned();
+    (!s.is_empty()).then_some(s)
+}
+
+#[cfg(not(windows))]
+fn read_windows_local_plex_token() -> Option<String> {
+    None
+}
+
 fn xml_attr<'a>(tag: &'a str, key: &str) -> Option<&'a str> {
     let needle = format!("{key}=\"");
     let start = tag.find(&needle)? + needle.len();
@@ -239,18 +339,16 @@ fn append_plex_token(url: &str, token: &str) -> String {
     format!("{url}{sep}X-Plex-Token={}", encode_q(tok))
 }
 
-async fn probe_plex_direct(http: &reqwest::Client, base: &str, tok: &str) -> Result<Option<PlexVaultSession>, Option<u16>> {
+async fn probe_plex_direct(http: &reqwest::Client, base: &str, tokens: &[String]) -> Result<Option<PlexVaultSession>, Option<u16>> {
     let mut last_status = None;
-    let attempts: [&str; 2] = [tok, ""];
-    let count = if tok.is_empty() { 1 } else { 2 };
-    for t in &attempts[..count] {
+    for t in tokens {
         let mut req = http
             .get(format!("{base}/library/sections"))
             .timeout(Duration::from_secs(4))
             .header("User-Agent", BROWSER_UA)
             .header("Accept", "application/json");
         if !t.is_empty() {
-            req = req.header("X-Plex-Token", *t);
+            req = req.header("X-Plex-Token", t.as_str());
         }
         match req.send().await {
             Ok(r) if r.status().is_success() => {
@@ -260,7 +358,7 @@ async fn probe_plex_direct(http: &reqwest::Client, base: &str, tok: &str) -> Res
                     .header("User-Agent", BROWSER_UA)
                     .header("Accept", "application/json");
                 if !t.is_empty() {
-                    name_req = name_req.header("X-Plex-Token", *t);
+                    name_req = name_req.header("X-Plex-Token", t.as_str());
                 }
                 let srv_name = match name_req.send().await {
                     Ok(nr) if nr.status().is_success() => nr
@@ -273,7 +371,7 @@ async fn probe_plex_direct(http: &reqwest::Client, base: &str, tok: &str) -> Res
                 };
                 return Ok(Some(PlexVaultSession {
                     server_url: base.to_owned(),
-                    token: (*t).to_owned(),
+                    token: t.clone(),
                     server_name: srv_name,
                 }));
             }
@@ -369,9 +467,16 @@ pub async fn plex_discover_and_bind(
         }
     }
 
+    let mut local_tokens: Vec<String> = vec![tok.to_owned()];
+    if let Some(reg_tok) = read_windows_local_plex_token()
+        && !local_tokens.contains(&reg_tok)
+    {
+        local_tokens.push(reg_tok);
+    }
+    local_tokens.push(String::new());
     let mut local_status = None;
     for local_url in ["http://127.0.0.1:32400", "http://localhost:32400"] {
-        match probe_plex_direct(http, local_url, tok).await {
+        match probe_plex_direct(http, local_url, &local_tokens).await {
             Ok(Some(sess)) => return Ok(sess),
             Err(st) if st.is_some() => local_status = st,
             _ => {}

@@ -42,9 +42,9 @@ pub enum LibrarySourceTab {
 
 pub const VINYL_FINISH_NAMES: [&str; 16] = [
     "Plain", "Translucent", "Smoked", "Marbled",
-    "Swirl", "Galaxy", "Splatter", "Color-in-Color",
-    "Picture Disc", "Glow", "Metallic", "Gold",
-    "Platinum", "Split", "Tri-Color", "Rainbow",
+    "Swirl", "Galaxy", "Splatter", "Split",
+    "Color-in-color", "Shimmer", "Metallic", "Glitter",
+    "Picture disc", "Pinwheel", "Tri-Color", "Gold Record",
 ];
 
 pub const SPEAKER_FINISH_NAMES: [&str; 3] = ["Paper", "Woven", "Aluminum"];
@@ -139,6 +139,7 @@ pub struct ReChordState {
     pub karaoke_stage_mode: bool,
     pub show_customize_modal: bool,
     pub show_share_clip_modal: bool,
+    pub show_audio_pipeline: bool,
     pub share_start_secs: f32,
     pub share_status: Arc<Mutex<Option<Result<PathBuf, String>>>>,
     pub share_busy: bool,
@@ -238,6 +239,7 @@ impl Default for ReChordState {
             karaoke_stage_mode: false,
             show_customize_modal: false,
             show_share_clip_modal: false,
+            show_audio_pipeline: false,
             share_start_secs: 30.0,
             share_status: Arc::new(Mutex::new(None)),
             share_busy: false,
@@ -751,6 +753,12 @@ pub fn local_music_body(app: &mut App, ui: &mut Ui) {
                 return;
             }
 
+            let grp_h = (ui.available_height() - 6.0).max(200.0);
+            egui::ScrollArea::vertical()
+                .id_salt(("rechord-local-groups-scroll", sec as u8))
+                .max_height(grp_h)
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
             if sec == LocalLibrarySection::Albums {
                 // Album grid with Sleeved Vinyl Record option (#9)!
                 let sleeve_on = app.rechord.face_config.unfolding_vinyl_sleeves;
@@ -815,6 +823,7 @@ pub fn local_music_body(app: &mut App, ui: &mut Ui) {
                     ui.add_space(4.0);
                 }
             }
+            });
         }
     }
 }
@@ -837,17 +846,18 @@ fn render_local_track_rows(app: &mut App, ui: &mut Ui, list: &[&crate::local::Lo
 
     let rail_w = if show_alpha { 26.0 } else { 0.0 };
     let avail = ui.available_rect_before_wrap();
-    let list_h = avail.height().max(420.0);
+    let list_h = (avail.height() - 6.0).max(200.0);
     let list_w = (avail.width() - rail_w - if show_alpha { 6.0 } else { 0.0 }).max(240.0);
     let (stage_rect, _) = ui.allocate_exact_size(vec2(avail.width(), list_h), Sense::hover());
 
-    // 1. Right-side v1.18 interactive vertical alphabet letter guide (`A..Z É あ 漢 한 #`)
+    // 1. Right-side interactive vertical alphabet letter guide (`A..Z É あ 漢 한 #`) —
+    //    scales smoothly to fit ALL 31 characters inside `list_h` at any window size!
     if show_alpha {
         let rail_r = Rect::from_min_size(pos2(stage_rect.right() - rail_w, stage_rect.top()), vec2(rail_w, list_h));
         let rail_resp = ui
             .interact(rail_r, egui::Id::new("rechord-local-alpha-rail"), Sense::click_and_drag())
             .on_hover_cursor(egui::CursorIcon::PointingHand);
-        let step_h = (list_h / ALPHA_BUCKETS.len() as f32).max(12.0);
+        let step_h = (list_h / ALPHA_BUCKETS.len() as f32).max(6.5);
         let accent = app.accent_color();
         if (rail_resp.clicked() || rail_resp.dragged())
             && let Some(ptr) = rail_resp.interact_pointer_pos()
@@ -883,7 +893,7 @@ fn render_local_track_rows(app: &mut App, ui: &mut Ui, list: &[&crate::local::Lo
                 pos2(rail_r.center().x, cy),
                 Align2::CENTER_CENTER,
                 lbl,
-                theme::semibold((step_h * 0.62).clamp(9.5, 12.5)),
+                theme::semibold((step_h * 0.72).clamp(7.5, 12.0)),
                 col,
             );
         }
@@ -1170,8 +1180,10 @@ pub fn modals(app: &mut App, ctx: &egui::Context) {
         }
     }
 
+    poll_media_server_auth(app, ctx);
     super::rechord_faces::show_appearance_modal(app, ctx);
     super::rechord_replay::show_replay_story_modal(app, ctx);
+    show_audio_pipeline_modal(app, ctx);
 
     // Unified Foreground Share Clip modal — NEVER drops behind Now Playing (`Order::Middle`) and
     // NEVER gets stuck open hiding the 8-button side rail!
@@ -1586,8 +1598,7 @@ pub fn native_addons_settings(app: &mut App, ui: &mut Ui) {
     );
 }
 
-/// Settings › Music sources: Native WebView2 Jellyfin & Plex Media Server Sign-In (matching Qobuz/TIDAL/Deezer!).
-pub fn media_servers_settings(app: &mut App, ui: &mut Ui) {
+fn poll_media_server_auth(app: &mut App, ctx: &egui::Context) {
     let jf_outcome = app.rechord.jf_login_rx.lock().unwrap().take();
     if let Some(outcome) = jf_outcome {
         match outcome {
@@ -1595,11 +1606,11 @@ pub fn media_servers_settings(app: &mut App, ui: &mut Ui) {
                 let http = app.backend.http();
                 let fallback = app.rechord.jf_url_input.clone();
                 let slot = app.rechord.jf_auth_rx.clone();
-                let ctx = ui.ctx().clone();
+                let ctx_c = ctx.clone();
                 app.backend.spawn(async move {
                     let res = crate::rechord_servers::jellyfin_bind_from_capture(&http, &payload, &fallback).await;
                     *slot.lock().unwrap() = Some(res);
-                    ctx.request_repaint();
+                    ctx_c.request_repaint();
                 });
             }
             crate::login::Outcome::Cancelled => app.rechord.jf_busy = false,
@@ -1616,11 +1627,11 @@ pub fn media_servers_settings(app: &mut App, ui: &mut Ui) {
             crate::login::Outcome::Token(token) => {
                 let http = app.backend.http();
                 let slot = app.rechord.plex_auth_rx.clone();
-                let ctx = ui.ctx().clone();
+                let ctx_c = ctx.clone();
                 app.backend.spawn(async move {
                     let res = crate::rechord_servers::plex_discover_and_bind(&http, &token).await;
                     *slot.lock().unwrap() = Some(res);
-                    ctx.request_repaint();
+                    ctx_c.request_repaint();
                 });
             }
             crate::login::Outcome::Cancelled => app.rechord.plex_busy = false,
@@ -1661,6 +1672,10 @@ pub fn media_servers_settings(app: &mut App, ui: &mut Ui) {
         app.rechord.plex_notice = msg.clone();
         app.toast(msg);
     }
+}
+
+/// Settings › Music sources: Native WebView2 Jellyfin & Official Plex OAuth PIN Sign-In.
+pub fn media_servers_settings(app: &mut App, ui: &mut Ui) {
 
     pages::settings_section(
         ui,
@@ -1752,12 +1767,26 @@ pub fn media_servers_settings(app: &mut App, ui: &mut Ui) {
                 } else if widgets::pill(ui, "Sign in", None, true).clicked() {
                     app.rechord.plex_busy = true;
                     app.rechord.plex_notice.clear();
+                    let http = app.backend.http();
                     let prof = app.backend.data_dir().join("login-profiles").join("plex");
                     let slot = app.rechord.plex_login_rx.clone();
                     let ctx = ui.ctx().clone();
-                    crate::login::spawn(crate::login::Site::Plex, prof, move |outcome| {
-                        *slot.lock().unwrap() = Some(outcome);
-                        ctx.request_repaint();
+                    app.backend.spawn(async move {
+                        match crate::rechord_servers::plex_start_pin(&http).await {
+                            Ok(pin) => {
+                                let http_poll = http.clone();
+                                let slot_c = slot.clone();
+                                let ctx_c = ctx.clone();
+                                crate::login::spawn_plex_pin(http_poll, prof, pin.auth_url, pin.id, pin.code, move |outcome| {
+                                    *slot_c.lock().unwrap() = Some(outcome);
+                                    ctx_c.request_repaint();
+                                });
+                            }
+                            Err(e) => {
+                                *slot.lock().unwrap() = Some(crate::login::Outcome::Failed(e));
+                                ctx.request_repaint();
+                            }
+                        }
                     });
                 }
             });
@@ -1923,7 +1952,8 @@ fn trigger_server_library_refresh(app: &mut App, ctx: &egui::Context, is_jellyfi
 
 /// Renders Jellyfin & Plex Search tab results inside `pages::search()`.
 pub fn server_search_body(app: &mut App, ui: &mut Ui, query: &str) {
-    if let Some((sq, items)) = app.rechord.server_search_rx.lock().unwrap().take() {
+    let srv_res = app.rechord.server_search_rx.lock().unwrap().take();
+    if let Some((sq, items)) = srv_res {
         app.rechord.server_search_busy = false;
         app.rechord.server_search_last_q = sq;
         app.rechord.server_search_results = items;
@@ -2086,5 +2116,366 @@ pub fn parametric_eq_settings_inner(app: &mut App, ui: &mut Ui) {
     }
     if dirty {
         app.audio.set_parametric_eq(app.rechord.peq_cfg.clone());
+    }
+}
+
+
+/// Computes the live 5-tier Android 1.32.5 ReChord Audio Fidelity assessment for the active playback chain.
+pub fn assess_current_fidelity(app: &App) -> crate::rechord_fidelity::FidelityAssessment {
+    use crate::rechord_fidelity::{FidelityInputs, assess};
+
+    let live = app.audio.active_output();
+    let stats = app.stream_stats.as_ref().filter(|(g, _)| *g == app.generation).map(|(_, s)| s);
+    let local_meta = app.current().and_then(|t| crate::local::meta_for(&t.id));
+    let is_dsd = local_meta.as_ref().is_some_and(|m| matches!(m.format_ext.as_str(), "DSF" | "DFF" | "DSD"));
+    let src_rate = stats
+        .map(|s| s.sample_rate)
+        .filter(|&r| r > 0)
+        .or_else(|| local_meta.as_ref().map(|m| m.sample_rate).filter(|&r| r > 0));
+    let src_bits = stats
+        .and_then(|s| s.bit_depth)
+        .or_else(|| local_meta.as_ref().and_then(|m| m.bit_depth.map(u32::from)));
+    let out_rate = (live.sample_rate > 0).then_some(live.sample_rate);
+    let out_bits = crate::rechord_fidelity::parse_bits_from_format_label(&live.format_label);
+
+    let eq_active = app.eq_on && app.eq_gains.iter().any(|g| g.abs() > 0.05);
+    let peq_active = app.rechord.peq_cfg.enabled && app.rechord.peq_cfg.bands.iter().any(|b| b.enabled);
+    let norm_active = app.normalize != crate::audio::Normalize::Off;
+    let tempo_active = app.tempo_on && (app.speed - 1.0).abs() > 0.01;
+    let reverb_active = app.reverb > 0;
+    let vol_now = super::shell::volume_now(app);
+
+    let inputs = FidelityInputs {
+        output_mode: live.mode,
+        device_name: if live.device_name.is_empty() {
+            app.destination_name.clone()
+        } else {
+            live.device_name.clone()
+        },
+        remote: live.remote || app.destination.is_remote(),
+        bit_perfect_requested: app.bit_perfect,
+        bit_perfect_active: app.audio.status.bit_perfect() || live.bit_perfect,
+        bit_perfect_block: live.bit_perfect_block.clone(),
+        fallback_reason: live.fallback_reason.clone(),
+        lock_volume_100: app.lock_volume,
+        volume_01: vol_now,
+        source_rate_hz: src_rate,
+        output_rate_hz: out_rate,
+        source_bits: src_bits,
+        output_bits: out_bits,
+        is_dsd,
+        dsd_mode: app.rechord.dsd_mode,
+        eq_active,
+        peq_active,
+        normalize_active: norm_active,
+        tempo_active,
+        reverb_active,
+        format_label: live.format_label.clone(),
+    };
+    assess(&inputs)
+}
+
+fn paint_fidelity_ring(p: &egui::Painter, center: Pos2, radius: f32, score: u32, ring_col: Color32) {
+    let start_deg = 135.0_f32;
+    let sweep_deg = 270.0_f32;
+    let steps = 48usize;
+    let stroke_w = (radius * 0.14).clamp(4.0, 7.0);
+
+    let mut bg_pts = Vec::with_capacity(steps + 1);
+    for i in 0..=steps {
+        let a = (start_deg + sweep_deg * (i as f32 / steps as f32)).to_radians();
+        bg_pts.push(center + vec2(a.cos(), a.sin()) * radius);
+    }
+    p.add(egui::Shape::line(bg_pts, Stroke::new(stroke_w, Color32::from_white_alpha(28))));
+
+    let frac = (score.min(100) as f32) / 100.0;
+    let active_steps = ((steps as f32 * frac).round() as usize).max(1);
+    let mut fg_pts = Vec::with_capacity(active_steps + 1);
+    for i in 0..=active_steps {
+        let a = (start_deg + sweep_deg * frac * (i as f32 / active_steps as f32)).to_radians();
+        fg_pts.push(center + vec2(a.cos(), a.sin()) * radius);
+    }
+    p.add(egui::Shape::line(fg_pts, Stroke::new(stroke_w, ring_col)));
+
+    p.text(
+        pos2(center.x, center.y - 5.0),
+        Align2::CENTER_CENTER,
+        score.to_string(),
+        theme::bold((radius * 0.62).clamp(18.0, 26.0)),
+        Color32::WHITE,
+    );
+    p.text(
+        pos2(center.x, center.y + radius * 0.36),
+        Align2::CENTER_CENTER,
+        "/ 100",
+        theme::regular((radius * 0.28).clamp(9.5, 12.0)),
+        theme::text_dim(),
+    );
+}
+
+fn show_audio_pipeline_modal(app: &mut App, ctx: &egui::Context) {
+    if !app.rechord.show_audio_pipeline {
+        return;
+    }
+    if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+        app.rechord.show_audio_pipeline = false;
+        return;
+    }
+
+    let assess = assess_current_fidelity(app);
+    let ring_col = assess.tier.ring_color();
+    let live = app.audio.active_output();
+    let stats = app.stream_stats.as_ref().filter(|(g, _)| *g == app.generation).map(|(_, s)| s.clone());
+    let cur_track = app.current().cloned();
+    let local_meta = cur_track.as_ref().and_then(|t| crate::local::meta_for(&t.id));
+
+    let source_name = cur_track
+        .as_ref()
+        .map(|t| {
+            if crate::local::is_local(&t.id) {
+                "Playing from Local Music"
+            } else if t.id.starts_with("addon:qobuz:") {
+                "Playing from Qobuz"
+            } else if t.id.starts_with("addon:tidal:") {
+                "Playing from TIDAL"
+            } else if t.id.starts_with("addon:deezer:") {
+                "Playing from Deezer"
+            } else if t.id.starts_with(crate::rechord_servers::JELLYFIN_PREFIX) {
+                "Playing from Jellyfin"
+            } else if t.id.starts_with(crate::rechord_servers::PLEX_PREFIX) {
+                "Playing from Plex"
+            } else {
+                "Playing from YouTube Music"
+            }
+        })
+        .unwrap_or("No active track");
+
+    let fmt_str = stats
+        .as_ref()
+        .map(|s| s.codec.clone())
+        .or_else(|| local_meta.as_ref().map(|m| m.format_ext.clone()))
+        .unwrap_or_else(|| "—".to_owned());
+    let src_bits = stats
+        .as_ref()
+        .and_then(|s| s.bit_depth)
+        .or_else(|| local_meta.as_ref().and_then(|m| m.bit_depth.map(u32::from)));
+    let src_rate = stats
+        .as_ref()
+        .map(|s| s.sample_rate)
+        .filter(|&r| r > 0)
+        .or_else(|| local_meta.as_ref().map(|m| m.sample_rate).filter(|&r| r > 0))
+        .unwrap_or(0);
+    let channels = stats.as_ref().map(|s| s.channels).filter(|&c| c > 0).unwrap_or(live.channels.max(2));
+    let ch_label = match channels {
+        1 => "Mono".to_owned(),
+        2 => "Stereo".to_owned(),
+        n => format!("{n} ch"),
+    };
+    let pcm_kbps = if let Some(b) = src_bits
+        && src_rate > 0
+    {
+        format!("{} kbps", (src_rate as u64 * b as u64 * channels as u64) / 1000)
+    } else if let Some(br) = stats.as_ref().and_then(|s| s.bitrate_kbps) {
+        format!("{br} kbps")
+    } else {
+        "—".to_owned()
+    };
+
+    let area_id = egui::Id::new("rechord_audio_pipeline_fg");
+    ctx.move_to_top(egui::LayerId::new(egui::Order::Foreground, area_id));
+    let mut close = false;
+    egui::Area::new(area_id)
+        .order(egui::Order::Foreground)
+        .fixed_pos(Pos2::ZERO)
+        .constrain(false)
+        .show(ctx, |ui| {
+            let screen = ctx.viewport_rect();
+            let card_w = 480.0_f32.min(screen.width() - 32.0);
+            let card_h = 640.0_f32.min(screen.height() - 40.0);
+            let card_rect = Rect::from_center_size(screen.center(), vec2(card_w, card_h));
+            let scrim = ui.allocate_rect(screen, Sense::click());
+            ui.painter().rect_filled(screen, 0.0, Color32::from_black_alpha(168));
+            if scrim.clicked() && scrim.interact_pointer_pos().is_none_or(|p| !card_rect.contains(p)) {
+                close = true;
+                return;
+            }
+            ui.painter().rect_filled(card_rect, CornerRadius::same(22), Color32::from_rgba_unmultiplied(22, 25, 34, 250));
+            ui.painter().rect_stroke(card_rect, CornerRadius::same(22), Stroke::new(1.1, Color32::from_white_alpha(46)), egui::StrokeKind::Inside);
+
+            let inner = card_rect.shrink(22.0);
+            let mut cui = ui.new_child(egui::UiBuilder::new().max_rect(inner).layout(egui::Layout::top_down(egui::Align::Min)));
+
+            cui.vertical_centered(|ui| {
+                ui.label(RichText::new("Audio Pipeline").font(theme::semibold(21.0)).color(Color32::WHITE));
+                ui.add_space(2.0);
+                ui.label(RichText::new("Live signal path, decoder to output").font(theme::regular(12.5)).color(theme::text_dim()));
+            });
+            cui.add_space(14.0);
+
+            let (fcard_r, _) = cui.allocate_exact_size(vec2(cui.available_width(), 126.0), Sense::hover());
+            cui.painter().rect_filled(fcard_r, CornerRadius::same(16), Color32::from_rgba_unmultiplied(32, 36, 48, 220));
+            cui.painter().rect_stroke(fcard_r, CornerRadius::same(16), Stroke::new(1.0, Color32::from_white_alpha(32)), egui::StrokeKind::Inside);
+
+            let ring_c = pos2(fcard_r.left() + 56.0, fcard_r.top() + 54.0);
+            paint_fidelity_ring(cui.painter(), ring_c, 36.0, assess.score, ring_col);
+
+            let tx = fcard_r.left() + 114.0;
+            cui.painter().text(pos2(tx, fcard_r.top() + 16.0), Align2::LEFT_TOP, "FIDELITY", theme::semibold(10.5), theme::text_dim());
+            cui.painter().text(pos2(tx, fcard_r.top() + 33.0), Align2::LEFT_TOP, assess.grade, theme::semibold(19.0), Color32::WHITE);
+
+            let bg_g = widgets::galley(&cui, &assess.badge, theme::semibold(11.5), ring_col, 240.0);
+            let pill_r = Rect::from_min_size(pos2(tx, fcard_r.top() + 62.0), vec2(bg_g.size().x + 20.0, 22.0));
+            cui.painter().rect_filled(pill_r, CornerRadius::same(11), assess.tier.badge_bg());
+            cui.painter().rect_stroke(pill_r, CornerRadius::same(11), Stroke::new(1.0, theme::with_alpha(ring_col, 0.55)), egui::StrokeKind::Inside);
+            cui.painter().galley(pos2(pill_r.left() + 10.0, pill_r.center().y - bg_g.size().y * 0.5), bg_g, ring_col);
+
+            widgets::text_at(
+                &cui,
+                pos2(fcard_r.left() + 16.0, fcard_r.bottom() - 24.0),
+                &assess.detail,
+                theme::regular(11.5),
+                theme::with_alpha(Color32::WHITE, 0.78),
+                fcard_r.width() - 32.0,
+            );
+
+            cui.add_space(12.0);
+
+            let scroll_h = (cui.available_height() - 48.0).max(120.0);
+            egui::ScrollArea::vertical()
+                .id_salt("rechord-pipeline-scroll")
+                .max_height(scroll_h)
+                .auto_shrink([false, false])
+                .show(&mut cui, |ui| {
+                    let draw_stage = |ui: &mut Ui, heading: &str, dot_col: Color32, rows: &[(&str, String)]| {
+                        let start_y = ui.cursor().top();
+                        let line_x = ui.cursor().left() + 12.0;
+                        ui.horizontal(|ui| {
+                            let (dr, _) = ui.allocate_exact_size(vec2(24.0, 20.0), Sense::hover());
+                            ui.painter().circle_stroke(dr.center(), 8.0, Stroke::new(1.8, dot_col));
+                            ui.painter().circle_filled(dr.center(), 3.8, dot_col);
+                            ui.add_space(4.0);
+                            ui.label(RichText::new(heading).font(theme::semibold(11.0)).color(theme::text_dim()));
+                        });
+                        ui.indent(egui::Id::new(("pipe-stage", heading)), |ui| {
+                            for (k, v) in rows {
+                                ui.horizontal_wrapped(|ui| {
+                                    ui.label(RichText::new(format!("{k}:")).font(theme::semibold(12.5)).color(Color32::from_white_alpha(232)));
+                                    ui.label(RichText::new(v).font(theme::regular(12.5)).color(theme::text_dim()));
+                                });
+                            }
+                            ui.add_space(8.0);
+                        });
+                        let end_y = ui.cursor().top();
+                        ui.painter().line_segment(
+                            [pos2(line_x, start_y + 20.0), pos2(line_x, end_y - 2.0)],
+                            Stroke::new(1.4, Color32::from_white_alpha(28)),
+                        );
+                    };
+
+                    draw_stage(
+                        ui,
+                        "TRACK INFO",
+                        Color32::from_white_alpha(225),
+                        &[
+                            ("Source", source_name.to_owned()),
+                            ("Format", fmt_str.clone()),
+                            ("Bit Depth", src_bits.map(|b| format!("{b}-bit")).unwrap_or_else(|| "—".into())),
+                            ("Sample Rate", crate::rechord_fidelity::format_rate_short(src_rate)),
+                            ("PCM Data Rate", pcm_kbps.clone()),
+                            ("Channels", ch_label.clone()),
+                        ],
+                    );
+
+                    let is_dsd = local_meta.as_ref().is_some_and(|m| matches!(m.format_ext.as_str(), "DSF" | "DFF" | "DSD"));
+                    let dec_name = if is_dsd {
+                        "ReChord DSD Polyphase FIR Decimator".to_owned()
+                    } else {
+                        format!("Symphonia ({fmt_str})")
+                    };
+                    let dec_fmt = if is_dsd {
+                        "32-bit Float PCM (64-bit FIR)".to_owned()
+                    } else if let Some(b) = src_bits {
+                        format!("{b}-bit PCM")
+                    } else {
+                        "32-bit Float PCM".to_owned()
+                    };
+                    draw_stage(
+                        ui,
+                        "DECODER",
+                        Color32::from_white_alpha(225),
+                        &[("Decoder Name", dec_name), ("Format", dec_fmt)],
+                    );
+
+                    let dsp_mode = if assess.dsp_bypassed {
+                        "Bypassed (100% Bit-Perfect Pass-Through)".to_owned()
+                    } else if assess.active_effects.is_empty() {
+                        "Flat / Effects Off".to_owned()
+                    } else {
+                        assess.active_effects.join(", ")
+                    };
+                    let headroom = if app.rechord.peq_cfg.enabled && !assess.dsp_bypassed {
+                        let hr = if app.rechord.peq_cfg.intersample_headroom_3db { -3.0 } else { 0.0 };
+                        format!("{:+.1} dB", app.rechord.peq_cfg.preamp_db + hr)
+                    } else {
+                        "+0.0 dB".to_owned()
+                    };
+                    let dsp_col = if assess.dsp_bypassed || assess.active_effects.is_empty() {
+                        ring_col
+                    } else {
+                        crate::rechord_fidelity::FidelityRingTier::Amber.ring_color()
+                    };
+                    draw_stage(
+                        ui,
+                        "PARAMETRIC EQ & DSP",
+                        dsp_col,
+                        &[("Mode", dsp_mode), ("Headroom", headroom)],
+                    );
+
+                    let out_dev = if live.device_name.is_empty() {
+                        if app.destination_name.is_empty() { "System Default".to_owned() } else { app.destination_name.clone() }
+                    } else {
+                        live.device_name.clone()
+                    };
+                    let out_fmt = if live.sample_rate > 0 {
+                        format!(
+                            "{} · {}",
+                            crate::rechord_fidelity::format_rate_short(live.sample_rate),
+                            if live.format_label.is_empty() { "PCM" } else { &live.format_label }
+                        )
+                    } else {
+                        "Opens on playback".to_owned()
+                    };
+                    let vol_txt = if app.lock_volume && live.mode.is_exclusive() {
+                        "Locked at 100% (0 dB Unity Gain)".to_owned()
+                    } else {
+                        format!("{}%", (super::shell::volume_now(app) * 100.0).round() as u32)
+                    };
+                    let mut out_rows = vec![
+                        ("Transport", live.mode.label().to_owned()),
+                        ("Device", out_dev),
+                        ("Hardware Format", out_fmt),
+                        ("Volume", vol_txt),
+                    ];
+                    if !assess.deductions.is_empty() {
+                        let ded = assess
+                            .deductions
+                            .iter()
+                            .map(|d| format!("{} (-{})", d.label, d.points))
+                            .collect::<Vec<_>>()
+                            .join(" · ");
+                        out_rows.push(("Deductions", ded));
+                    }
+                    draw_stage(ui, "AUDIO OUTPUT", ring_col, &out_rows);
+                });
+
+            cui.add_space(10.0);
+            cui.vertical_centered(|ui| {
+                if widgets::pill(ui, "Done", None, false).clicked() {
+                    close = true;
+                }
+            });
+        });
+    if close {
+        app.rechord.show_audio_pipeline = false;
     }
 }

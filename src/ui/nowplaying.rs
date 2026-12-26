@@ -1491,21 +1491,38 @@ fn cover_column(app: &mut App, ui: &mut Ui, col: Rect, track: &crate::model::Tra
         info_y + 46.0
     };
 
-    // Quality mark + ReChord aspect-ratio-locked format sticker (DSD / Hi-Res / Lossless)
+    // Quality mark + ReChord format sticker + clickable 5-tier Audio Pipeline fidelity badge
     let badge_w = audio_badge_width(ui, app, false);
     let local_stkr = crate::local::format_sticker(&track.id);
-    let stkr_w = if local_stkr.is_some() { 34.0 } else { 0.0 };
-    let total_mid_w = badge_w + stkr_w;
-    if total_mid_w > 0.0 {
-        let mut mx = x0 + (w - total_mid_w) / 2.0;
-        if let Some(stkr) = local_stkr {
-            let sr = Rect::from_center_size(pos2(mx + 14.0, badge_y + 9.0), vec2(26.0, 20.0));
-            super::rechord_ui::paint_format_sticker(ui, sr, stkr);
-            mx += stkr_w;
-        }
-        if badge_w > 0.0 {
-            audio_badge(app, ui, pos2(mx, badge_y), false);
-        }
+    let stkr_w = if local_stkr.is_some() { 32.0 } else { 0.0 };
+    let fid = super::rechord_ui::assess_current_fidelity(app);
+    let fid_col = fid.tier.ring_color();
+    let fid_txt = format!("{}/100 ({})", fid.score, fid.grade);
+    let fid_g = widgets::galley(ui, &fid_txt, theme::semibold(11.0), fid_col, 190.0);
+    let fid_w = fid_g.size().x + 14.0;
+    let gap_b = if badge_w > 0.0 { 6.0 } else { 0.0 };
+    let total_mid_w = stkr_w + badge_w + gap_b + fid_w;
+    let mut mx = x0 + (w - total_mid_w) / 2.0;
+    if let Some(stkr) = local_stkr {
+        let sr = Rect::from_center_size(pos2(mx + 14.0, badge_y + 9.0), vec2(26.0, 20.0));
+        super::rechord_ui::paint_format_sticker(ui, sr, stkr);
+        mx += stkr_w;
+    }
+    if badge_w > 0.0 {
+        audio_badge(app, ui, pos2(mx, badge_y), false);
+        mx += badge_w + gap_b;
+    }
+    let fid_r = Rect::from_min_size(pos2(mx, badge_y - 1.0), vec2(fid_w, 20.0));
+    let fid_resp = ui
+        .interact(fid_r, ui.scope_id().with("np-audio-pipeline-pill"), Sense::click())
+        .on_hover_text(format!("Audio Pipeline · {} · Click for live signal path", fid.detail))
+        .on_hover_cursor(egui::CursorIcon::PointingHand);
+    if fid_resp.hovered() {
+        ui.painter().rect_filled(fid_r, egui::CornerRadius::same(10), fid.tier.badge_bg());
+    }
+    ui.painter().galley(pos2(fid_r.left() + 7.0, fid_r.center().y - fid_g.size().y * 0.5), fid_g, fid_col);
+    if fid_resp.clicked() {
+        app.rechord.show_audio_pipeline = true;
     }
 
     // Unified v1.18 fullscreen lower dock for ALL 4 faces (transport lives on the proportionally

@@ -1,4 +1,4 @@
-﻿- `cargo build --release --locked`: success (8m 22s). Release artifact: `ReChord-PC-v1.20.exe` (71,634,944 bytes, SHA-256 `cb91fd60be381702ba9e932ba5ddc97e30d4a3854af9c4ca0e04729be2d67381`; not committed, `*.exe` gitignored). `ReChord-PC-v1.19.exe`, `ReChord-PC-v1.18.exe`, `ReChord-PC-v1.17.exe` and `ReChord-PC-v1.16.exe` retained.
+﻿- `cargo build --release --locked`: success (8m 22s). Release artifact: `ReChord-PC-v1.20.exe` (71,767,040 bytes, SHA-256 `ba89fe1f080ee773584c22eb41f356ea83232283ac312d60fcc8873c20231b66`; not committed, `*.exe` gitignored). `ReChord-PC-v1.19.exe`, `ReChord-PC-v1.18.exe`, `ReChord-PC-v1.17.exe` and `ReChord-PC-v1.16.exe` retained.
 - **End task:** pruned `target/debug` and `target/tmp`; `target/release` retained (live build generation only); `target` now holds `release`, `.rustc_info.json`, `CACHEDIR.TAG`.
 
 ## ReChord-Desktop-main folder merge (2026-12-25, v1.19 rebuild)
@@ -133,5 +133,5 @@ elease, .rustc_info.json, CACHEDIR.TAG.
 
 - Full-tree adoption of the `ReChord-Desktop-main/` folder (wave 8 + wave 9). Per the merge policy the sub's differing files were adopted wholesale: many `src/**`, `locales/**`, vendor, workflow, icon and doc files updated; new files added (e.g. `src/audio_cache.rs`, `src/heatmap.rs`, `src/mp3.rs`, `src/occluded.rs`, `src/playlist_export.rs`, `src/testlock.rs`, `src/trim.rs`, `src/transfer/sync.rs`, `src/ui/lyrics_ask.rs`, `src/ui/mini/`, `src/ui/pointer_hide.rs`, `src/ui/settings_file.rs`, `src/ui/startup_tests.rs`, `src/ui/suggested.rs`, `.github/dependabot.yml`, `RECHORD_WAVE8_NOTES.md`, `RECHORD_WAVE9_NOTES.md`).
 - Exe files were removed from git tracking and from history; `.gitignore` now ignores `ReChord-PC-*.exe` and `ReChord-PC-*_bak.exe`.
-- Rebuild: `cargo build --release --locked`: success (8m 55s). Release artifact: `ReChord-PC-v1.20.exe` (71,634,944 bytes, SHA-256 `cb91fd60be381702ba9e932ba5ddc97e30d4a3854af9c4ca0e04729be2d67381`), byte-identical to `target/release/bitchord.exe`.
+- Rebuild: `cargo build --release --locked`: success (8m 55s). Release artifact: `ReChord-PC-v1.20.exe` (71,767,040 bytes, SHA-256 `ba89fe1f080ee773584c22eb41f356ea83232283ac312d60fcc8873c20231b66`), byte-identical to `target/release/bitchord.exe`.
 - **End task:** pruned `target/debug` and `target/tmp`; `target/release` retained; `target` now holds `release`, `.rustc_info.json`, `CACHEDIR.TAG`.

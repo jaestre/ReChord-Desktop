@@ -62,6 +62,7 @@ mod rechord_phase3;
 mod rechord_phase4;
 mod rechord_addons;
 mod rechord_phase5;
+mod rechord_fidelity;
 mod rechord_servers;
 mod video_clip;
 mod shader;
@@ -187,7 +188,8 @@ fn main() -> eframe::Result {
         }
         if flag == login::PLEX_FLAG {
             logging::init_child(&data_dir(), "plex");
-            login::child_main(login::Site::Plex, dir.into());
+            let url = args.next().and_then(|arg| arg.into_string().ok());
+            login::child_main_with_url(login::Site::Plex, dir.into(), url);
             return Ok(());
         }
         if flag == turnstile::FLAG {

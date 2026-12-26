@@ -1,4 +1,4 @@
-//! Faithful 1:1 port of ReChord v1.18 + ReChord Android `SpeakerDriver.kt` Player Faces
+﻿//! Faithful 1:1 port of ReChord v1.18 + ReChord Android `SpeakerDriver.kt` Player Faces
 //! (Vinyl, Tape Reel, 2.5D Multi-Layer Speaker with Center Cover Screen & Inside-Out Ripples),
 //! 3 live-preview Appearance modals (single-layer Foreground, scrollable), pixel-centered
 //! geometric vector icons, and proportionally scaled 8-button Liquid Glass side rail.
@@ -853,10 +853,14 @@ fn speaker_dome_cap_texture(ctx: &egui::Context, dim: usize) -> TextureHandle {
     tex
 }
 
-/// Splits a photographic `speaker_photo_*.png` (`960×960`, outer rim ≈ `0.4865 * w`) into:
-/// - `is_frame == true`: stationary outer rubber surround + 8-screw cast-metal frame (`r_norm >= 0.715`, untinted)
-/// - `is_frame == false`: moving inner photographic cone (`r_norm <= 0.745`), mimicking Simple Speaker 1:1.
-pub fn extract_speaker_photo_layer_rgba(src_bytes: &[u8], dim: usize, is_frame: bool) -> Option<Vec<u8>> {
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum SpeakerPhotoLayer {
+    Surround,
+    Cone,
+    OuterFrame,
+}
+
+pub fn extract_speaker_photo_layer_rgba(src_bytes: &[u8], dim: usize, layer: SpeakerPhotoLayer) -> Option<Vec<u8>> {
     let rgba = image::load_from_memory(src_bytes).ok()?.to_rgba8();
     let resized = image::imageops::resize(&rgba, dim as u32, dim as u32, image::imageops::FilterType::Lanczos3);
     let mut pixels = resized.into_raw();
@@ -869,10 +873,10 @@ pub fn extract_speaker_photo_layer_rgba(src_bytes: &[u8], dim: usize, is_frame: 
             let rn = (nx * nx + ny * ny).sqrt() * rim_scale;
             let i = (py * dim + px) * 4;
             let orig_a = pixels[i + 3] as f32;
-            let mask = if is_frame {
-                smoothstep(0.712, 0.742, rn)
-            } else {
-                smoothstep(0.748, 0.720, rn)
+            let mask = match layer {
+                SpeakerPhotoLayer::Surround => smoothstep(0.60, 0.66, rn) * smoothstep(0.928, 0.898, rn),
+                SpeakerPhotoLayer::Cone => smoothstep(0.738, 0.714, rn),
+                SpeakerPhotoLayer::OuterFrame => smoothstep(0.884, 0.908, rn),
             };
             pixels[i + 3] = (orig_a * mask).clamp(0.0, 255.0) as u8;
         }
@@ -880,21 +884,56 @@ pub fn extract_speaker_photo_layer_rgba(src_bytes: &[u8], dim: usize, is_frame: 
     Some(pixels)
 }
 
-fn speaker_photo_frame_texture(ctx: &egui::Context, dim: usize) -> Option<TextureHandle> {
-    let key = egui::Id::new(("rechord-spk-photo-frame-v12", dim));
+pub fn extract_clean_tape_mechanism_rgba(upper_crop_only: bool) -> Option<(Vec<u8>, u32, u32)> {
+    let mut rgba = image::load_from_memory(FLANGES_PNG).ok()?.to_rgba8();
+    let (w, h) = (rgba.width(), rgba.height());
+    let sx = w as f32 / 2048.0;
+    let sy = h as f32 / 1152.0;
+    let (lx, ly, rx, ry) = (575.0 * sx, 562.0 * sy, 1454.0 * sx, 561.0 * sy);
+    let (r_cut, r_soft) = (365.0 * sx, 357.0 * sx);
+    for y in 0..h {
+        let fy = y as f32;
+        for x in 0..w {
+            let fx = x as f32;
+            let d = ((fx - lx).powi(2) + (fy - ly).powi(2))
+                .sqrt()
+                .min(((fx - rx).powi(2) + (fy - ry).powi(2)).sqrt());
+            if d < r_cut {
+                let p = rgba.get_pixel_mut(x, y);
+                p[3] = (p[3] as f32 * smoothstep(r_soft, r_cut, d)) as u8;
+            }
+        }
+    }
+    if upper_crop_only {
+        let cx0 = (712.0 * sx).round() as u32;
+        let cy0 = (94.0 * sy).round() as u32;
+        let cw = (716.0 * sx).round().min((w - cx0) as f32) as u32;
+        let ch = (262.0 * sy).round().min((h - cy0) as f32) as u32;
+        let cropped = image::imageops::crop_imm(&rgba, cx0, cy0, cw, ch).to_image();
+        let rw = 520u32;
+        let rh = ((ch as f32 / cw as f32) * rw as f32).round().max(1.0) as u32;
+        let resized = image::imageops::resize(&cropped, rw, rh, image::imageops::FilterType::Lanczos3);
+        Some((resized.into_raw(), rw, rh))
+    } else {
+        Some((rgba.into_raw(), w, h))
+    }
+}
+
+fn clean_tape_mechanism_texture(ctx: &egui::Context) -> Option<TextureHandle> {
+    let key = egui::Id::new("rechord-clean-tape-mech-v13");
     if let Some(tex) = ctx.data(|d| d.get_temp::<TextureHandle>(key)) {
         return Some(tex);
     }
-    let pixels = extract_speaker_photo_layer_rgba(SPEAKER_PAPER_PNG, dim, true)?;
-    let ci = ColorImage::from_rgba_unmultiplied([dim, dim], &pixels);
-    let tex = ctx.load_texture(format!("rechord_spk_pframe_v12_{dim}"), ci, TextureOptions::LINEAR);
+    let (raw, w, h) = extract_clean_tape_mechanism_rgba(false)?;
+    let ci = ColorImage::from_rgba_unmultiplied([w as usize, h as usize], &raw);
+    let tex = ctx.load_texture("rechord_clean_tape_mech_v13", ci, TextureOptions::LINEAR);
     ctx.data_mut(|d| d.insert_temp(key, tex.clone()));
     Some(tex)
 }
 
-fn speaker_photo_cone_texture(ctx: &egui::Context, finish_idx: usize, dim: usize) -> Option<TextureHandle> {
-    let fin = finish_idx % 3;
-    let key = egui::Id::new(("rechord-spk-photo-cone-v12", fin, dim));
+fn speaker_photo_layer_texture(ctx: &egui::Context, finish_idx: usize, dim: usize, layer: SpeakerPhotoLayer) -> Option<TextureHandle> {
+    let fin = if layer == SpeakerPhotoLayer::Cone { finish_idx % 3 } else { 0 };
+    let key = egui::Id::new(("rechord-spk-photo-layer-v13", fin, dim, layer));
     if let Some(tex) = ctx.data(|d| d.get_temp::<TextureHandle>(key)) {
         return Some(tex);
     }
@@ -903,20 +942,19 @@ fn speaker_photo_cone_texture(ctx: &egui::Context, finish_idx: usize, dim: usize
         2 => SPEAKER_ALU_PNG,
         _ => SPEAKER_PAPER_PNG,
     };
-    let pixels = extract_speaker_photo_layer_rgba(bytes, dim, false)?;
+    let pixels = extract_speaker_photo_layer_rgba(bytes, dim, layer)?;
     let ci = ColorImage::from_rgba_unmultiplied([dim, dim], &pixels);
-    let tex = ctx.load_texture(format!("rechord_spk_pcone_v12_{fin}_{dim}"), ci, TextureOptions::LINEAR);
+    let tag = match layer {
+        SpeakerPhotoLayer::Surround => "surr",
+        SpeakerPhotoLayer::Cone => "cone",
+        SpeakerPhotoLayer::OuterFrame => "frame",
+    };
+    let tex = ctx.load_texture(format!("rechord_spk_p_{tag}_v13_{fin}_{dim}"), ci, TextureOptions::LINEAR);
     ctx.data_mut(|d| d.insert_temp(key, tex.clone()));
     Some(tex)
 }
 
-/// Plump 360° glossy black rubber half-roll surround texture (ZERO second-quadrant grey crescent,
-/// smooth specular upper crest tapering seamlessly into a deep black lower shadow!).
-fn speaker_surround_texture(ctx: &egui::Context, dim: usize) -> TextureHandle {
-    let key = egui::Id::new(("rechord-spk-surround-v9", dim));
-    if let Some(tex) = ctx.data(|d| d.get_temp::<TextureHandle>(key)) {
-        return tex;
-    }
+pub fn generate_speaker_surround_rgba(dim: usize) -> Vec<u8> {
     let mut pixels = vec![0u8; dim * dim * 4];
     let inv = 2.0 / (dim as f32);
     let aa = 2.4 / (dim as f32);
@@ -944,7 +982,15 @@ fn speaker_surround_texture(ctx: &egui::Context, dim: usize) -> TextureHandle {
             pixels[i + 3] = (outer_aa * 255.0) as u8;
         }
     }
-    let ci = ColorImage::from_rgba_unmultiplied([dim, dim], &pixels);
+    pixels
+}
+
+fn speaker_surround_texture(ctx: &egui::Context, dim: usize) -> TextureHandle {
+    let key = egui::Id::new(("rechord-spk-surround-v9", dim));
+    if let Some(tex) = ctx.data(|d| d.get_temp::<TextureHandle>(key)) {
+        return tex;
+    }
+    let ci = ColorImage::from_rgba_unmultiplied([dim, dim], &generate_speaker_surround_rgba(dim));
     let tex = ctx.load_texture(format!("rechord_spk_surr_v9_{dim}"), ci, TextureOptions::LINEAR);
     ctx.data_mut(|d| d.insert_temp(key, tex.clone()));
     tex
@@ -979,7 +1025,12 @@ fn paint_25d_speaker_driver(
     let bezel_r = cap_r * SPEAKER_BEZEL_MULT;
 
     if photo {
-        painter.circle_filled(center, base_r * 0.965, Color32::from_rgb(12, 13, 17));
+        // Exact 3-layer stack mimicking Simple Speaker 1:1 (ZERO shining ring on rubber!):
+        let quad_rest = base_r * 2.0 * (1.0 / 0.973);
+        painter.circle_filled(center, base_r * 0.992, Color32::from_rgb(12, 13, 17));
+        if let Some(psurr) = speaker_photo_layer_texture(ui.ctx(), fin, 512, SpeakerPhotoLayer::Surround) {
+            painter.image(psurr.id(), Rect::from_center_size(center, Vec2::splat(quad_rest)), Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0)), Color32::WHITE);
+        }
         let p_scale = 1.0 + CONE_TRAVEL * push;
         let cone_tint = if color_mode == 0 {
             Color32::WHITE
@@ -990,38 +1041,16 @@ fn paint_25d_speaker_driver(
                 ((base_rgb[2] as u16 * 65 + 255 * 35) / 100) as u8,
             )
         };
-        if let Some(pcone) = speaker_photo_cone_texture(ui.ctx(), fin, 512) {
-            let quad_sz = base_r * 2.0 * (1.0 / 0.973) * p_scale;
-            painter.image(
-                pcone.id(),
-                Rect::from_center_size(center, Vec2::splat(quad_sz)),
-                Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0)),
-                cone_tint,
-            );
+        if let Some(pcone) = speaker_photo_layer_texture(ui.ctx(), fin, 512, SpeakerPhotoLayer::Cone) {
+            painter.image(pcone.id(), Rect::from_center_size(center, Vec2::splat(quad_rest * p_scale)), Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0)), cone_tint);
         }
         if push > 0.02 {
             painter.circle_filled(center, cone_r, Color32::from_white_alpha((push * 26.0).clamp(0.0, 32.0) as u8));
         } else if push < -0.02 {
             painter.circle_filled(center, cone_r, Color32::from_black_alpha((-push * 38.0).clamp(0.0, 44.0) as u8));
         }
-        if let Some(pframe) = speaker_photo_frame_texture(ui.ctx(), 512) {
-            let quad_sz = base_r * 2.0 * (1.0 / 0.973);
-            painter.image(
-                pframe.id(),
-                Rect::from_center_size(center, Vec2::splat(quad_sz)),
-                Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0)),
-                Color32::WHITE,
-            );
-        }
-        if push.abs() > 0.015 {
-            let crest_r = cone_r + (surr_outer - cone_r) * (0.50 - 0.18 * push).clamp(0.24, 0.68);
-            let ring_w = ((surr_outer - cone_r) * 0.26).max(2.0);
-            let col = if push > 0.0 {
-                Color32::from_white_alpha((push * 24.0).clamp(0.0, 28.0) as u8)
-            } else {
-                Color32::from_black_alpha((-push * 36.0).clamp(0.0, 40.0) as u8)
-            };
-            painter.circle_stroke(center, crest_r, Stroke::new(ring_w, col));
+        if let Some(pframe) = speaker_photo_layer_texture(ui.ctx(), fin, 512, SpeakerPhotoLayer::OuterFrame) {
+            painter.image(pframe.id(), Rect::from_center_size(center, Vec2::splat(quad_rest)), Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0)), Color32::WHITE);
         }
     } else {
         painter.circle_filled(center, base_r * 0.995, Color32::from_rgb(14, 15, 19));
@@ -1339,10 +1368,10 @@ fn paint_reel_flange(
             ui,
             egui::Id::unique(("rechord-tape-art-disc", salt)),
             center,
-            spool_r * 0.94,
+            spool_r * 0.972,
             th,
             spin,
-            Color32::from_white_alpha(232),
+            Color32::WHITE,
             px,
         );
         for i in 1..6 {
@@ -1423,7 +1452,7 @@ pub fn paint_now_playing_face(
     let tape_is_dragged = ui.ctx().data(|d| d.get_temp::<Option<(f32, f32, f32)>>(tape_dragging_id)).flatten().is_some();
 
     if is_playing && !reduce && !tape_is_dragged {
-        app.rechord.reel_angle = (app.rechord.reel_angle + dt as f64 * (6.0 / 60.0) * std::f64::consts::TAU) % std::f64::consts::TAU;
+        app.rechord.reel_angle += dt as f64 * (6.0 / 60.0) * std::f64::consts::TAU;
         ui.ctx().request_repaint();
     }
 
@@ -1440,7 +1469,7 @@ pub fn paint_now_playing_face(
         }
     }
 
-    let angle = app.rechord.reel_angle as f32;
+    let angle = app.rechord.reel_angle.rem_euclid(std::f64::consts::TAU) as f32;
     let photo = app.rechord.face_config.enabled;
     let accent = app.accent_color();
     let p = ui.painter().clone();
@@ -1543,19 +1572,17 @@ pub fn paint_now_playing_face(
             let fin = app.rechord.face_config.vinyl_finish_index % 16;
             let full_art = app.rechord.cassette_full_art;
             let brown = app.rechord.cassette_brown_tape;
-            let reel_spin = angle * 2.2;
             let left_w = 1.0 - progress_01.clamp(0.0, 1.0);
             let right_w = progress_01.clamp(0.0, 1.0);
 
             let (spool_a, spool_b, hit_r, photo_rect) = if photo {
-                let aspect = CASSETTE_SRC_W / CASSETTE_SRC_H;
+                let aspect = 2048.0_f32 / 1152.0_f32;
                 let w = stage.width().min(stage.height() * aspect);
                 let h = w / aspect;
                 let img_rect = Rect::from_center_size(stage.center(), vec2(w, h));
-                let src = w / CASSETTE_SRC_W;
-                let sr = 470.0 * src;
-                let lc = pos2(img_rect.left() + 745.0 / CASSETTE_SRC_W * w, img_rect.top() + 747.0 / CASSETTE_SRC_H * h);
-                let rc = pos2(img_rect.left() + 1934.0 / CASSETTE_SRC_W * w, img_rect.top() + 745.0 / CASSETTE_SRC_H * h);
+                let sr = (356.0 / 2048.0) * w;
+                let lc = pos2(img_rect.left() + (575.0 / 2048.0) * w, img_rect.top() + (562.0 / 1152.0) * h);
+                let rc = pos2(img_rect.left() + (1454.0 / 2048.0) * w, img_rect.top() + (561.0 / 1152.0) * h);
                 (lc, rc, sr, Some(img_rect))
             } else {
                 let rr = ((stage.height() - 16.0) / 3.58).min((stage.width() - 16.0) / 3.74).max(52.0);
@@ -1586,7 +1613,7 @@ pub fn paint_now_playing_face(
                     if da > std::f32::consts::PI { da -= TAU; }
                     if da < -std::f32::consts::PI { da += TAU; }
                     accum += da;
-                    app.rechord.reel_angle = (app.rechord.reel_angle + da as f64 / 2.2).rem_euclid(std::f64::consts::TAU);
+                    app.rechord.reel_angle += da as f64 / 2.2;
                     let next_frac = (start_p + (accum / TAU) * 0.22).clamp(0.0, 1.0);
                     ui.ctx().data_mut(|d| d.insert_temp(tape_dragging_id, Some((cur_a, start_p, accum))));
                     outcome.dragging_frac = Some(next_frac);
@@ -1598,10 +1625,11 @@ pub fn paint_now_playing_face(
                     ui.ctx().data_mut(|d| d.insert_temp::<Option<(f32, f32, f32)>>(tape_dragging_id, None));
                 }
             }
-            let reel_spin = app.rechord.reel_angle as f32 * 2.2;
+            let reel_spin = (app.rechord.reel_angle * 2.2).rem_euclid(std::f64::consts::TAU) as f32;
+            let roller_spin = (app.rechord.reel_angle * 3.0).rem_euclid(std::f64::consts::TAU) as f32;
 
             if let Some(img_rect) = photo_rect {
-                if let Some(tex) = rechord_ui::embedded_tex(ui.ctx(), "flanges_mechanism", FLANGES_PNG) {
+                if let Some(tex) = clean_tape_mechanism_texture(ui.ctx()) {
                     p.image(tex.id(), img_rect, Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0)), Color32::WHITE);
                 }
                 paint_reel_flange(ui, &p, spool_a, hit_r, reel_spin, fin, base_rgb, full_art, brown, left_w, Some(&track.thumbs), px, "L");
@@ -1665,7 +1693,7 @@ pub fn paint_now_playing_face(
                     p.circle_stroke(rc, roller_r, Stroke::new(1.3, Color32::from_rgb(56, 60, 70)));
                     p.circle_filled(rc, roller_r * 0.28, Color32::from_rgb(24, 26, 32));
                     for pk in 0..3 {
-                        let pa = reel_spin * 1.4 + pk as f32 * (TAU / 3.0);
+                        let pa = roller_spin + pk as f32 * (TAU / 3.0);
                         let pp = rc + vec2(pa.cos(), pa.sin()) * (roller_r * 0.58);
                         p.circle_filled(pp, (roller_r * 0.14).max(1.3), Color32::from_rgb(36, 40, 48));
                     }
@@ -2038,9 +2066,16 @@ fn show_vinyl_appearance_body(app: &mut App, ui: &mut Ui, accent: Color32, photo
     ui.painter().rect_stroke(prev_r, CornerRadius::same(14), Stroke::new(1.0, Color32::from_white_alpha(30)), StrokeKind::Inside);
     let disc_r = 62.0;
     let disc_c = pos2(prev_r.center().x - 16.0, prev_r.center().y - 8.0);
+    let prev_spin = app.rechord.reel_angle.rem_euclid(std::f64::consts::TAU) as f32;
     let tex = vinyl_finish_texture(ui.ctx(), fin, base_rgb, 220, false);
-    paint_rotated_quad(ui.painter(), tex.id(), disc_c, disc_r, app.rechord.reel_angle as f32, Color32::WHITE);
-    ui.painter().circle_stroke(disc_c, disc_r * 0.36, Stroke::new(1.0, Color32::from_black_alpha(120)));
+    paint_rotated_quad(ui.painter(), tex.id(), disc_c, disc_r, prev_spin, Color32::WHITE);
+    let lbl_r = if fin == 12 { disc_r * 0.985 } else { disc_r * 0.365 };
+    if let Some(th) = app.current().map(|t| t.thumbs.clone())
+        && !th.is_empty()
+    {
+        widgets::paint_disc(ui, egui::Id::unique("rechord-vinyl-prev-lbl"), disc_c, lbl_r, &th, prev_spin, Color32::WHITE, 160);
+    }
+    ui.painter().circle_stroke(disc_c, lbl_r, Stroke::new(1.0, Color32::from_black_alpha(120)));
     ui.painter().circle_filled(disc_c, 3.0, Color32::from_rgb(12, 13, 16));
     paint_tonearm(ui.painter(), ui.ctx(), disc_c, disc_r, 98.0, photo);
     ui.painter().text(
@@ -2102,8 +2137,9 @@ fn show_tape_appearance_body(app: &mut App, ui: &mut Ui, accent: Color32, _photo
     let c1 = pos2(prev_r.center().x - 66.0, prev_r.center().y - 2.0);
     let c2 = pos2(prev_r.center().x + 66.0, prev_r.center().y - 12.0);
     let p = ui.painter().clone();
-    paint_reel_flange(ui, &p, c1, r, app.rechord.reel_angle as f32, fin, base_rgb, app.rechord.cassette_full_art, app.rechord.cassette_brown_tape, 0.72, cur_thumbs.as_deref(), 160, "prevL");
-    paint_reel_flange(ui, &p, c2, r, app.rechord.reel_angle as f32, fin, base_rgb, app.rechord.cassette_full_art, app.rechord.cassette_brown_tape, 0.35, cur_thumbs.as_deref(), 160, "prevR");
+    let prev_spin = (app.rechord.reel_angle * 2.2).rem_euclid(std::f64::consts::TAU) as f32;
+    paint_reel_flange(ui, &p, c1, r, prev_spin, fin, base_rgb, app.rechord.cassette_full_art, app.rechord.cassette_brown_tape, 0.72, cur_thumbs.as_deref(), 160, "prevL");
+    paint_reel_flange(ui, &p, c2, r, prev_spin, fin, base_rgb, app.rechord.cassette_full_art, app.rechord.cassette_brown_tape, 0.35, cur_thumbs.as_deref(), 160, "prevR");
     ui.painter().text(
         pos2(prev_r.center().x, prev_r.bottom() - 13.0),
         Align2::CENTER_CENTER,
