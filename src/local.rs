@@ -5,10 +5,9 @@
 //! was moved or deleted keeps its place: like a download on a drive that's away, it
 //! comes back when the file does, and until then playing it just fails.
 
-use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, LazyLock, Mutex, RwLock};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, LazyLock, RwLock};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde::{Deserialize, Serialize};
 use sha1::Digest;
@@ -27,25 +26,7 @@ pub const COVER: &str = "local-cover:";
 
 /// What rodio opens with a hint (see `Format::File`): the extensions local music takes.
 /// WMA is missing on purpose — YouTube Music takes it for upload, nothing here decodes it.
-const EXTS: &[&str] = &[
-    "mp3", "m4a", "mp4", "m4b", "aac", "flac", "ogg", "oga", "wav", "webm", "mka", "mkv",
-    "dsf", "dff", "aiff", "aif", "alac", "wv", "ape",
-];
-
-#[derive(Clone, Serialize, Deserialize)]
-pub struct LocalMeta {
-    pub path: PathBuf,
-    pub track: Track,
-    pub album_artist: String,
-    pub genre: String,
-    pub year: String,
-    pub format_ext: String,
-    pub sample_rate: u32,
-    pub bit_depth: Option<u8>,
-    pub added_epoch: u64,
-    pub play_count: u64,
-    pub last_played_epoch: u64,
-}
+const EXTS: &[&str] = &["mp3", "m4a", "mp4", "m4b", "aac", "flac", "ogg", "oga", "wav", "webm", "mka", "mkv"];
 
 #[derive(Clone, Serialize, Deserialize)]
 struct Entry {
@@ -56,321 +37,19 @@ struct Entry {
     /// song and adding it back is the way to look once more.
     #[serde(default)]
     no_cover: bool,
-    #[serde(default)]
-    album_artist: String,
-    #[serde(default)]
-    genre: String,
-    #[serde(default)]
-    year: String,
-    #[serde(default)]
-    format_ext: String,
-    #[serde(default)]
-    sample_rate: u32,
-    #[serde(default)]
-    bit_depth: Option<u8>,
-    #[serde(default)]
-    added_epoch: u64,
-    #[serde(default)]
-    play_count: u64,
-    #[serde(default)]
-    last_played_epoch: u64,
 }
 
 struct State {
     /// The songs in the order they were added, the way the page lists them.
     index: Vec<Entry>,
-    /// Watched folders remembered for one-click recursive rescanning.
-    folders: Vec<PathBuf>,
     /// Where the index is saved (the data dir's local.json).
     file: PathBuf,
-    /// Where watched folders are saved (local-folders.json).
-    folders_file: PathBuf,
     /// Where the covers found are kept (the data dir's local-covers).
     covers: PathBuf,
-    /// O(1) track-ID -> format sticker index so row rendering never scans `index`.
-    stickers: HashMap<String, crate::rechord_phase1::AudioFormatSticker>,
-    /// Runtime DSD->PCM filter cutoff & gain preferences.
-    dsd_cutoff: crate::audio::dsd::DsdLowPassCutoff,
-    dsd_gain: crate::audio::dsd::DsdGainDb,
 }
 
-#[derive(Debug, Clone, Default)]
-pub struct LocalScanSnapshot {
-    pub active: bool,
-    pub label: String,
-    pub done: usize,
-    pub total: usize,
-    pub cancelled: bool,
-}
-
-static SCAN_STATE: LazyLock<Mutex<LocalScanSnapshot>> = LazyLock::new(|| Mutex::new(LocalScanSnapshot::default()));
-static SCAN_CANCEL: AtomicBool = AtomicBool::new(false);
-
-pub fn scan_snapshot() -> LocalScanSnapshot {
-    SCAN_STATE.lock().unwrap_or_else(|e| e.into_inner()).clone()
-}
-
-pub fn begin_scan_notice(label: &str) {
-    SCAN_CANCEL.store(false, Ordering::Relaxed);
-    let mut s = SCAN_STATE.lock().unwrap_or_else(|e| e.into_inner());
-    s.active = true;
-    s.label = label.to_owned();
-    s.done = 0;
-    s.total = 0;
-    s.cancelled = false;
-}
-
-pub fn end_scan_notice() {
-    let mut s = SCAN_STATE.lock().unwrap_or_else(|e| e.into_inner());
-    s.active = false;
-}
-
-pub fn cancel_scan() {
-    SCAN_CANCEL.store(true, Ordering::Relaxed);
-    let mut s = SCAN_STATE.lock().unwrap_or_else(|e| e.into_inner());
-    s.cancelled = true;
-}
-
-fn entry_sticker(e: &Entry) -> crate::rechord_phase1::AudioFormatSticker {
-    let ext = if !e.format_ext.is_empty() {
-        e.format_ext.as_str()
-    } else {
-        e.path.extension().and_then(|s| s.to_str()).unwrap_or("")
-    };
-    crate::rechord_phase1::classify_format_sticker(ext, e.sample_rate, e.bit_depth)
-}
-
-static STATE: LazyLock<RwLock<State>> = LazyLock::new(|| {
-    RwLock::new(State {
-        index: Vec::new(),
-        folders: Vec::new(),
-        file: PathBuf::new(),
-        folders_file: PathBuf::new(),
-        covers: PathBuf::new(),
-        stickers: HashMap::new(),
-        dsd_cutoff: crate::audio::dsd::DsdLowPassCutoff::Hz30k,
-        dsd_gain: crate::audio::dsd::DsdGainDb::Db6,
-    })
-});
-
-pub fn set_dsd_prefs(cutoff: crate::audio::dsd::DsdLowPassCutoff, gain: crate::audio::dsd::DsdGainDb) {
-    let mut st = STATE.write().unwrap();
-    st.dsd_cutoff = cutoff;
-    st.dsd_gain = gain;
-}
-
-/// Recursively collects every supported audio file (including `.dsf`/`.dff` DSD files)
-/// inside `root` and all nested subdirectories without following symlink cycles.
-pub fn collect_audio_files_recursive(root: &Path) -> Vec<PathBuf> {
-    let mut out = Vec::new();
-    let mut stack = vec![root.to_path_buf()];
-    while let Some(dir) = stack.pop() {
-        let Ok(rd) = std::fs::read_dir(&dir) else { continue };
-        let mut subdirs = Vec::new();
-        let mut files = Vec::new();
-        for entry in rd.flatten() {
-            let p = entry.path();
-            let Ok(ft) = entry.file_type() else { continue };
-            if ft.is_symlink() {
-                continue;
-            }
-            if ft.is_dir() {
-                subdirs.push(p);
-            } else if ft.is_file() {
-                let ext = p.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase).unwrap_or_default();
-                if EXTS.contains(&ext.as_str()) {
-                    files.push(p);
-                }
-            }
-        }
-        files.sort();
-        subdirs.sort();
-        out.extend(files);
-        for s in subdirs.into_iter().rev() {
-            stack.push(s);
-        }
-    }
-    out
-}
-
-pub fn remember_watched_folder(dir: &Path) {
-    let changed = {
-        let mut st = STATE.write().unwrap();
-        if st.folders.iter().any(|f| f == dir) {
-            false
-        } else {
-            st.folders.push(dir.to_path_buf());
-            true
-        }
-    };
-    if changed {
-        let (json, file) = {
-            let st = STATE.read().unwrap();
-            (serde_json::to_vec(&st.folders), st.folders_file.clone())
-        };
-        if let Ok(bytes) = json
-            && !file.as_os_str().is_empty()
-        {
-            let _ = std::fs::write(file, bytes);
-        }
-    }
-}
-
-pub fn watched_folders() -> Vec<PathBuf> {
-    STATE.read().unwrap().folders.clone()
-}
-
-pub fn rescan_watched_folders() -> usize {
-    rescan_watched_folders_with_progress(None)
-}
-
-pub fn rescan_watched_folders_with_progress(ctx: Option<egui::Context>) -> usize {
-    begin_scan_notice("Scanning watched music folders…");
-    if let Some(c) = &ctx {
-        c.request_repaint();
-    }
-    let folders = watched_folders();
-    let mut all = Vec::new();
-    for f in folders {
-        if SCAN_CANCEL.load(Ordering::Relaxed) {
-            end_scan_notice();
-            return 0;
-        }
-        if f.is_dir() {
-            all.extend(collect_audio_files_recursive(&f));
-        }
-    }
-    add_with_progress("Rescanning Local Music Library…", all, ctx)
-}
-
-pub fn entries_meta() -> Vec<LocalMeta> {
-    STATE
-        .read()
-        .unwrap()
-        .index
-        .iter()
-        .map(|e| LocalMeta {
-            path: e.path.clone(),
-            track: e.track.clone(),
-            album_artist: if e.album_artist.is_empty() {
-                e.track.artist_line()
-            } else {
-                e.album_artist.clone()
-            },
-            genre: if e.genre.is_empty() { "Unknown Genre".into() } else { e.genre.clone() },
-            year: e.year.clone(),
-            format_ext: if e.format_ext.is_empty() {
-                e.path.extension().and_then(|s| s.to_str()).unwrap_or("").to_ascii_uppercase()
-            } else {
-                e.format_ext.clone()
-            },
-            sample_rate: e.sample_rate,
-            bit_depth: e.bit_depth,
-            added_epoch: e.added_epoch,
-            play_count: e.play_count,
-            last_played_epoch: e.last_played_epoch,
-        })
-        .collect()
-}
-
-/// Returns the DSD / Hi-Res / Lossless / Lossy format sticker for a local track ID in O(1).
-pub fn format_sticker(id: &str) -> Option<crate::rechord_phase1::AudioFormatSticker> {
-    if !is_local(id) {
-        return None;
-    }
-    let st = STATE.read().unwrap();
-    st.stickers.get(id).copied()
-}
-
-/// Returns the cached `LocalMeta` for a single local track ID (for Now Playing specs & stickers).
-/// Updates editable display metadata for a local track and persists `local.json`.
-pub fn update_metadata(
-    id: &str,
-    title: String,
-    artist: String,
-    album: String,
-    album_artist: String,
-    genre: String,
-    year: String,
-) -> bool {
-    let mut updated = false;
-    {
-        let mut st = STATE.write().unwrap();
-        if let Some(e) = st.index.iter_mut().find(|e| e.track.id == id) {
-            let t = title.trim();
-            if !t.is_empty() {
-                e.track.title = t.to_owned();
-            }
-            let a = artist.trim();
-            e.track.artists = if a.is_empty() {
-                Vec::new()
-            } else {
-                vec![crate::model::Link { id: None, name: a.to_owned() }]
-            };
-            let al = album.trim();
-            e.track.album = (!al.is_empty()).then(|| crate::model::Link { id: None, name: al.to_owned() });
-            e.album_artist = album_artist.trim().to_owned();
-            e.genre = genre.trim().to_owned();
-            e.year = year.trim().to_owned();
-            updated = true;
-        }
-    }
-    if updated {
-        REVISED.fetch_add(1, Ordering::Relaxed);
-        write_index();
-    }
-    updated
-}
-
-pub fn meta_for(id: &str) -> Option<LocalMeta> {
-    if !is_local(id) {
-        return None;
-    }
-    let st = STATE.read().unwrap();
-    let e = st.index.iter().find(|e| e.track.id == id)?;
-    Some(LocalMeta {
-        path: e.path.clone(),
-        track: e.track.clone(),
-        album_artist: if e.album_artist.is_empty() { e.track.artist_line() } else { e.album_artist.clone() },
-        genre: if e.genre.is_empty() { "Unknown Genre".into() } else { e.genre.clone() },
-        year: e.year.clone(),
-        format_ext: if e.format_ext.is_empty() {
-            e.path.extension().and_then(|s| s.to_str()).unwrap_or("").to_ascii_uppercase()
-        } else {
-            e.format_ext.clone()
-        },
-        sample_rate: e.sample_rate,
-        bit_depth: e.bit_depth,
-        added_epoch: e.added_epoch,
-        play_count: e.play_count,
-        last_played_epoch: e.last_played_epoch,
-    })
-}
-
-/// Records a local track play for Recently Played / Most Played / Recap stats.
-pub fn record_play(id: &str) {
-    if !is_local(id) {
-        return;
-    }
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0);
-    let changed = {
-        let mut st = STATE.write().unwrap();
-        if let Some(e) = st.index.iter_mut().find(|e| e.track.id == id) {
-            e.play_count = e.play_count.saturating_add(1);
-            e.last_played_epoch = now;
-            true
-        } else {
-            false
-        }
-    };
-    if changed {
-        REVISED.fetch_add(1, Ordering::Relaxed);
-        write_index();
-    }
-}
+static STATE: LazyLock<RwLock<State>> =
+    LazyLock::new(|| RwLock::new(State { index: Vec::new(), file: PathBuf::new(), covers: PathBuf::new() }));
 
 /// Bumped whenever the index changes, so the page can pick up files added on the
 /// picker's thread without reading them every frame.
@@ -384,109 +63,48 @@ pub fn revision() -> u64 {
 /// Load the index.
 pub fn init(data_dir: &Path) {
     let file = data_dir.join("local.json");
-    let folders_file = data_dir.join("local-folders.json");
-    let index: Vec<Entry> = std::fs::read(&file).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
-    let folders: Vec<PathBuf> = std::fs::read(&folders_file).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
-    let stickers: HashMap<String, crate::rechord_phase1::AudioFormatSticker> =
-        index.iter().map(|e| (e.track.id.clone(), entry_sticker(e))).collect();
+    let index = std::fs::read(&file).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
     let mut st = STATE.write().unwrap();
     st.index = index;
-    st.stickers = stickers;
-    st.folders = folders;
     st.file = file;
-    st.folders_file = folders_file;
     st.covers = data_dir.join("local-covers");
-    // Backfill covers AND missing audio format metadata (`sample_rate`, `bit_depth`, `format_ext`)
-    // for songs imported by older builds so Hi-Res / Lossless / DSD stickers appear immediately!
-    if st.index.iter().any(|e| (e.track.thumbs.is_empty() && !e.no_cover) || e.sample_rate == 0 || e.format_ext.is_empty()) {
-        std::thread::Builder::new().name("local-backfill".into()).spawn(backfill).ok();
+    // Songs added before the app read covers (an older version) get theirs now: one
+    // header read each, off the UI thread, the page picking them up as they land.
+    if st.index.iter().any(|e| e.track.thumbs.is_empty() && !e.no_cover) {
+        std::thread::Builder::new().name("local-covers".into()).spawn(backfill).ok();
     }
 }
 
-/// Backfills missing covers and audio header specs (`sample_rate`, `bit_depth`, `format_ext`,
-/// and O(1) sticker map) off the UI thread without holding the write lock during disk I/O.
+/// The covers for songs already in the index whose look hadn't happened or found
+/// nothing yet. One entry at a time, so a big add isn't kept waiting on the lock.
 fn backfill() {
-    let todo: Vec<(String, PathBuf, bool, bool)> = {
+    let todo: Vec<(String, PathBuf)> = {
         let st = STATE.read().unwrap();
-        st.index
-            .iter()
-            .filter(|e| (e.track.thumbs.is_empty() && !e.no_cover) || e.sample_rate == 0 || e.format_ext.is_empty())
-            .map(|e| {
-                (
-                    e.track.id.clone(),
-                    e.path.clone(),
-                    e.track.thumbs.is_empty() && !e.no_cover,
-                    e.sample_rate == 0 || e.format_ext.is_empty(),
-                )
-            })
-            .collect()
+        st.index.iter().filter(|e| e.track.thumbs.is_empty() && !e.no_cover).map(|e| (e.track.id.clone(), e.path.clone())).collect()
     };
-    let mut changed = false;
-    let mut batch_updates = 0usize;
-    for (id, path, need_cover, need_specs) in todo {
-        if !path.is_file() {
-            continue;
-        }
+    let mut found = false;
+    for (id, path) in todo {
         let ext = path.extension().and_then(|e| e.to_str()).map(|e| e.to_ascii_lowercase()).unwrap_or_default();
-        let (_track, _dur, raw_cover, extra) = read_tags(&path, &ext);
-        let cover_thumb = if need_cover {
-            raw_cover.and_then(|p| {
-                let covers = STATE.read().unwrap().covers.clone();
-                save_cover(&covers, &p.bytes).map(|name| Thumb { url: format!("{COVER}{name}"), width: p.width, height: p.height })
-            })
-        } else {
-            None
-        };
+        let cover = read_tags(&path, &ext).2.and_then(|p| {
+            let covers = STATE.read().unwrap().covers.clone();
+            save_cover(&covers, &p.bytes).map(|name| Thumb { url: format!("{COVER}{name}"), width: p.width, height: p.height })
+        });
         let mut st = STATE.write().unwrap();
-        let mut updated_sticker = None;
-        if let Some(e) = st.index.iter_mut().find(|e| e.track.id == id) {
-            if need_cover && e.track.thumbs.is_empty() {
-                match cover_thumb {
-                    Some(thumb) => {
-                        e.track.thumbs.push(thumb);
-                        changed = true;
-                    }
-                    None => e.no_cover = true,
+        // Added again while this one was being read: its own cover stands.
+        if let Some(e) = st.index.iter_mut().find(|e| e.track.id == id && e.track.thumbs.is_empty()) {
+            match cover {
+                Some(thumb) => {
+                    e.track.thumbs.push(thumb);
+                    found = true;
                 }
+                None => e.no_cover = true,
             }
-            if need_specs {
-                if e.format_ext.is_empty() && !ext.is_empty() {
-                    e.format_ext = ext.to_ascii_uppercase();
-                    changed = true;
-                }
-                if e.sample_rate == 0 && extra.sample_rate > 0 {
-                    e.sample_rate = extra.sample_rate;
-                    changed = true;
-                }
-                if e.bit_depth.is_none() && extra.bit_depth.is_some() {
-                    e.bit_depth = extra.bit_depth;
-                    changed = true;
-                }
-                if e.album_artist.is_empty() && !extra.album_artist.is_empty() {
-                    e.album_artist = extra.album_artist;
-                }
-                if e.genre.is_empty() && !extra.genre.is_empty() {
-                    e.genre = extra.genre;
-                }
-                if e.year.is_empty() && !extra.year.is_empty() {
-                    e.year = extra.year;
-                }
-                updated_sticker = Some(entry_sticker(e));
-            }
-        }
-        if let Some(stkr) = updated_sticker {
-            st.stickers.insert(id, stkr);
-        }
-        drop(st);
-        batch_updates += 1;
-        if changed && batch_updates.is_multiple_of(64) {
-            REVISED.fetch_add(1, Ordering::Relaxed);
         }
     }
-    if changed {
+    if found {
         REVISED.fetch_add(1, Ordering::Relaxed);
-        write_index();
     }
+    write_index();
 }
 
 /// Save the index whole or not at all: a crash mid-write doesn't lose it. Called after
@@ -523,211 +141,45 @@ pub fn path(id: &str) -> Option<PathBuf> {
 /// A song's audio, as a complete stream buffer for playback. Nothing is transcoded:
 /// the bytes go in as they are on disk, and the decoder reads the format from them.
 pub fn open(id: &str) -> Option<Arc<Shared>> {
-    let (entry, dsd_cutoff, dsd_gain) = {
-        let st = STATE.read().unwrap();
-        let entry = st.index.iter().find(|e| e.track.id == id).cloned()?;
-        (entry, st.dsd_cutoff, st.dsd_gain)
-    };
-    let ext = entry.path.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase).unwrap_or_default();
-    log::info!("local {}: playing {}", entry.track.title, entry.path.display());
-    // Native DSD64–DSD1024 (.dsf / .dff) decoding via ReChord's Gesemann polyphase FIR decimator!
-    if matches!(ext.as_str(), "dsf" | "dff") {
-        match decode_dsd_file_to_pcm_f32(&entry.path, dsd_cutoff, dsd_gain) {
-            Ok((pcm_bytes, rate, channels, dur_ms)) => {
-                return Some(Shared::from_bytes_with_format(
-                    pcm_bytes,
-                    dur_ms,
-                    None,
-                    Format::PcmF32 { rate, channels },
-                    None,
-                ));
-            }
-            Err(e) => {
-                log::warn!("DSD decode failed for {}: {e}", entry.path.display());
-                return None;
-            }
-        }
-    }
+    let entry = STATE.read().unwrap().index.iter().find(|e| e.track.id == id).cloned()?;
     let data = std::fs::read(&entry.path).ok()?;
     let duration_ms = entry.track.duration.map(|s| s as u64 * 1000).unwrap_or(0);
+    let ext = entry.path.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase).unwrap_or_default();
+    log::info!("local {}: playing {}", entry.track.title, entry.path.display());
     Some(Shared::from_bytes_with_format(data, duration_ms, None, Format::File { hint: hint(&ext), mime: None }, None))
 }
 
-fn decode_dsd_file_to_pcm_f32(
-    path: &Path,
-    cutoff: crate::audio::dsd::DsdLowPassCutoff,
-    gain: crate::audio::dsd::DsdGainDb,
-) -> anyhow::Result<(Vec<u8>, u32, u16, u64)> {
-    use crate::audio::dsd::{DsdBlockReader, DsdDecimator};
-    let mut reader = DsdBlockReader::open(path).map_err(|e| anyhow::anyhow!("{e}"))?;
-    let info = reader.info.clone();
-    let channels = info.channels.max(1) as u16;
-    let out_rate = info.choose_pcm_target_hz(&[352_800, 176_400, 88_200, 384_000, 192_000, 96_000]);
-    let mut decimator = DsdDecimator::new(info.channels, info.bit_rate_hz, out_rate, cutoff, gain);
-    let step = decimator.step_bytes_per_out_frame();
-    let mut planar: Vec<Vec<u8>> = Vec::new();
-    let mut pcm_f64: Vec<f64> = Vec::new();
-    let mut bytes = Vec::with_capacity(4 * 1024 * 1024);
-    loop {
-        let got = reader.read_next_planar_msb(&mut planar, step).map_err(|e| anyhow::anyhow!("{e}"))?;
-        if got == 0 {
-            break;
-        }
-        decimator.decimate_planar_msb(&planar, got, &mut pcm_f64);
-        for &s in &pcm_f64 {
-            let f = (s as f32).clamp(-1.0, 1.0);
-            bytes.extend_from_slice(&f.to_le_bytes());
-        }
-    }
-    let dur_ms = (info.duration_secs * 1000.0).round().max(0.0) as u64;
-    Ok((bytes, out_rate, channels, dur_ms))
-}
-
-/// Take files in without holding `STATE.write()` during disk I/O (prevents UI freezes on
-/// large 20,000-file folder imports).
+/// Take files in: each is read for its tags and duration (a header's worth of disk
+/// work, so this runs off the UI thread), skipping what isn't audio. Returns the
+/// number added; a file already in the list by the same path isn't added twice.
 pub fn add(paths: Vec<PathBuf>) -> usize {
-    add_with_progress("Importing local music…", paths, None)
-}
-
-/// Resolves dropped files/folders into playable `Track`s: imports any new audio files AND
-/// returns existing `Track`s for files already in the library so drag-and-drop ALWAYS plays!
-pub fn resolve_or_add_for_play(paths: Vec<PathBuf>, ctx: Option<egui::Context>) -> Vec<Track> {
-    let mut audio_files = Vec::new();
-    for p in paths {
-        if p.is_dir() {
-            audio_files.extend(collect_audio_files_recursive(&p));
-        } else if p.is_file() {
-            let ext = p.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase).unwrap_or_default();
-            if EXTS.contains(&ext.as_str()) {
-                audio_files.push(p);
-            }
-        }
-    }
-    if audio_files.is_empty() {
-        return Vec::new();
-    }
-    let _ = add_with_progress("Loading dropped music…", audio_files.clone(), ctx);
-    let st = STATE.read().unwrap();
-    let mut out = Vec::with_capacity(audio_files.len());
-    for p in audio_files {
-        let canon = std::fs::canonicalize(&p).unwrap_or_else(|_| p.clone());
-        if let Some(entry) = st.index.iter().find(|e| {
-            e.path == p || std::fs::canonicalize(&e.path).map(|c| c == canon).unwrap_or(false)
-        }) {
-            out.push(entry.track.clone());
-        }
-    }
-    out
-}
-
-pub fn add_with_progress(label: &str, paths: Vec<PathBuf>, ctx: Option<egui::Context>) -> usize {
-    let (mut existing, covers) = {
-        let st = STATE.read().unwrap();
-        let set: HashSet<PathBuf> = st.index.iter().map(|e| e.path.clone()).collect();
-        (set, st.covers.clone())
-    };
-    let mut todo: Vec<(PathBuf, String)> = Vec::new();
-    for path in paths {
-        let ext = path.extension().and_then(|e| e.to_str()).map(|e| e.to_ascii_lowercase()).unwrap_or_default();
-        if !EXTS.contains(&ext.as_str()) || !path.is_file() {
-            continue;
-        }
-        if existing.insert(path.clone()) {
-            todo.push((path, ext));
-        }
-    }
-    let total = todo.len();
-    let show_progress = ctx.is_some() && total > 0;
-    if show_progress {
-        SCAN_CANCEL.store(false, Ordering::Relaxed);
-        let mut s = SCAN_STATE.lock().unwrap_or_else(|e| e.into_inner());
-        s.active = true;
-        s.label = label.to_owned();
-        s.done = 0;
-        s.total = total;
-        s.cancelled = false;
-        if let Some(c) = &ctx {
-            c.request_repaint();
-        }
-    }
-
-    let mut added = 0usize;
-    let mut batch: Vec<Entry> = Vec::with_capacity(32);
-    let flush_batch = |batch: &mut Vec<Entry>| -> usize {
-        if batch.is_empty() {
-            return 0;
-        }
-        let mut pushed = 0usize;
+    let mut added = 0;
+    {
         let mut st = STATE.write().unwrap();
-        for entry in batch.drain(..) {
-            if st.index.iter().any(|e| e.path == entry.path) {
+        for path in paths {
+            let ext = path.extension().and_then(|e| e.to_str()).map(|e| e.to_ascii_lowercase()).unwrap_or_default();
+            if !EXTS.contains(&ext.as_str()) || !path.is_file() {
                 continue;
             }
-            let stkr = entry_sticker(&entry);
-            st.stickers.insert(entry.track.id.clone(), stkr);
-            st.index.push(entry);
-            pushed += 1;
-        }
-        drop(st);
-        if pushed > 0 {
-            REVISED.fetch_add(1, Ordering::Relaxed);
-        }
-        pushed
-    };
-
-    for (idx, (path, ext)) in todo.into_iter().enumerate() {
-        if SCAN_CANCEL.load(Ordering::Relaxed) {
-            break;
-        }
-        let (mut track, duration, cover, extra) = read_tags(&path, &ext);
-        track.id = format!("{PREFIX}{:x}", sha1::Sha1::digest(path.to_string_lossy().as_bytes()));
-        track.duration = duration;
-        let no_cover = match cover.and_then(|p| save_cover(&covers, &p.bytes).map(|name| (name, p))) {
-            Some((name, p)) => {
-                track.thumbs.push(Thumb { url: format!("{COVER}{name}"), width: p.width, height: p.height });
-                false
+            if st.index.iter().any(|e| e.path == path) {
+                continue;
             }
-            None => true,
-        };
-        let now_epoch = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_secs())
-            .unwrap_or(0);
-        batch.push(Entry {
-            path,
-            track,
-            no_cover,
-            album_artist: extra.album_artist,
-            genre: extra.genre,
-            year: extra.year,
-            format_ext: ext.to_ascii_uppercase(),
-            sample_rate: extra.sample_rate,
-            bit_depth: extra.bit_depth,
-            added_epoch: now_epoch,
-            play_count: 0,
-            last_played_epoch: 0,
-        });
-        if batch.len() >= 32 {
-            added += flush_batch(&mut batch);
-        }
-        if show_progress && (idx.is_multiple_of(8) || idx + 1 == total) {
-            {
-                let mut s = SCAN_STATE.lock().unwrap_or_else(|e| e.into_inner());
-                s.done = idx + 1;
-            }
-            if let Some(c) = &ctx {
-                c.request_repaint();
-            }
-        }
-    }
-    added += flush_batch(&mut batch);
-    if show_progress || SCAN_STATE.lock().unwrap_or_else(|e| e.into_inner()).active {
-        end_scan_notice();
-        if let Some(c) = &ctx {
-            c.request_repaint();
+            let (mut track, duration, cover) = read_tags(&path, &ext);
+            track.id = format!("{PREFIX}{:x}", sha1::Sha1::digest(path.to_string_lossy().as_bytes()));
+            track.duration = duration;
+            let no_cover = match cover.and_then(|p| save_cover(&st.covers, &p.bytes).map(|name| (name, p))) {
+                Some((name, p)) => {
+                    track.thumbs.push(Thumb { url: format!("{COVER}{name}"), width: p.width, height: p.height });
+                    false
+                }
+                None => true,
+            };
+            st.index.push(Entry { path, track, no_cover });
+            added += 1;
         }
     }
     if added > 0 {
+        REVISED.fetch_add(1, Ordering::Relaxed);
         write_index();
     }
     added
@@ -739,7 +191,6 @@ pub fn remove(id: &str) {
         let mut st = STATE.write().unwrap();
         let before = st.index.len();
         st.index.retain(|e| e.track.id != id);
-        st.stickers.remove(id);
         before != st.index.len()
     };
     if changed {
@@ -758,94 +209,58 @@ struct Picture {
 /// One file's song: its tags where they say something, the file's name where they
 /// don't, its length in seconds (unknown when the header doesn't tell), and its cover
 /// picture — the one in its tags, else the folder's own.
-#[derive(Default)]
-struct ExtraTags {
-    album_artist: String,
-    genre: String,
-    year: String,
-    sample_rate: u32,
-    bit_depth: Option<u8>,
-}
-
-fn read_tags(path: &Path, ext: &str) -> (Track, Option<u32>, Option<Picture>, ExtraTags) {
+fn read_tags(path: &Path, ext: &str) -> (Track, Option<u32>, Option<Picture>) {
     let mut track = Track::default();
     let mut duration = None;
     let mut embedded = None;
-    let mut extra = ExtraTags::default();
-
-    if matches!(ext, "dsf" | "dff") {
-        if let Ok(info) = crate::audio::dsd::probe_dsd_file(path) {
-            duration = Some(info.duration_secs.round().max(0.0) as u32);
-            extra.sample_rate = info.bit_rate_hz;
-            extra.bit_depth = Some(1);
-            if let Some(t) = info.metadata.title {
-                track.title = t;
-            }
-            if let Some(a) = info.metadata.artist {
-                track.artists.push(crate::model::Link { id: None, name: a });
-            }
-            if let Some(al) = info.metadata.album {
-                track.album = Some(crate::model::Link { id: None, name: al });
-            }
-            if let Some(g) = info.metadata.genre {
-                extra.genre = g;
-            }
-            if let Some(y) = info.metadata.year {
-                extra.year = y.chars().take(4).collect();
-            }
-            if let Some(cb) = info.metadata.cover_bytes.as_deref() {
-                embedded = picture(cb);
-            }
-        }
-    } else {
-        match std::fs::File::open(path) {
-            Ok(file) => {
-                let mss = symphonia::core::io::MediaSourceStream::new(Box::new(file), Default::default());
-                let mut hint = symphonia::core::probe::Hint::new();
-                hint.with_extension(ext);
-                match symphonia::default::get_probe().format(&hint, mss, &Default::default(), &Default::default()) {
-                    Ok(mut probed) => {
-                        let params = probed.format.tracks().iter().find(|t| t.codec_params.sample_rate.is_some()).map(|t| t.codec_params.clone());
-                        if let Some(p) = params {
-                            extra.sample_rate = p.sample_rate.unwrap_or(0);
-                            extra.bit_depth = p.bits_per_sample.or(p.bits_per_coded_sample).map(|b| b as u8);
-                            if let (Some(frames), Some(base)) = (p.n_frames, p.time_base) {
-                                let t = base.calc_time(frames);
-                                duration = Some(t.seconds.min(u32::MAX as u64) as u32);
-                            }
-                        }
-                        let tags = probed.format.metadata().current().map(|m| m.tags().to_vec());
-                        let tags = tags.or_else(|| probed.metadata.get().and_then(|m| m.current().map(|r| r.tags().to_vec())));
-                        let visuals = probed.format.metadata().current().map(|m| m.visuals().to_vec());
-                        let visuals = visuals.or_else(|| probed.metadata.get().and_then(|m| m.current().map(|r| r.visuals().to_vec())));
-                        embedded = visuals.as_deref().and_then(|v| {
-                            v.iter().find(|i| i.usage == Some(symphonia::core::meta::StandardVisualKey::FrontCover)).or_else(|| v.first()).and_then(|i| picture(&i.data))
-                        });
-                        if let Some(tags) = tags {
-                            let tag = |key: symphonia::core::meta::StandardTagKey| {
-                                tags.iter().find_map(|t| match (t.std_key == Some(key), &t.value) {
-                                    (true, symphonia::core::meta::Value::String(v)) => Some(v.trim_matches(|c: char| c.is_whitespace() || c == '\0')).filter(|v| !v.is_empty()).map(str::to_owned),
-                                    _ => None,
-                                })
-                            };
-                            track.title = tag(symphonia::core::meta::StandardTagKey::TrackTitle).unwrap_or_default();
-                            if let Some(artist) = tag(symphonia::core::meta::StandardTagKey::Artist) {
-                                track.artists.push(crate::model::Link { id: None, name: artist });
-                            }
-                            track.album = tag(symphonia::core::meta::StandardTagKey::Album).map(|name| crate::model::Link { id: None, name });
-                            extra.album_artist = tag(symphonia::core::meta::StandardTagKey::AlbumArtist).unwrap_or_default();
-                            extra.genre = tag(symphonia::core::meta::StandardTagKey::Genre).unwrap_or_default();
-                            extra.year = tag(symphonia::core::meta::StandardTagKey::Date)
-                                .map(|d| d.chars().take(4).collect())
-                                .unwrap_or_default();
-                        }
+    // The tags and the length both sit in the container's header: one open reads both.
+    match std::fs::File::open(path) {
+        Ok(file) => {
+            let mss = symphonia::core::io::MediaSourceStream::new(Box::new(file), Default::default());
+            let mut hint = symphonia::core::probe::Hint::new();
+            hint.with_extension(ext);
+            match symphonia::default::get_probe().format(&hint, mss, &Default::default(), &Default::default()) {
+                Ok(mut probed) => {
+                    let params = probed.format.tracks().iter().find(|t| t.codec_params.sample_rate.is_some()).map(|t| t.codec_params.clone());
+                    // A timebase in ticks makes frames into seconds; without one (or a
+                    // length), the header just doesn't say how long the song is.
+                    if let Some(p) = params
+                        && let (Some(frames), Some(base)) = (p.n_frames, p.time_base)
+                    {
+                        let t = base.calc_time(frames);
+                        duration = Some(t.seconds.min(u32::MAX as u64) as u32);
                     }
-                    Err(e) => log::warn!("local {}: couldn't read the header: {e}", path.display()),
+                    // The container's own tags, or the ones the probe read ahead of it.
+                    let tags = probed.format.metadata().current().map(|m| m.tags().to_vec());
+                    let tags = tags.or_else(|| probed.metadata.get().and_then(|m| m.current().map(|r| r.tags().to_vec())));
+                    // The pictures in the tags come from the same read: a cover first,
+                    // and anything attached in its place when there isn't one.
+                    let visuals = probed.format.metadata().current().map(|m| m.visuals().to_vec());
+                    let visuals = visuals.or_else(|| probed.metadata.get().and_then(|m| m.current().map(|r| r.visuals().to_vec())));
+                    embedded = visuals.as_deref().and_then(|v| {
+                        v.iter().find(|i| i.usage == Some(symphonia::core::meta::StandardVisualKey::FrontCover)).or_else(|| v.first()).and_then(|i| picture(&i.data))
+                    });
+                    if let Some(tags) = tags {
+                        let tag = |key: symphonia::core::meta::StandardTagKey| {
+                            tags.iter().find_map(|t| match (t.std_key == Some(key), &t.value) {
+                                // A WAV's INFO tags can carry their NUL terminator; trim it.
+                                (true, symphonia::core::meta::Value::String(v)) => Some(v.trim_matches(|c: char| c.is_whitespace() || c == '\0')).filter(|v| !v.is_empty()).map(str::to_owned),
+                                _ => None,
+                            })
+                        };
+                        track.title = tag(symphonia::core::meta::StandardTagKey::TrackTitle).unwrap_or_default();
+                        if let Some(artist) = tag(symphonia::core::meta::StandardTagKey::Artist) {
+                            track.artists.push(crate::model::Link { id: None, name: artist });
+                        }
+                        track.album = tag(symphonia::core::meta::StandardTagKey::Album).map(|name| crate::model::Link { id: None, name });
+                    }
                 }
+                Err(e) => log::warn!("local {}: couldn't read the header: {e}", path.display()),
             }
-            Err(e) => log::warn!("local {}: couldn't open: {e}", path.display()),
         }
+        Err(e) => log::warn!("local {}: couldn't open: {e}", path.display()),
     }
+    // A tagless file still has its name: "Artist - Title" splits, the rest is the title.
     if track.title.is_empty() {
         let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or_default().trim();
         match stem.split_once(" - ") {
@@ -859,13 +274,10 @@ fn read_tags(path: &Path, ext: &str) -> (Track, Option<u32>, Option<Picture>, Ex
     if track.title.is_empty() {
         track.title = path.file_name().and_then(|s| s.to_str()).unwrap_or(tr!("lyrics-source-local-file")).to_owned();
     }
-    if track.album.is_none()
-        && let Some(folder_name) = path.parent().and_then(|p| p.file_name()).and_then(|s| s.to_str()).filter(|s| !s.trim().is_empty())
-    {
-        track.album = Some(crate::model::Link { id: None, name: folder_name.to_owned() });
-    }
+    // Nothing in the tags: the folder's own picture stands in, the way music is
+    // usually filed — one cover beside the songs it belongs to.
     let picture = embedded.or_else(|| sibling_picture(path));
-    (track, duration, picture, extra)
+    (track, duration, picture)
 }
 
 /// The names a folder's cover goes by, best known first.
@@ -1020,7 +432,8 @@ mod tests {
     fn an_added_song_carries_its_cover() {
         // The whole sequence runs under the tests' shared store lock: the startup
         // fixture's App::new re-inits this store, and without the lock it can land
-        // In v4.0.0 tests run without testlock.rs.
+        // between this init and these assertions and wipe the index (testlock.rs).
+        let _store = crate::testlock::STORE.lock().unwrap_or_else(|e| e.into_inner());
         let mut png = Vec::new();
         image::RgbImage::from_pixel(5, 4, image::Rgb([200, 40, 90])).write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png).unwrap();
         let dir = std::env::temp_dir().join("bitchord-local-covers");
@@ -1041,21 +454,6 @@ mod tests {
         assert_eq!(std::fs::read(cover_file(&embedded.id).unwrap()).unwrap(), png, "the picture from the tags");
         let sibling = added.iter().find(|t| t.title == "plain").expect("the untitled one");
         assert_eq!(std::fs::read(cover_file(&sibling.id).unwrap()).unwrap(), jpg, "the folder's own picture");
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn recursive_folder_scan_finds_nested_subfolders_and_dsd() {
-        let dir = std::env::temp_dir().join("rechord-local-recursive-test");
-        let _ = std::fs::remove_dir_all(&dir);
-        let sub = dir.join("ArtistA").join("AlbumB");
-        std::fs::create_dir_all(&sub).unwrap();
-        std::fs::write(dir.join("top.flac"), b"fLaC").unwrap();
-        std::fs::write(sub.join("nested.mp3"), b"ID3").unwrap();
-        std::fs::write(sub.join("hires.dsf"), b"DSD ").unwrap();
-        std::fs::write(sub.join("readme.txt"), b"ignore").unwrap();
-        let found = collect_audio_files_recursive(&dir);
-        assert_eq!(found.len(), 3, "must find top-level + nested subfolder audio + dsf");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

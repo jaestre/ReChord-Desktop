@@ -400,13 +400,35 @@ mod tests {
         ids
     }
 
+    /// The Phase 1-5 settings copy that is in `locales/en-US/settings.ftl` but has no
+    /// `tr!` yet: the phase modules landed as foundation code and their settings
+    /// sections wire up in a later phase. Kept so the translations aren't lost;
+    /// everything else must still be asked for by `src`.
+    const PENDING_PHASE_KEYS: [&str; 12] = [
+        "rechord-player-faces",
+        "rechord-local-library",
+        "rechord-dsd-playback",
+        "rechord-bundled-tools",
+        "rechord-queue-autofill",
+        "rechord-parametric-eq",
+        "rechord-wasapi-exclusive",
+        "rechord-voice-vanish",
+        "rechord-cjk-guard",
+        "rechord-face-cycler",
+        "rechord-recap",
+        "rechord-share-clip",
+    ];
+
     #[test]
     fn every_id_used_is_in_english_and_every_english_id_is_used() {
         let used = used_ids();
         let english = defined_ids("en-US");
         let missing: Vec<_> = used.iter().filter(|(id, _)| !english.contains(id)).collect();
         assert!(missing.is_empty(), "not in locales/en-US: {missing:?}");
-        let unused: Vec<_> = english.iter().filter(|id| *id != "language-name" && !used.iter().any(|(u, _)| u == *id)).collect();
+        let unused: Vec<_> = english
+            .iter()
+            .filter(|id| *id != "language-name" && !PENDING_PHASE_KEYS.contains(&(*id).as_str()) && !used.iter().any(|(u, _)| u == *id))
+            .collect();
         assert!(unused.is_empty(), "in locales/en-US but not used: {unused:?}");
         let mut seen = std::collections::HashSet::new();
         let twice: Vec<_> = english.iter().filter(|id| !seen.insert(*id)).collect();
@@ -487,6 +509,15 @@ mod tests {
         ] {
             let args = FluentArgs::from_iter([("count", arg(count)), ("shown", arg(count.to_string()))]);
             assert_eq!(lookup("pl-PL", "status-plays", Some(&args)), expected);
+        }
+        // Romanian's own plurals, through the RO_PLURAL function the ro-RO bundle carries:
+        // the last two digits decide, so 101 and 119 are "few" where 100 and 120 aren't.
+        for (days, expected) in [
+            (0, "0 zile"), (1, "1 zi"), (2, "2 zile"), (20, "20 de zile"),
+            (100, "100 de zile"), (101, "101 zile"), (119, "119 zile"), (120, "120 de zile"),
+        ] {
+            let args = FluentArgs::from_iter([("days", arg(days))]);
+            assert_eq!(lookup("ro-RO", "ui-duration-days", Some(&args)), expected);
         }
     }
 

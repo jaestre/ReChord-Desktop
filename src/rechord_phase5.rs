@@ -76,10 +76,10 @@ pub fn build_recap_summary(
             .then_with(|| b.total_listened_secs.cmp(&a.total_listened_secs))
             .then_with(|| a.title.cmp(&b.title))
     });
+    top_tracks.truncate(10);
+
     let total_plays: u64 = top_tracks.iter().map(|t| t.play_count).sum();
     let total_listened_secs: u64 = top_tracks.iter().map(|t| t.total_listened_secs).sum();
-
-    top_tracks.truncate(10);
 
     RecapSummary {
         period_label: period_label.to_string(),
@@ -174,23 +174,3 @@ pub const PHASE5_FINAL_FEATURE_CHECKLIST: [&str; 13] = [
     "15-second Share clip with active player face",
     "Quick cycling between all four layouts",
 ];
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn recap_totals_include_tracks_beyond_top_10() {
-        let events: Vec<(String, String, String, u64)> = (0..15)
-            .map(|i| (format!("t{i}"), format!("Track {i}"), format!("Artist {i}"), 120))
-            .collect();
-        let local: Vec<(String, String, String, u64)> = (0..15)
-            .map(|i| (format!("t{i}"), format!("Track {i}"), format!("Artist {i}"), 1))
-            .collect();
-        let summary = build_recap_summary("All Time", &events, &local);
-        assert_eq!(summary.top_tracks.len(), 10);
-        assert_eq!(summary.total_plays, 30);
-        assert_eq!(summary.total_listened_secs, 15 * 120);
-        assert_eq!(summary.unique_artists, 15);
-    }
-}

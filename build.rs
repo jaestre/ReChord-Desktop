@@ -25,9 +25,6 @@ fn main() {
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
         winresource::WindowsResource::new()
             .set_icon("assets/icon/icon.ico")
-            .set("ProductName", "ReChord")
-            .set("FileDescription", "ReChord")
-            .set("InternalName", "ReChord")
             .set_manifest(MANIFEST)
             .compile()
             .expect("failed to embed Windows icon");

@@ -39,7 +39,7 @@ pub const VOLUME: [&[u8]; 4] = [
 /// sections, and the same Lucide pen the desktop app uses for everything else.
 pub const HOME: &[u8] = include_bytes!("../../assets/icon/glyphs/home.png");
 pub const EXPLORE: &[u8] = include_bytes!("../../assets/icon/glyphs/explore.png");
-pub const LIBRARY: &[u8] = include_bytes!("../../assets/icon/glyphs/library_crate_64.png");
+pub const LIBRARY: &[u8] = include_bytes!("../../assets/icon/glyphs/library.png");
 pub const SEARCH: &[u8] = include_bytes!("../../assets/icon/glyphs/search.png");
 pub const DOWNLOAD: &[u8] = include_bytes!("../../assets/icon/glyphs/download.png");
 pub const SETTINGS: &[u8] = include_bytes!("../../assets/icon/glyphs/settings.png");

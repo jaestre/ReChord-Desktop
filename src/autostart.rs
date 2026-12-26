@@ -5,7 +5,7 @@
 
 /// The value name in the Run key (also the .desktop entry's file name and the
 /// launch agent's Label).
-const NAME: &str = "ReChord";
+const NAME: &str = "BitChord";
 
 /// Whether the OS would start BitChord at login.
 pub fn enabled() -> bool {
@@ -161,8 +161,8 @@ fn desktop_entry() -> String {
         "[Desktop Entry]\n\
          Type=Application\n\
          Version=1.0\n\
-         Name=ReChord\n\
-         Comment=Native ReChord Desktop client\n\
+         Name=BitChord\n\
+         Comment=Native BitChord client\n\
          Exec={exe}\n\
          Terminal=false\n\
          X-GNOME-Autostart-enabled=true\n"

@@ -49,7 +49,7 @@ pub fn default_device_name() -> String {
         .unwrap_or_default();
     let trimmed = raw.trim().trim_end_matches(".local").trim();
     if trimmed.is_empty() {
-        return "ReChord PC".to_owned();
+        return "BitChord PC".to_owned();
     }
     #[cfg(target_os = "macos")]
     let cleaned = trimmed.replace('-', " ");

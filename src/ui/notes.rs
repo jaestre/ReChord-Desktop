@@ -1169,7 +1169,7 @@ pub fn dialog(app: &mut App, ctx: &egui::Context) {
                     ui.label(j);
                 });
                 ui.add_space(8.0);
-                ui.label(egui::RichText::new(format!("ReChord {}", d.version)).font(theme::bold(26.0)).color(theme::text()));
+                ui.label(egui::RichText::new(format!("BitChord {}", d.version)).font(theme::bold(26.0)).color(theme::text()));
                 ui.add_space(3.0);
                 ui.label(egui::RichText::new("by Loserdenji").font(theme::semibold(13.0)).color(accent));
                 ui.add_space(3.0);
@@ -1186,7 +1186,7 @@ pub fn dialog(app: &mut App, ctx: &egui::Context) {
                     tr!("window-current-version").to_owned()
                 } else {
                     // An update's dialog whose state a later check has moved on.
-                    format!("ReChord {} is out.", d.version)
+                    format!("BitChord {} is out.", d.version)
                 };
                 ui.label(egui::RichText::new(sub).font(theme::regular(13.5)).color(theme::text_dim()));
             });

@@ -130,33 +130,12 @@ jobs:
           Remove-Item $payload
 
       # The portable zip: the exe, the marker that makes it portable, README and LICENSE.
-      - name: Fetch bundled FFmpeg & FFprobe (GPL v3)
-        if: matrix.name == 'x64'
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = "Stop"
-          New-Item -ItemType Directory -Force -Path "bin", "dist_dl" | Out-Null
-          Invoke-WebRequest -Uri "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-win64-gpl.zip" -OutFile "dist_dl\ffmpeg.zip"
-          Expand-Archive -Path "dist_dl\ffmpeg.zip" -DestinationPath "dist_dl\ffmpeg" -Force
-          $ff = Get-ChildItem -Path "dist_dl\ffmpeg" -Recurse -Filter "ffmpeg.exe" | Select-Object -First 1
-          $fp = Get-ChildItem -Path "dist_dl\ffmpeg" -Recurse -Filter "ffprobe.exe" | Select-Object -First 1
-          $lic = Get-ChildItem -Path "dist_dl\ffmpeg" -Recurse -Filter "LICENSE.txt" | Select-Object -First 1
-          Copy-Item $ff.FullName "bin\ffmpeg.exe" -Force
-          Copy-Item $fp.FullName "bin\ffprobe.exe" -Force
-          if ($lic) { Copy-Item $lic.FullName "bin\FFMPEG-LICENSE.txt" -Force }
-
       - name: Build portable zip
         run: |
           $out = "installer\Output\portable${{ matrix.suffix }}"
           New-Item -ItemType Directory -Force $out | Out-Null
           Copy-Item "${{ matrix.bin }}\bitchord.exe", installer\portable.txt, README.md, LICENSE $out
-          $items = @("bitchord.exe", "portable.txt", "README.md", "LICENSE")
-          if (Test-Path "bin") {
-            New-Item -ItemType Directory -Force -Path "$out\bin" | Out-Null
-            Copy-Item "bin\*" "$out\bin" -Force
-            $items += "bin"
-          }
-          & "$env:SystemRoot\System32\tar.exe" -a -c -f "installer\Output\bitchord-portable-$env:VERSION${{ matrix.suffix }}.zip" -C $out @items
+          & "$env:SystemRoot\System32\tar.exe" -a -c -f "installer\Output\bitchord-portable-$env:VERSION${{ matrix.suffix }}.zip" -C $out bitchord.exe portable.txt README.md LICENSE
           if ($LASTEXITCODE) { exit 1 }
 
       - uses: actions/upload-artifact@v4

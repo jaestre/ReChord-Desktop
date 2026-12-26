@@ -7,7 +7,7 @@ use egui::{Color32, Sense, Ui, pos2, vec2};
 use crate::cache::{self, Drive, Usage};
 use crate::theme;
 
-use super::{App, Dialog, Page, pages, widgets};
+use super::{App, Dialog, Page, glass, pages, widgets};
 
 // Mochy's storage palette, with light counterparts for the app's second mode: the
 // cards sit on the page's own background, so their fill is a card's rather than the
@@ -50,7 +50,7 @@ pub(super) fn settings_section(app: &mut App, ui: &mut Ui) {
     if let Some((songs, bytes)) = app.storage.take_removed() {
         app.toast(format!("Removed {songs} songs, {} freed", cache::format_size(bytes)));
     }
-    if !pages::filter_show(ui, "Storage cache disk space covers lyrics downloads remove clear junk folder") {
+    if !pages::filter_show(ui, "Storage cache disk space covers lyrics downloads remove clear junk folder keep played songs on disk for") {
         return;
     }
     let now = ui.input(|i| i.time);
@@ -79,10 +79,10 @@ pub(super) fn settings_section(app: &mut App, ui: &mut Ui) {
     let headline = match usage.as_ref() {
         Some(u) if u.drives.len() == 1 => {
             let percent = percent_of(u.total(), u.drives[0].total);
-            format!("ReChord uses {} of your storage ({percent}), which is split into", cache::format_size(u.total()))
+            format!("BitChord uses {} of your storage ({percent}), which is split into", cache::format_size(u.total()))
         }
-        Some(u) => format!("ReChord uses {} across {} disks, which is split into", cache::format_size(u.total()), u.drives.len()),
-        None => "Working out how much room ReChord takes…".to_owned(),
+        Some(u) => format!("BitChord uses {} across {} disks, which is split into", cache::format_size(u.total()), u.drives.len()),
+        None => "Working out how much room BitChord takes…".to_owned(),
     };
     section_text(ui, &headline);
     ui.add_space(14.0);
@@ -111,6 +111,43 @@ pub(super) fn settings_section(app: &mut App, ui: &mut Ui) {
     if let Some(d) = ask {
         app.dialog = Some(d);
     }
+
+    // Songs kept on disk as they played (upstream #1061): the fork's standard settings
+    // rows, under the Mochy cards the rest of the page is.
+    pages::settings_card(ui, |ui| {
+        pages::setting_row(ui, "Keep played songs on disk", Some("Songs you play are kept in the cache, so playing one again doesn't download it again. Downloads still come first. Turned off, the songs kept stay until you clear the cache."), |ui| {
+            if pages::toggle(ui, &mut app.audio_cache, "Keep played songs on disk").changed() {
+                app.apply_audio_cache();
+            }
+        });
+        pages::divider(ui);
+        let gb = |g: u32| format!("{g} GB");
+        let used = match usage.as_ref() {
+            _ if busy => "Clearing…".to_owned(),
+            // The sizes agree with the picker beside them, whose "5 GB" is the 2³⁰ the
+            // cap is measured in — not the decimal GB the cards above speak.
+            Some(u) => format!("{} of {} used", size_text(u.kept), gb(app.audio_cache_gb)),
+            None => "Working out how much is kept…".to_owned(),
+        };
+        ui.add_enabled_ui(app.audio_cache, |ui| {
+            pages::setting_row(ui, "Space for played songs", Some(&used), |ui| {
+                let btn = pages::dropdown_button(ui, &gb(app.audio_cache_gb), 120.0, "Space for played songs");
+                glass::popup(egui::Popup::menu(&btn), |ui| {
+                    ui.set_width(120.0);
+                    ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
+                    ui.add_space(4.0);
+                    for g in crate::audio_cache::CAPS_GB {
+                        if pages::option_row(ui, &gb(g), g == app.audio_cache_gb).clicked() {
+                            app.audio_cache_gb = g;
+                            app.apply_audio_cache();
+                            ui.close();
+                        }
+                    }
+                    ui.add_space(4.0);
+                });
+            });
+        });
+    });
 
     ui.add_space(26.0);
     section_text(ui, "Or");
@@ -143,7 +180,7 @@ fn overall_card(ui: &mut Ui, id: egui::Id, title: &str, drive: Option<&Drive>) {
         };
         let mut x = rect.left();
         swatch(p, x, GREEN);
-        let g = p.layout_no_wrap("ReChord".to_owned(), theme::semibold(16.0), theme::text());
+        let g = p.layout_no_wrap("BitChord".to_owned(), theme::semibold(16.0), theme::text());
         p.galley(pos2(x + 28.0, rect.center().y - g.size().y / 2.0), g.clone(), theme::text());
         x += 28.0 + g.size().x + 16.0;
         swatch(p, x, OTHERS);
@@ -165,7 +202,7 @@ fn breakdown_card(ui: &mut Ui, id: egui::Id, usage: Option<&Usage>) {
         None => (0, 0, 0),
     };
     storage_card(ui, |ui| {
-        ui.label(egui::RichText::new("ReChord app data usage").font(theme::bold(17.0)).color(theme::text()));
+        ui.label(egui::RichText::new("BitChord app data usage").font(theme::bold(17.0)).color(theme::text()));
         ui.add_space(14.0);
         usage_bar(ui, id.with("bar"), &[(ORANGE, cache), (GREEN, songs), (BLUE, data)], cache + songs + data);
         ui.add_space(16.0);
@@ -348,5 +385,34 @@ fn percent_of(part: u64, total: u64) -> String {
         format!("{p:.1}%")
     } else {
         format!("{}%", p as u64)
+    }
+}
+
+/// A kept cache's size, as the setting's own numbers go: a GB here is the 2³⁰ `cap_bytes`
+/// measures and the picker picks, so "5 GB" stays the "5 GB" beside it. The cards above
+/// speak powers of 1000 (`cache::format_size`); this line must agree with the picker.
+fn size_text(bytes: u64) -> String {
+    let mb = bytes as f64 / (1024.0 * 1024.0);
+    if mb >= 1024.0 {
+        format!("{:.1} GB", mb / 1024.0)
+    } else if bytes > 0 && mb < 1.0 {
+        "Less than 1 MB".to_owned()
+    } else {
+        format!("{} MB", mb.round() as u64)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::size_text;
+
+    #[test]
+    fn kept_sizes_speak_the_picker_own_numbers() {
+        assert_eq!(size_text(0), "0 MB");
+        assert_eq!(size_text(1000), "Less than 1 MB");
+        assert_eq!(size_text(98 * 1024 * 1024 + 300_000), "98 MB");
+        assert_eq!(size_text(1536 * 1024 * 1024), "1.5 GB");
+        // The cap a 5 GB pick allows, named in the same numbers the picker does.
+        assert_eq!(size_text(crate::audio_cache::cap_bytes(5)), "5.0 GB");
     }
 }

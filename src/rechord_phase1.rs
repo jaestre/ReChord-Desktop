@@ -48,7 +48,6 @@ impl PlaybackFace {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LocalLibrarySection {
     Songs,
-    HiRes,
     Artists,
     Albums,
     AlbumArtists,
@@ -62,9 +61,8 @@ pub enum LocalLibrarySection {
 }
 
 impl LocalLibrarySection {
-    pub const ALL: [Self; 12] = [
+    pub const ALL: [Self; 11] = [
         Self::Songs,
-        Self::HiRes,
         Self::Artists,
         Self::Albums,
         Self::AlbumArtists,
@@ -80,7 +78,6 @@ impl LocalLibrarySection {
     pub fn label(self) -> &'static str {
         match self {
             Self::Songs => "Songs",
-            Self::HiRes => "Hi-Res",
             Self::Artists => "Artists",
             Self::Albums => "Albums",
             Self::AlbumArtists => "Album Artists",

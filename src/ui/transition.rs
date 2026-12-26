@@ -43,21 +43,14 @@ pub(super) fn settings(app: &mut App, ui: &mut Ui) {
     settings_section(ui, "Transition", None, bp.then_some(super::pages::BIT_PERFECT_BYPASS), |ui| {
         ui.add_enabled_ui(!bp, |ui| {
             heading(ui, "Music transitions");
-            setting_row(
-                ui,
-                "Enable crossfade & transitions",
-                Some("Turn off to play songs cleanly end-to-end with zero crossfading (also disables blended skips)."),
-                |ui| {
-                    let mut enabled = app.transition.mode != Mode::Off;
-                    if toggle(ui, &mut enabled, "Enable crossfade & transitions").changed() {
-                        app.transition.mode = if enabled { Mode::DEFAULT } else { Mode::Off };
-                        if !enabled {
-                            app.transition.blend_skips = false;
-                        }
-                        app.set_transition();
-                    }
-                },
-            );
+            setting_row(ui, "Off (I hate having fun)", None, |ui| {
+                // Turning "off" off brings back the everyday mix (Mochy's `DefaultTransitionMode`).
+                let mut off = app.transition.mode == Mode::Off;
+                if toggle(ui, &mut off, "Off (I hate having fun)").changed() {
+                    app.transition.mode = if off { Mode::Off } else { Mode::DEFAULT };
+                    app.set_transition();
+                }
+            });
             divider(ui);
             mode_grid(app, ui);
         });
@@ -153,9 +146,8 @@ fn mode_grid(app: &mut App, ui: &mut Ui) {
         let &(_, (x, wf, row, opened), fold, natural) = places.iter().find(|&&(m, ..)| m == wide).unwrap();
         let rect = card_rect(grid, x, wf, row, row_step, card_height(opened, fold, natural, small_stage), w);
         let resp = ui.interact(rect, scope.with(("card", wide)), Sense::click());
-        if resp.clicked() {
-            // Clicking the already-selected card turns crossfading Off cleanly!
-            pick = Some(if wide == selected { Mode::Off } else { wide });
+        if wide != selected && resp.clicked() {
+            pick = Some(wide);
         }
         card(ui, rect, wide, wide == selected, opened, level, manual_secs, animate, resp, app, match wide {
             Mode::Manual => manual_length,
@@ -277,7 +269,7 @@ fn manual_length(app: &mut App, ui: &mut Ui) {
 /// ahead" and "Layered effect" do.
 fn crossmix_controls(app: &mut App, ui: &mut Ui) {
     ui.add_space(16.0);
-    control_heading(ui, "Transition", "Let ReChord pick the one that fits each pair, or hear the same one every time. Saved with your settings; CrossMix still picks the blend that fits each pair.");
+    control_heading(ui, "Transition", "Let BitChord pick the one that fits each pair, or hear the same one every time. Saved with your settings; CrossMix still picks the blend that fits each pair.");
     ui.add_space(10.0);
     style_select(app, ui);
 
@@ -322,7 +314,7 @@ fn control_heading(ui: &mut Ui, title: &str, detail: &str) {
 
 /// The crossmix style: the planner's own pick, or one of the 27 pinned.
 fn style_select(app: &mut App, ui: &mut Ui) {
-    let value = app.transition.style.map_or("Let ReChord choose", |s| s.label());
+    let value = app.transition.style.map_or("Let BitChord choose", |s| s.label());
     let btn = dropdown_button(ui, value, 230.0, "Crossmix style");
     let mut pick = None;
     egui::Popup::menu(&btn).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
@@ -331,7 +323,7 @@ fn style_select(app: &mut App, ui: &mut Ui) {
         let max_height = (ui.ctx().content_rect().height() * 0.6).min(360.0);
         egui::ScrollArea::vertical().max_height(max_height).show(ui, |ui| {
             ui.add_space(4.0);
-            if option_row(ui, "Let ReChord choose", app.transition.style.is_none()).clicked() {
+            if option_row(ui, "Let BitChord choose", app.transition.style.is_none()).clicked() {
                 pick = Some(None);
             }
             for style in crate::transition::Style::PINNABLE {
@@ -388,9 +380,6 @@ fn card_row(ui: &mut Ui, label: &str, control: impl FnOnce(&mut Ui)) {
 
 /// One line of small print under a control: what it saves versus what it does yet.
 fn caption(ui: &mut Ui, text: &str) {
-    if super::pages::filtering() {
-        return;
-    }
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 14.0), Sense::hover());
     ui.painter().text(pos2(rect.left() + 6.0, rect.center().y), Align2::LEFT_CENTER, text, theme::regular(11.0), theme::text_dim());
 }
