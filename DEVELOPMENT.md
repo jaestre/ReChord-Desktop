@@ -143,6 +143,7 @@ elease, .rustc_info.json, CACHEDIR.TAG.
 > - **"Document development"** — integrate any new `RECHORD_*_NOTES.md` (or equivalent wave/drop notes) into this `DEVELOPMENT.md` and add/update this index. Original note files may be deleted after integration; `DEVELOPMENT.md` is the canonical indexed record.
 > - **"End task"** — rebuild/check as appropriate, prune `target/debug` and `target/tmp` (keep `target/release`), update `DEVELOPMENT.md` with the build/result notes, and verify the working tree is clean of build junk.
 > - **"Sync to the repo"** — commit all intended changes, push, and verify `local main == origin/main` with a clean working tree.
+> - **Release packaging ("publish a release")** — Every release is a single ZIP of a folder named `ReChord v<VERSION>` (e.g. `ReChord v1.20.17`), attached to GitHub tag `v<VERSION>` titled `ReChord v<VERSION>`. Inside the folder: `ReChord-PC-v<VERSION>.exe`, `LICENSE`, `portable.txt`, `README.md`, and `bin/` containing exactly the three bundled apps `ffmpeg.exe`, `ffprobe.exe`, `yt-dlp.exe` (plus `FFMPEG-LICENSE.txt`). The ZIP itself is named `ReChord v<VERSION>.zip`. Do not commit the ZIP or the staging folder.
 >
 > These are three separate tasks/shortcuts. When merging a folder or completing a wave/drop, do **document development** for the notes, then **end task** for the build/prune, then **sync to the repo**.
 
