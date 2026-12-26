@@ -292,7 +292,7 @@ pub fn init(wake: impl Fn() + Send + Sync + 'static) {
 
     // 1. BitChord (application menu)
     let app_menu = NSMenu::new(mtm);
-    app_menu.addItem(&std_item(mtm, ns_string!("About BitChord"), Some(sel!(orderFrontStandardAboutPanel:)), ns_string!(""), None));
+    app_menu.addItem(&std_item(mtm, ns_string!("About ReChord"), Some(sel!(orderFrontStandardAboutPanel:)), ns_string!(""), None));
     app_menu.addItem(&NSMenuItem::separatorItem(mtm));
 
     let settings_menu = NSMenu::initWithTitle(mtm.alloc(), ns_string!("Settings"));
@@ -318,7 +318,7 @@ pub fn init(wake: impl Fn() + Send + Sync + 'static) {
     app_menu.addItem(&services_item);
     app_menu.addItem(&NSMenuItem::separatorItem(mtm));
 
-    app_menu.addItem(&std_item(mtm, ns_string!("Hide BitChord"), Some(sel!(hide:)), ns_string!("h"), None));
+    app_menu.addItem(&std_item(mtm, ns_string!("Hide ReChord"), Some(sel!(hide:)), ns_string!("h"), None));
     app_menu.addItem(&std_item(
         mtm,
         ns_string!("Hide Others"),
@@ -328,8 +328,8 @@ pub fn init(wake: impl Fn() + Send + Sync + 'static) {
     ));
     app_menu.addItem(&std_item(mtm, ns_string!("Show All"), Some(sel!(unhideAllApplications:)), ns_string!(""), None));
     app_menu.addItem(&NSMenuItem::separatorItem(mtm));
-    app_menu.addItem(&cmd_item(mtm, target_obj, ns_string!("Quit BitChord"), Cmd::Quit, ns_string!("q"), None, None));
-    add_submenu(mtm, &menubar, ns_string!("BitChord"), &app_menu);
+    app_menu.addItem(&cmd_item(mtm, target_obj, ns_string!("Quit ReChord"), Cmd::Quit, ns_string!("q"), None, None));
+    add_submenu(mtm, &menubar, ns_string!("ReChord"), &app_menu);
 
     // 2. File
     let file_menu = NSMenu::initWithTitle(mtm.alloc(), ns_string!("File"));
@@ -560,7 +560,7 @@ pub fn init(wake: impl Fn() + Send + Sync + 'static) {
     let help_menu = NSMenu::initWithTitle(mtm.alloc(), ns_string!("Help"));
     help_menu.addItem(&cmd_item(mtm, target_obj, ns_string!("Keyboard Shortcuts\u{2026}"), Cmd::SettingsShortcuts, ns_string!(""), None, Some("keyboard")));
     help_menu.addItem(&NSMenuItem::separatorItem(mtm));
-    help_menu.addItem(&cmd_item(mtm, target_obj, ns_string!("BitChord on GitHub"), Cmd::OpenGitHub, ns_string!(""), None, Some("safari")));
+    help_menu.addItem(&cmd_item(mtm, target_obj, ns_string!("ReChord on GitHub"), Cmd::OpenGitHub, ns_string!(""), None, Some("safari")));
     help_menu.addItem(&cmd_item(mtm, target_obj, ns_string!("Report an Issue\u{2026}"), Cmd::ReportIssue, ns_string!(""), None, Some("exclamationmark.bubble")));
     help_menu.addItem(&NSMenuItem::separatorItem(mtm));
     help_menu.addItem(&cmd_item(mtm, target_obj, ns_string!("Check for Updates\u{2026}"), Cmd::CheckUpdates, ns_string!(""), None, Some("arrow.triangle.2.circlepath")));

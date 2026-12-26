@@ -173,6 +173,11 @@ pub const WEBVIEW_HOOK_SCRIPT: &str = r#"(function(){
   try {
     if (window.__bitchordRechordHooked) return;
     window.__bitchordRechordHooked = true;
+    function emitQobuz(tok, appId) {
+      if (tok && String(tok).length >= 16 && window.ipc) {
+        window.ipc.postMessage(JSON.stringify({ kind: 'qobuz_token', token: String(tok), app_id: String(appId || window.__rcQApp || '') }));
+      }
+    }
     var origFetch = window.fetch;
     if (origFetch) {
       window.fetch = function(input, init) {
@@ -181,21 +186,46 @@ pub const WEBVIEW_HOOK_SCRIPT: &str = r#"(function(){
           if (h) {
             var qTok = h['X-User-Auth-Token'] || h['x-user-auth-token'] || (h.get && h.get('X-User-Auth-Token'));
             var qApp = h['X-App-Id'] || h['x-app-id'] || (h.get && h.get('X-App-Id'));
-            if (qTok && window.ipc) {
-              window.ipc.postMessage(JSON.stringify({ kind: 'qobuz_token', token: String(qTok), app_id: String(qApp || '') }));
-            }
+            if (qApp) window.__rcQApp = String(qApp);
+            if (qTok) emitQobuz(qTok, qApp);
+            var reqUrl = String((typeof input === 'string' ? input : (input && input.url)) || '');
             var auth = h['Authorization'] || h['authorization'] || (h.get && h.get('Authorization'));
-            if (auth && String(auth).toLowerCase().indexOf('bearer ') === 0 && window.ipc) {
-              window.ipc.postMessage(JSON.stringify({ kind: 'tidal_bearer', token: String(auth).slice(7) }));
+            if (auth && String(auth).toLowerCase().indexOf('bearer ') === 0) {
+              var bTok = String(auth).slice(7).trim();
+              if (bTok.length >= 40) window.__rcTidalLastBearer = bTok;
+              // Never emit guest bearers! Only emit a bearer seen on a real signed-in user endpoint
+              if (reqUrl.indexOf('/v1/users/') !== -1 && bTok.length >= 40 && window.ipc && !window.__rcTidalSent) {
+                window.__rcTidalSent = true;
+                window.ipc.postMessage(JSON.stringify({ kind: 'tidal_bearer', token: bTok }));
+              }
             }
+          }
+        } catch (_) {}
+        var reqBodyStr = '';
+        try {
+          if (init && init.body) {
+            reqBodyStr = typeof init.body === 'string' ? init.body : (init.body.toString ? init.body.toString() : '');
           }
         } catch (_) {}
         return origFetch.apply(this, arguments).then(function(res) {
           try {
             var url = String((typeof input === 'string' ? input : (input && input.url)) || '');
             if (url.indexOf('auth.tidal.com/v1/oauth2/token') !== -1 && res.ok) {
+              var cid = '';
+              try {
+                var m = reqBodyStr.match(/client_id=([^&]+)/);
+                if (m && m[1]) cid = decodeURIComponent(m[1]);
+              } catch (_) {}
               res.clone().text().then(function(txt) {
-                if (window.ipc) window.ipc.postMessage(JSON.stringify({ kind: 'tidal_token_json', body: txt }));
+                if (txt && txt.indexOf('access_token') !== -1 && window.ipc) {
+                  window.__rcTidalSent = true;
+                  window.ipc.postMessage(JSON.stringify({ kind: 'tidal_oauth', client_id: cid, body: txt }));
+                }
+              }).catch(function(){});
+            }
+            if (url.indexOf('/api.json/0.2/user/login') !== -1 && res.ok) {
+              res.clone().json().then(function(j) {
+                if (j && j.user_auth_token) emitQobuz(j.user_auth_token, window.__rcQApp || '');
               }).catch(function(){});
             }
           } catch (_) {}
@@ -203,5 +233,46 @@ pub const WEBVIEW_HOOK_SCRIPT: &str = r#"(function(){
         });
       };
     }
+    var origSetHeader = XMLHttpRequest.prototype.setRequestHeader;
+    if (origSetHeader) {
+      XMLHttpRequest.prototype.setRequestHeader = function(k, v) {
+        try {
+          var kl = String(k || '').toLowerCase();
+          if (kl === 'x-app-id' && v) window.__rcQApp = String(v);
+          if (kl === 'x-user-auth-token' && v) emitQobuz(v, window.__rcQApp || '');
+        } catch (_) {}
+        return origSetHeader.apply(this, arguments);
+      };
+    }
+    function scanQobuzStorage() {
+      try {
+        if (location.hostname.indexOf('qobuz.com') === -1) return;
+        var stores = [window.localStorage, window.sessionStorage];
+        for (var s = 0; s < stores.length; s++) {
+          var st = stores[s];
+          if (!st) continue;
+          for (var i = 0; i < st.length; i++) {
+            var k = st.key(i) || '';
+            var v = st.getItem(k) || '';
+            var kl = k.toLowerCase();
+            if ((kl === 'user_auth_token' || kl === 'qobuz_token') && v.length >= 16) {
+              emitQobuz(v, window.__rcQApp || '');
+              return;
+            }
+            if (v.indexOf('user_auth_token') !== -1) {
+              try {
+                var o = JSON.parse(v);
+                var t = o.user_auth_token || (o.user && o.user.user_auth_token) || (o.auth && o.auth.user_auth_token) || '';
+                if (typeof t === 'string' && t.length >= 16) {
+                  emitQobuz(t, window.__rcQApp || '');
+                  return;
+                }
+              } catch (_) {}
+            }
+          }
+        }
+      } catch (_) {}
+    }
+    setInterval(scanQobuzStorage, 1200);
   } catch (_) {}
 })();"#;

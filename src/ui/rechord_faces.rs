@@ -14,7 +14,7 @@ use crate::model::Track;
 use crate::rechord_phase1::PlaybackFace;
 use crate::theme;
 
-use super::{Action, App, pages, rechord_ui, widgets};
+use super::{Action, App, glass, pages, rechord_ui, widgets};
 
 const TONEARM_PNG: &[u8] = include_bytes!("../../assets/quality/tonearm_flat.png");
 const FLANGES_PNG: &[u8] = include_bytes!("../../assets/quality/flanges_mechanism.png");
@@ -71,14 +71,130 @@ const TONEARM_INNER_DEG: f32 = 116.31;
 const CASSETTE_SRC_W: f32 = 2720.0;
 const CASSETTE_SRC_H: f32 = 1530.0;
 
-// Exact Android `SpeakerDriver.kt` geometry fractions
+// Exact Android `SpeakerDriver.kt` (`7944.mp4`) geometry & suspension constants
 const SPEAKER_SCREW_FRACTION: f32 = 0.955;
 const SPEAKER_ARC_FRACTION: f32 = 0.902;
-const SPEAKER_SURROUND_OUTER: f32 = 0.858;
+const SPEAKER_SURROUND_OUTER: f32 = 0.860;
 const SPEAKER_CONE_FRACTION: f32 = 0.720;
 const SPEAKER_CAP_FRACTION: f32 = 0.330;
+const SPEAKER_BEZEL_MULT: f32 = 1.075;
 const CONE_TRAVEL: f32 = 0.070;
 const SCREEN_TRAVEL: f32 = 0.045;
+
+/// True damped voice-coil suspension + adaptive beat onset detector + inertial center-cap follower
+/// ported 1:1 from ReChord Android `SpeakerDriver.kt` (`SpeakerSpring` + `SpeakerBeat` + `SpeakerFollower`).
+#[derive(Clone, Debug)]
+pub struct SpeakerPhysicsState {
+    // SpeakerSpring (9 Hz damped suspension with air-draw pullback)
+    pub cone_pos: f32,
+    pub cone_vel: f32,
+    pub spring_push: f32,
+    pub spring_draw: f32,
+    // SpeakerFollower (5 Hz lagging center glass screen)
+    pub cap_pos: f32,
+    pub cap_vel: f32,
+    // SpeakerBeat (adaptive peak-normalized onset + bass-line sway)
+    pub beat_slow: f32,
+    pub beat_peak: f32,
+    pub beat_avg: f32,
+    pub beat_level: f32,
+    pub beat_last: f32,
+    pub since_kick: f32,
+    // Continuous low-frequency rumble clock
+    pub clock_secs: f32,
+    pub rumble_amp: f32,
+}
+
+impl Default for SpeakerPhysicsState {
+    fn default() -> Self {
+        Self {
+            cone_pos: 0.0,
+            cone_vel: 0.0,
+            spring_push: 0.0,
+            spring_draw: 0.0,
+            cap_pos: 0.0,
+            cap_vel: 0.0,
+            beat_slow: 0.0,
+            beat_peak: 0.15,
+            beat_avg: 0.0,
+            beat_level: 0.0,
+            beat_last: 0.0,
+            since_kick: 1.0,
+            clock_secs: 0.0,
+            rumble_amp: 0.0,
+        }
+    }
+}
+
+impl SpeakerPhysicsState {
+    pub fn step_active(&mut self, heard_bass: f32, dt: f32) {
+        let dt = dt.clamp(0.0, 0.05);
+        self.clock_secs += dt;
+        self.since_kick += dt;
+
+        // 1. Adaptive beat detector (`SpeakerBeat::feed`)
+        self.beat_peak = heard_bass.max(self.beat_peak * (-dt / 8.0).exp());
+        let bass = heard_bass / self.beat_peak.max(0.15);
+        let rise = bass - self.beat_slow;
+        let onset = rise > 0.10 && bass > self.beat_last && self.since_kick >= 0.11;
+        self.beat_slow += rise * (1.0 - (-dt / 0.25).exp());
+        self.beat_avg += (bass - self.beat_avg) * (1.0 - (-dt / 1.2).exp());
+        let lvl_tau = if bass > self.beat_level { 0.07 } else { 0.25 };
+        self.beat_level += (bass - self.beat_level) * (1.0 - (-dt / lvl_tau).exp());
+        self.beat_last = bass;
+
+        let kick = if onset {
+            self.since_kick = 0.0;
+            ((0.35 + 1.4 * rise) * (0.5 + 0.5 * bass * bass)).min(1.05)
+        } else {
+            0.0
+        };
+        if kick > 0.0 {
+            self.spring_push = (self.spring_push + kick * 1.25).min(2.1);
+            self.cone_vel += kick * 14.5;
+        }
+
+        // 2. Sustained sub-bass rumble + breathing sway (`SpeakerBeat::sway` + `speakerBreath`)
+        let sway = 1.2 * (self.beat_level - 0.75 * self.beat_avg);
+        let turn = TAU * self.clock_secs;
+        let breath = 0.08 * (turn * 0.7).sin() + 0.04 * (turn * 1.9).sin();
+        // Micro-rumble during sustained bass notes (22–38 Hz physical diaphragm flutter)
+        let target_rumble = (self.beat_level - 0.22).max(0.0) * 0.22;
+        self.rumble_amp += (target_rumble - self.rumble_amp) * (dt * 14.0).min(1.0);
+        let micro_rumble = self.rumble_amp * ((turn * 26.0).sin() * 0.65 + (turn * 41.0).sin() * 0.35);
+        let rest = (sway + breath * self.beat_level.clamp(0.15, 1.0) + micro_rumble).clamp(-0.55, 0.85);
+
+        // 3. Sub-stepped 9 Hz damped suspension (`SpeakerSpring::step`) + 5 Hz cap follower (`SpeakerFollower::step`)
+        let w_cone = TAU * 9.0;
+        let w_cap = TAU * 5.0;
+        let mut left = dt;
+        while left > 0.0 {
+            let h = left.min(0.004);
+            self.spring_push *= (-h / 0.15).exp();
+            self.spring_draw += (self.spring_push - self.spring_draw) * (h / 0.20);
+            let target = rest + self.spring_push - 0.8 * self.spring_draw;
+            self.cone_vel += (-w_cone * w_cone * (self.cone_pos - target) - 2.0 * 0.5 * w_cone * self.cone_vel) * h;
+            self.cone_pos = (self.cone_pos + self.cone_vel * h).clamp(-0.7, 1.4);
+
+            self.cap_vel += (w_cap * w_cap * (self.cone_pos - self.cap_pos) - w_cap * self.cap_vel) * h;
+            self.cap_pos = (self.cap_pos + self.cap_vel * h).clamp(-1.0, 1.6);
+            left -= h;
+        }
+
+    }
+
+    pub fn step_idle(&mut self, dt: f32) {
+        let dt = dt.clamp(0.0, 0.05);
+        let decay = (dt * 10.0).min(1.0);
+        self.cone_pos *= 1.0 - decay;
+        self.cone_vel *= 1.0 - decay;
+        self.spring_push *= 1.0 - decay;
+        self.spring_draw *= 1.0 - decay;
+        self.cap_pos *= 1.0 - decay;
+        self.cap_vel *= 1.0 - decay;
+        self.rumble_amp *= 1.0 - decay;
+    }
+}
 
 // ============================================================================
 // Pixel-centered geometric vector icons (exact v1.18 `src/ui/icons.rs` glyphs)
@@ -124,6 +240,7 @@ pub fn draw_vec_icon(painter: &egui::Painter, kind: VecIcon, c: Pos2, r: f32, co
                 painter.add(Shape::line(arc, Stroke::new(sw * 0.80, color.gamma_multiply(0.85))));
             }
         }
+
         VecIcon::MoreDots => {
             let dr = (r * 0.15).max(1.5);
             for dx in [-5.2_f32, 0.0, 5.2] {
@@ -318,19 +435,18 @@ pub struct FaceSeekOutcome {
     pub commit_frac: Option<f32>,
 }
 
-pub fn resolve_speaker_base_rgb(color_mode: usize, accent: Color32, custom: [u8; 3]) -> [u8; 3] {
+pub fn resolve_speaker_base_rgb(color_mode: usize, finish_idx: usize, accent: Color32, custom: [u8; 3]) -> [u8; 3] {
     match color_mode {
-        0 => [82, 86, 96],
+        0 => match finish_idx % 3 {
+            2 => [146, 152, 162],
+            _ => [78, 82, 90],
+        },
         1 => [
-            ((accent.r() as f32 * 0.62) + 32.0).clamp(42.0, 178.0) as u8,
-            ((accent.g() as f32 * 0.62) + 36.0).clamp(46.0, 182.0) as u8,
-            ((accent.b() as f32 * 0.68) + 44.0).clamp(54.0, 196.0) as u8,
+            ((accent.r() as f32 * 0.78) + 18.0).clamp(24.0, 205.0) as u8,
+            ((accent.g() as f32 * 0.78) + 20.0).clamp(26.0, 208.0) as u8,
+            ((accent.b() as f32 * 0.82) + 24.0).clamp(30.0, 218.0) as u8,
         ],
-        _ => [
-            (custom[0] as f32 * 0.85).clamp(32.0, 200.0) as u8,
-            (custom[1] as f32 * 0.85).clamp(32.0, 200.0) as u8,
-            (custom[2] as f32 * 0.85).clamp(32.0, 200.0) as u8,
-        ],
+        _ => custom,
     }
 }
 
@@ -603,63 +719,70 @@ pub fn generate_speaker_cone_rgba(finish_idx: usize, base_rgb: [u8; 3], dim: usi
             let edge_aa = ((1.0 - r) / aa).clamp(0.0, 1.0);
             let ang = ny.atan2(nx);
 
-            // 2.5D conical frustum shading: deeper bowl toward center, lit from top-left (-0.707, -0.707)
+            // 2.5D conical frustum shading: deeper bowl toward center, rich lower-right illuminated bowl
             let depth_t = ((r - cap_share) / (1.0 - cap_share)).clamp(0.0, 1.0);
-            let base = lerp3(cone_deep, cone_c, depth_t.powf(0.82));
-            let center_ao = smoothstep(cap_share + 0.30, cap_share, r) * 0.36;
-            let dir_grad = (-nx * 0.707 - ny * 0.707); // +1 top-left, -1 bottom-right
-            // Surround casts a soft crescent shadow onto the cone's top-left inner wall & bottom-right edge
-            let outer_ao = smoothstep(0.88, 1.0, r) * (0.34 + 0.18 * (-dir_grad).max(0.0));
-
-            // 14 concentric 3D relief ridges (exact Android `SPEAKER_RIDGES = 14`, top-left lit + bottom-right shadowed)
-            let ridge_phase = (depth_t * 14.0) * TAU;
-            let ridge_slope = ridge_phase.cos();
-            let ridge_3d = ridge_slope * (0.042 + 0.028 * dir_grad);
+            let base = lerp3(cone_deep, cone_c, depth_t.powf(0.75));
+            let center_ao = smoothstep(cap_share + 0.26, cap_share, r) * 0.42;
+            let dir_grad = (nx * 0.48 + ny * 0.86).clamp(-1.0, 1.0);
+            let outer_ao = smoothstep(0.86, 1.0, r) * (0.40 + 0.22 * (-dir_grad).max(0.0));
 
             let mut col = match fin {
                 0 => {
-                    // Paper: fine fibrous organic pulp + concentric pressed ribs + soft diffuse sheen
-                    let fibers = (fbm(nx * 22.0, ny * 22.0) - 0.5) * 0.11;
-                    let fine = (hash2(px as f32 * 0.8, py as f32 * 0.8) - 0.5) * 0.035;
-                    let lobe = (ang * 2.0 - 0.785).cos().abs().powf(3.0) * 0.08;
+                    // Paper: 19 crisp concentric corrugated pressed ribs + fine fibrous pulp
+                    let rib = (depth_t * 19.0 * TAU).cos();
+                    let rib_shade = rib * 0.175 + rib.max(0.0).powf(2.0) * 0.075;
+                    let fine = (hash2(px as f32 * 0.7, py as f32 * 0.7) - 0.5) * 0.032;
+                    let shade = (0.96 - center_ao - outer_ao + rib_shade + fine).clamp(0.08, 1.28);
+                    let spec = rib.max(0.0).powf(3.0) * (0.045 + 0.055 * dir_grad.max(0.0));
                     [
-                        base[0] * (1.0 - center_ao - outer_ao + fibers + fine + ridge_3d * 1.15) + lobe,
-                        base[1] * (1.0 - center_ao - outer_ao + fibers + fine + ridge_3d * 1.15) + lobe,
-                        base[2] * (1.0 - center_ao - outer_ao + fibers + fine + ridge_3d * 1.15) + lobe,
+                        base[0] * shade + spec * 0.75,
+                        base[1] * shade + spec * 0.82,
+                        base[2] * shade + spec * 0.90,
                     ]
                 }
                 1 => {
-                    // Woven carbon/Kevlar twill: crisp radial-foreshortened woven threads + diagonal specular
-                    let u = nx * 28.0;
-                    let v = ny * 28.0;
-                    let warp = ((u + v) * std::f32::consts::PI).sin();
-                    let weft = ((u - v) * std::f32::consts::PI).cos();
-                    let twill = (warp * weft) * 0.14;
-                    let spec = (ang * 2.0 - 0.785).cos().abs().powf(2.6) * 0.18;
-                    let shade = (1.0 - center_ao - outer_ao + twill + ridge_3d * 0.75).clamp(0.12, 1.25);
+                    // Woven: true 45° diagonal 2×2 carbon/Kevlar twill basketweave
+                    let scale = 30.0;
+                    let u = (nx * 0.7071 - ny * 0.7071) * scale;
+                    let v = (nx * 0.7071 + ny * 0.7071) * scale;
+                    let iu = u.floor() as i32;
+                    let iv = v.floor() as i32;
+                    let fu = u - u.floor();
+                    let fv = v - v.floor();
+                    let warp_top = (iu + iv).rem_euclid(4) < 2;
+                    let (along, across) = if warp_top { (fu, fv) } else { (fv, fu) };
+                    let bundle_h = (across * std::f32::consts::PI).sin().powf(0.55);
+                    let edge_crevice = smoothstep(0.0, 0.14, across) * smoothstep(1.0, 0.86, across)
+                        * smoothstep(0.0, 0.08, along) * smoothstep(1.0, 0.92, along);
+                    let sheen_dir = if warp_top { 0.88 + 0.24 * dir_grad } else { 0.68 - 0.14 * dir_grad };
+                    let thread_lit = (0.28 + 0.88 * bundle_h * sheen_dir) * (0.22 + 0.78 * edge_crevice);
+                    let bowl = (1.0 - center_ao * 0.88 - outer_ao * 0.95).clamp(0.14, 1.15);
+                    let shade = (thread_lit * bowl).clamp(0.05, 1.32);
+                    let gloss = (bundle_h.powf(4.0) * edge_crevice * (0.08 + 0.11 * dir_grad.max(0.0))) * if warp_top { 1.0 } else { 0.45 };
                     [
-                        base[0] * shade + spec * 0.85,
-                        base[1] * shade + spec * 0.88,
-                        base[2] * shade + spec * 0.92,
+                        base[0] * shade + gloss * 0.85,
+                        base[1] * shade + gloss * 0.88,
+                        base[2] * shade + gloss * 0.95,
                     ]
                 }
                 _ => {
-                    // Brushed aluminum: crisp v1.18 radial brushed sheen without blowing out to pure white
-                    let lobe1 = (ang * 2.0 - 0.785).cos().abs().powf(2.2) * 0.26;
-                    let lobe2 = (ang * 2.0 + 0.785).cos().abs().powf(3.4) * 0.10;
-                    let lathe = (r * 76.0 * TAU).sin() * 0.028;
-                    let shade = (0.94 - center_ao - outer_ao + lathe + ridge_3d * 0.9).clamp(0.14, 1.06);
-                    let m = lerp3(base, [0.84, 0.88, 0.94], 0.18);
+                    // Brushed aluminum: 128-ring concentric lathe micro-grooves + twin diagonal metallic fans
+                    let fan_a = (ang * 2.0 - 0.92).cos().abs().powf(1.85);
+                    let fan_b = (ang * 2.0 + 2.22).cos().abs().powf(2.4);
+                    let lathe = (r * 128.0 * TAU).sin() * 0.036 + (r * 42.0 * TAU).sin() * 0.014;
+                    let bowl = (0.76 - center_ao * 0.78 - outer_ao * 0.92 + lathe).clamp(0.12, 1.05);
+                    let metal_base = lerp3(base, [0.84, 0.87, 0.92], 0.28);
+                    let metal_hi = lerp3(base, [0.96, 0.98, 1.0], 0.56);
+                    let hi = (fan_a * 0.56 + fan_b * 0.22) * (1.0 - center_ao * 0.5 - outer_ao * 0.65);
                     [
-                        m[0] * shade + lobe1 + lobe2,
-                        m[1] * shade + lobe1 + lobe2,
-                        m[2] * shade + lobe1 * 1.05 + lobe2,
+                        metal_base[0] * bowl + metal_hi[0] * hi,
+                        metal_base[1] * bowl + metal_hi[1] * hi,
+                        metal_base[2] * bowl + metal_hi[2] * hi,
                     ]
                 }
             };
 
-            // Directional 2.5D bowl light gradient
-            let bowl_lit = 1.0 + dir_grad * 0.11;
+            let bowl_lit = 1.0 + dir_grad * 0.14;
             for ch in &mut col {
                 *ch = (*ch * bowl_lit).clamp(0.0, 1.0);
             }
@@ -683,7 +806,7 @@ pub fn speaker_cone_only_texture(
 ) -> TextureHandle {
     let fin = finish_idx % 3;
     let q = [base_rgb[0] & 0xFC, base_rgb[1] & 0xFC, base_rgb[2] & 0xFC];
-    let key = egui::Id::new(("rechord-spk-cone-v5", fin, q, dim));
+    let key = egui::Id::new(("rechord-spk-cone-v9", fin, q, dim));
     if let Some(tex) = ctx.data(|d| d.get_temp::<TextureHandle>(key)) {
         return tex;
     }
@@ -737,9 +860,50 @@ fn speaker_dome_cap_texture(ctx: &egui::Context, dim: usize) -> TextureHandle {
     tex
 }
 
-/// Paints a single v1.18 2.5D multi-layer Speaker Driver: stationary 8-screw cast-metal frame,
-/// single soft outer drop shadow, dynamic rubber surround, moving 14-ridge frustum cone,
-/// INSIDE-OUT acoustic ripples across the cone, and v1.18's smooth matte-black 3D dome dust cap!
+/// Plump 360° glossy black rubber half-roll surround texture (ZERO second-quadrant grey crescent,
+/// smooth specular upper crest tapering seamlessly into a deep black lower shadow!).
+fn speaker_surround_texture(ctx: &egui::Context, dim: usize) -> TextureHandle {
+    let key = egui::Id::new(("rechord-spk-surround-v9", dim));
+    if let Some(tex) = ctx.data(|d| d.get_temp::<TextureHandle>(key)) {
+        return tex;
+    }
+    let mut pixels = vec![0u8; dim * dim * 4];
+    let inv = 2.0 / (dim as f32);
+    let aa = 2.4 / (dim as f32);
+    let inner = SPEAKER_CONE_FRACTION / SPEAKER_SURROUND_OUTER;
+    for py in 0..dim {
+        let ny = (py as f32 + 0.5) * inv - 1.0;
+        for px in 0..dim {
+            let nx = (px as f32 + 0.5) * inv - 1.0;
+            let r = (nx * nx + ny * ny).sqrt();
+            if r > 1.0 || r < inner * 0.86 {
+                continue;
+            }
+            let outer_aa = ((1.0 - r) / aa).clamp(0.0, 1.0);
+            let u = ((r - inner * 0.96) / (1.0 - inner * 0.96)).clamp(0.0, 1.0);
+            let arch = (u * std::f32::consts::PI).sin();
+            let dir_lit = ((-nx * 0.42 - ny * 0.90) * 0.5 + 0.5).clamp(0.0, 1.0);
+            let spec_broad = arch.powf(2.0) * (0.045 + 0.20 * dir_lit.powf(1.8));
+            let spec_tight = arch.powf(7.5) * (0.025 + 0.24 * dir_lit.powf(3.0));
+            let trough_ao = (1.0 - arch) * 0.032;
+            let v = (0.034 + spec_broad + spec_tight - trough_ao).clamp(0.012, 0.44);
+            let i = (py * dim + px) * 4;
+            pixels[i] = (v * 255.0) as u8;
+            pixels[i + 1] = ((v * 1.02) * 255.0) as u8;
+            pixels[i + 2] = ((v * 1.06) * 255.0) as u8;
+            pixels[i + 3] = (outer_aa * 255.0) as u8;
+        }
+    }
+    let ci = ColorImage::from_rgba_unmultiplied([dim, dim], &pixels);
+    let tex = ctx.load_texture(format!("rechord_spk_surr_v9_{dim}"), ci, TextureOptions::LINEAR);
+    ctx.data_mut(|d| d.insert_temp(key, tex.clone()));
+    tex
+}
+
+/// Paints a single unified 2.5D multi-layer Speaker Driver (`7944.mp4` + Part 1 Simple references):
+/// zero outer shadow bands, stationary 8-screw frame, plump 360° glossy surround flexing with `cone_r`,
+/// moving 2.5D cone (`Paper` / `2x2 Twill Woven` / `Brushed aluminum`), zero artificial shiny rings,
+/// and lagging center cap (`Album art` glass screen or smooth `Matte dome`).
 #[allow(clippy::too_many_arguments)]
 fn paint_25d_speaker_driver(
     ui: &mut Ui,
@@ -753,23 +917,18 @@ fn paint_25d_speaker_driver(
     photo: bool,
     push: f32,
     cap_push: f32,
-    rings: &[(f32, f32); 3],
+    show_album_art_cap: bool,
+    thumbs: Option<&[crate::model::Thumb]>,
+    px: u32,
+    salt: &str,
 ) {
-    // 1. SINGLE soft radial drop shadow behind stationary frame (ZERO double shadow!)
-    for step in (1..=4).rev() {
-        let t = step as f32 / 4.0;
-        let sr = base_r * (1.01 + t * 0.08);
-        let a = ((1.0 - t * 0.72) * 34.0) as u8;
-        painter.circle_filled(center + vec2(base_r * 0.03 * t, base_r * 0.09 * t), sr, Color32::from_black_alpha(a));
-    }
-
     let cone_r_rest = base_r * SPEAKER_CONE_FRACTION;
     let cone_r = cone_r_rest * (1.0 + CONE_TRAVEL * push);
     let surr_outer = base_r * SPEAKER_SURROUND_OUTER;
-    let cap_r = base_r * 0.305 * (1.0 + (CONE_TRAVEL + SCREEN_TRAVEL * 0.5) * cap_push);
+    let cap_r = base_r * SPEAKER_CAP_FRACTION * (1.0 + (CONE_TRAVEL + SCREEN_TRAVEL) * cap_push);
+    let bezel_r = cap_r * SPEAKER_BEZEL_MULT;
 
     if photo {
-        // Photorealistic base PNG (stationary outer rim & surround, NO extra hard drop shadow!)
         let (key, bytes) = match fin {
             1 => ("speaker_woven", SPEAKER_WOVEN_PNG),
             2 => ("speaker_alu", SPEAKER_ALU_PNG),
@@ -788,10 +947,9 @@ fn paint_25d_speaker_driver(
             let srect = Rect::from_center_size(center, Vec2::splat(base_r * 2.0));
             painter.image(tex.id(), srect, Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0)), tint_col);
         }
-        // Subtle inner cone excursion lift overlay in photorealistic mode
-        if push.abs() > 0.01 {
-            let cone_tex = speaker_cone_only_texture(ui.ctx(), fin, base_rgb, 384);
-            let alpha = (push.abs() * 145.0).clamp(0.0, 120.0) as u8;
+        if push.abs() > 0.012 {
+            let cone_tex = speaker_cone_only_texture(ui.ctx(), fin, base_rgb, 512);
+            let alpha = (push.abs() * 140.0).clamp(0.0, 115.0) as u8;
             painter.image(
                 cone_tex.id(),
                 Rect::from_center_size(center, Vec2::splat(cone_r * 2.0)),
@@ -800,24 +958,25 @@ fn paint_25d_speaker_driver(
             );
         }
     } else {
-        // 2. Stationary dark backing + Dynamic 2.5D rubber surround roll (inner edge follows `cone_r`!)
-        painter.circle_filled(center, surr_outer * 1.02, Color32::from_rgb(12, 13, 17));
-        let surr_w = (surr_outer - cone_r * 0.96).max(6.0);
-        let crest_t = (0.5 - 0.17 * push).clamp(0.25, 0.65);
-        let crest_r = cone_r + (surr_outer - cone_r) * crest_t;
-        // Outer trough -> bright top-left rubber roll crest -> inner trough
-        painter.circle_stroke(center, (surr_outer + cone_r) * 0.5, Stroke::new(surr_w, Color32::from_rgb(20, 22, 27)));
-        let lit_roll = (36.0 + push * 26.0).clamp(24.0, 74.0) as u8;
-        painter.circle_stroke(center, crest_r, Stroke::new(surr_w * 0.42, Color32::from_rgb(lit_roll, lit_roll + 2, lit_roll + 6)));
-        // Specular crescent along top-left of the rubber roll
-        let mut arc_pts = Vec::with_capacity(25);
-        for k in 0..=24 {
-            let a = (175.0_f32 + k as f32 * (100.0 / 24.0)).to_radians();
-            arc_pts.push(center + vec2(a.cos(), a.sin()) * crest_r);
+        painter.circle_filled(center, base_r * 0.995, Color32::from_rgb(14, 15, 19));
+        let surr_tex = speaker_surround_texture(ui.ctx(), 512);
+        painter.image(
+            surr_tex.id(),
+            Rect::from_center_size(center, Vec2::splat(surr_outer * 2.0)),
+            Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0)),
+            Color32::WHITE,
+        );
+        if push.abs() > 0.015 {
+            let crest_r = cone_r + (surr_outer - cone_r) * (0.50 - 0.18 * push).clamp(0.24, 0.68);
+            let ring_w = ((surr_outer - cone_r) * 0.26).max(2.0);
+            let col = if push > 0.0 {
+                Color32::from_white_alpha((push * 24.0).clamp(0.0, 28.0) as u8)
+            } else {
+                Color32::from_black_alpha((-push * 36.0).clamp(0.0, 40.0) as u8)
+            };
+            painter.circle_stroke(center, crest_r, Stroke::new(ring_w, col));
         }
-        painter.add(Shape::line(arc_pts, Stroke::new((surr_w * 0.20).max(2.0), Color32::from_white_alpha((44.0 + push * 32.0).clamp(20.0, 95.0) as u8))));
 
-        // 3. Moving 2.5D frustum cone (ONLY the cone scales with bass excursion!)
         let cone_tex = speaker_cone_only_texture(ui.ctx(), fin, base_rgb, 512);
         painter.image(
             cone_tex.id(),
@@ -825,12 +984,12 @@ fn paint_25d_speaker_driver(
             Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0)),
             Color32::WHITE,
         );
-        // Dynamic 2.5D push sheen (brighter as cone comes forward toward listener) / pull depth
         if push > 0.02 {
-            painter.circle_filled(center, cone_r, Color32::from_white_alpha((push * 24.0).clamp(0.0, 28.0) as u8));
+            painter.circle_filled(center, cone_r, Color32::from_white_alpha((push * 26.0).clamp(0.0, 32.0) as u8));
+        } else if push < -0.02 {
+            painter.circle_filled(center, cone_r, Color32::from_black_alpha((-push * 38.0).clamp(0.0, 44.0) as u8));
         }
 
-        // 4. Stationary cast-metal outer basket frame with 8 countersunk screws (NEVER moves!)
         let frame_tex = speaker_frame_texture(ui.ctx(), 512);
         painter.image(
             frame_tex.id(),
@@ -840,20 +999,26 @@ fn paint_25d_speaker_driver(
         );
     }
 
-    // 5. INSIDE-OUT acoustic ripples across the cone surface (`cap_r -> cone_r`, NEVER outside!)
-    for &(prog, peak_a) in rings {
-        if prog >= 0.0 {
-            let rr = cap_r + (cone_r - cap_r - 3.0).max(6.0) * prog;
-            let fade = (1.0 - prog) * (1.0 - prog);
-            let a = (fade * peak_a * 0.72).clamp(0.0, 0.75);
-            let sw = (3.2 * (1.0 - prog * 0.55)).max(1.2);
-            painter.circle_stroke(center, rr, Stroke::new(sw, Color32::from_white_alpha((a * 255.0) as u8)));
-            painter.circle_stroke(center, rr, Stroke::new(sw * 2.4, theme::with_alpha(accent, a * 0.45)));
-        }
-    }
-
-    // 6. v1.18 Smooth Matte-Black 3D Dome Dust Cap (NO floating center shadow, NO center album screen!)
-    if !photo {
+    if show_album_art_cap
+        && let Some(th) = thumbs
+        && !th.is_empty()
+    {
+        painter.circle_stroke(center, bezel_r * 1.05, Stroke::new(bezel_r * 0.12, theme::with_alpha(accent, 0.11 + cap_push.max(0.0) * 0.06)));
+        painter.circle_filled(center, bezel_r, Color32::from_rgb(22, 24, 30));
+        painter.circle_stroke(center, bezel_r, Stroke::new((bezel_r * 0.032).max(1.3), Color32::from_white_alpha(70)));
+        widgets::paint_disc(
+            ui,
+            egui::Id::unique(("rechord-spk-cap-art", salt)),
+            center,
+            cap_r,
+            th,
+            0.0,
+            Color32::WHITE,
+            px,
+        );
+        painter.circle_filled(center - vec2(cap_r * 0.28, cap_r * 0.30), cap_r * 0.42, Color32::from_white_alpha(14));
+        painter.circle_stroke(center, cap_r, Stroke::new(1.1, Color32::from_white_alpha(58)));
+    } else if !photo {
         let cap_tex = speaker_dome_cap_texture(ui.ctx(), 256);
         painter.image(
             cap_tex.id(),
@@ -1026,46 +1191,64 @@ pub fn paint_tonearm(
         return;
     }
 
+    // Sleek v1.18 stylized tonearm (rounded gimbal base, smooth curved elbow, integrated headshell!)
     let (sin_t, cos_t) = angle_deg.to_radians().sin_cos();
     let to_world = |u: f32, v: f32| pos2(pivot.x + u * cos_t - v * sin_t, pivot.y + u * sin_t + v * cos_t);
-    let base_top = pivot + vec2(-0.02 * r, -0.04 * r);
-    let base_bot = pivot + vec2(-0.08 * r, 0.16 * r);
-    painter.line_segment([base_top, base_bot], Stroke::new(0.22 * r, Color32::from_rgb(28, 29, 34)));
-    painter.circle_filled(pivot, 0.145 * r, Color32::from_rgb(218, 222, 228));
+    painter.circle_filled(pivot + vec2(3.0, 6.0), 0.165 * r, Color32::from_black_alpha(90));
+    painter.circle_filled(pivot + vec2(-0.02 * r, 0.05 * r), 0.145 * r, Color32::from_rgb(26, 28, 34));
+    painter.circle_filled(pivot, 0.145 * r, Color32::from_rgb(216, 220, 226));
     painter.circle_stroke(pivot, 0.145 * r, Stroke::new(1.4, Color32::from_rgb(130, 134, 142)));
-    painter.circle_filled(pivot, 0.045 * r, Color32::from_rgb(48, 50, 56));
-    painter.line_segment([to_world(-0.05 * r, 0.0), to_world(-0.19 * r, 0.0)], Stroke::new(0.085 * r, Color32::from_rgb(188, 192, 200)));
-    painter.line_segment([to_world(-0.15 * r, 0.0), to_world(-0.19 * r, 0.0)], Stroke::new(0.095 * r, Color32::from_rgb(235, 238, 242)));
+    painter.circle_filled(pivot, 0.044 * r, Color32::from_rgb(38, 40, 46));
 
-    let elbow = to_world(ARM_ELBOW_U * r, 0.0);
+    // Rounded cylindrical rear counterweight
+    let cw_a = to_world(-0.05 * r, 0.0);
+    let cw_b = to_world(-0.18 * r, 0.0);
+    let cw_w = 0.076 * r;
+    painter.line_segment([cw_a, cw_b], Stroke::new(cw_w, Color32::from_rgb(184, 188, 198)));
+    painter.circle_filled(cw_b, cw_w * 0.5, Color32::from_rgb(228, 232, 238));
+    painter.circle_filled(cw_a, cw_w * 0.5, Color32::from_rgb(184, 188, 198));
+
+    // Smooth curved elbow path (8 quadratic Bezier segments instead of a sharp kink!)
+    let p0 = pivot;
+    let p1 = to_world(0.92 * r, 0.0);
+    let ctrl = to_world(ARM_ELBOW_U * r, 0.0);
     let collar = to_world(ARM_COLLAR_U * r, ARM_COLLAR_V * r);
     let tip = to_world(ARM_TIP_U * r, ARM_TIP_V * r);
+    let mut tube_pts = vec![p0, p1];
+    for s in 1..=8 {
+        let t = s as f32 / 8.0;
+        let mt = 1.0 - t;
+        let q = pos2(
+            mt * mt * p1.x + 2.0 * mt * t * ctrl.x + t * t * collar.x,
+            mt * mt * p1.y + 2.0 * mt * t * ctrl.y + t * t * collar.y,
+        );
+        tube_pts.push(q);
+    }
     let sh = vec2(3.0, 5.0);
-    let tube_w = (0.034 * r).max(2.6);
-    painter.line_segment([pivot + sh, elbow + sh], Stroke::new(tube_w, Color32::from_black_alpha(95)));
-    painter.line_segment([elbow + sh, collar + sh], Stroke::new(tube_w * 0.94, Color32::from_black_alpha(95)));
-    painter.line_segment([pivot, elbow], Stroke::new(tube_w, Color32::from_rgb(214, 218, 225)));
-    painter.line_segment([elbow, collar], Stroke::new(tube_w * 0.94, Color32::from_rgb(214, 218, 225)));
-    painter.line_segment([to_world(0.08 * r, -0.008 * r), to_world(1.04 * r, -0.008 * r)], Stroke::new((tube_w * 0.30).max(1.0), Color32::from_rgb(248, 250, 255)));
+    let tube_w = (0.032 * r).max(2.6);
+    painter.add(Shape::line(tube_pts.iter().map(|q| *q + sh).collect(), Stroke::new(tube_w, Color32::from_black_alpha(90))));
+    painter.add(Shape::line(tube_pts.clone(), Stroke::new(tube_w, Color32::from_rgb(214, 218, 226))));
+    painter.line_segment([to_world(0.08 * r, -0.006 * r), to_world(0.94 * r, -0.006 * r)], Stroke::new((tube_w * 0.28).max(1.0), Color32::from_rgb(250, 252, 255)));
 
+    // Integrated rounded black headshell + dual white screws + finger lift (no detached floating dot!)
     let hs_dir = (tip - collar).normalized();
     let hs_perp = vec2(-hs_dir.y, hs_dir.x);
-    let hw = 0.055 * r;
+    let hw = 0.052 * r;
     let hs_pts = vec![
-        collar + hs_perp * (hw * 0.80),
-        collar - hs_perp * (hw * 0.80),
-        tip - hs_perp * hw,
-        tip + hs_perp * hw,
+        collar + hs_perp * (hw * 0.78),
+        collar - hs_perp * (hw * 0.78),
+        tip - hs_perp * (hw * 0.92),
+        tip + hs_perp * (hw * 0.92),
     ];
-    painter.add(Shape::convex_polygon(hs_pts, Color32::from_rgb(24, 25, 29), Stroke::new(1.0, Color32::from_rgb(80, 84, 92))));
+    painter.add(Shape::convex_polygon(hs_pts, Color32::from_rgb(22, 24, 28), Stroke::new(1.0, Color32::from_rgb(76, 80, 88))));
+    painter.circle_filled(tip, hw * 0.82, Color32::from_rgb(22, 24, 28));
     let lift_a = collar + hs_dir * (0.05 * r) - hs_perp * (hw * 0.85);
-    let lift_b = lift_a - hs_perp * (0.065 * r) + hs_dir * (0.04 * r);
-    painter.line_segment([lift_a, lift_b], Stroke::new((0.012 * r).max(1.2), Color32::from_rgb(210, 214, 220)));
-    let screw_mid = collar + hs_dir * ((tip - collar).length() * 0.45);
+    let lift_b = lift_a - hs_perp * (0.062 * r) + hs_dir * (0.04 * r);
+    painter.line_segment([lift_a, lift_b], Stroke::new((0.012 * r).max(1.2), Color32::from_rgb(212, 216, 222)));
+    let screw_mid = collar + hs_dir * ((tip - collar).length() * 0.48);
     for sign in [-1.0f32, 1.0] {
-        painter.circle_filled(screw_mid + hs_perp * (hw * 0.38 * sign), (0.012 * r).max(1.2), Color32::from_rgb(220, 224, 232));
+        painter.circle_filled(screw_mid + hs_perp * (hw * 0.36 * sign), (0.012 * r).max(1.3), Color32::from_rgb(232, 236, 242));
     }
-    painter.circle_filled(tip + hs_dir * (STYLUS_CANTILEVER * r), (0.016 * r).max(1.5), Color32::from_rgb(235, 238, 244));
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1450,47 +1633,29 @@ pub fn paint_now_playing_face(
                 }
                 let left = app.audio.status.spectrum.left();
                 let right = app.audio.status.spectrum.right();
-                let bass_l = left.iter().take(5).copied().fold(0.0f32, f32::max);
-                let bass_r = right.iter().take(5).copied().fold(0.0f32, f32::max);
+                // Weighted sub-bass + punch bins (matches Android HeardSpectrum bass band)
+                let bass_l = left.iter().take(6).copied().fold(0.0f32, f32::max);
+                let bass_r = right.iter().take(6).copied().fold(0.0f32, f32::max);
                 let raw_bass = ((bass_l + bass_r) * 0.5).clamp(0.0, 1.0);
-                let prev = app.rechord.speaker_bass_env;
-                let rate = if raw_bass > prev { (dt * 28.0).min(1.0) } else { (dt * 9.5).min(1.0) };
-                app.rechord.speaker_bass_env += (raw_bass - prev) * rate;
-                // Center screen follows a moment behind the cone (exact Android `ScreenFollower` physics!)
-                app.rechord.speaker_cap_env += (app.rechord.speaker_bass_env - app.rechord.speaker_cap_env) * (dt * 14.0).min(1.0);
-                if raw_bass > 0.36 && raw_bass - prev > 0.06
-                    && let Some(slot) = app.rechord.speaker_rings.iter_mut().find(|(prog, _)| *prog < 0.0)
-                {
-                    *slot = (0.0, (raw_bass * 0.85).clamp(0.28, 0.85));
-                }
-                for (prog, _) in &mut app.rechord.speaker_rings {
-                    if *prog >= 0.0 {
-                        *prog += dt * 1.75; // ~570ms travel across cone (matching Android RIPPLE_NS = 600ms)
-                        if *prog >= 1.0 {
-                            *prog = -1.0;
-                        }
-                    }
-                }
+                app.rechord.speaker_phys.step_active(raw_bass, dt);
                 ui.ctx().request_repaint();
             } else {
                 app.rechord.speaker_listening = None;
-                let settle = (dt * 10.0).min(1.0);
-                app.rechord.speaker_bass_env *= 1.0 - settle;
-                app.rechord.speaker_cap_env *= 1.0 - settle;
-                for (prog, _) in &mut app.rechord.speaker_rings {
-                    *prog = -1.0;
+                app.rechord.speaker_phys.step_idle(dt);
+                if app.rechord.speaker_phys.cone_pos.abs() > 0.002 || app.rechord.speaker_phys.cap_pos.abs() > 0.002 {
+                    ui.ctx().request_repaint();
                 }
             }
 
-            let base_rgb = resolve_speaker_base_rgb(app.rechord.speaker_color_mode, accent, app.rechord.speaker_custom_rgb);
             let fin = app.rechord.face_config.speaker_cone_finish_index % 3;
+            let base_rgb = resolve_speaker_base_rgb(app.rechord.speaker_color_mode, fin, accent, app.rechord.speaker_custom_rgb);
             let dual = app.rechord.speaker_dual_output;
             let zoom_scale = if app.rechord.speaker_whole_view { 0.46 } else { 0.52 };
             let count = if dual { 2 } else { 1 };
-            let push = app.rechord.speaker_bass_env;
-            let cap_push = app.rechord.speaker_cap_env;
-            let rings = app.rechord.speaker_rings;
+            let push = app.rechord.speaker_phys.cone_pos;
+            let cap_push = app.rechord.speaker_phys.cap_pos;
             let color_mode = app.rechord.speaker_color_mode;
+            let album_cap = app.rechord.speaker_center_album_art;
 
             for i in 0..count {
                 let (center, base_r) = if count == 2 {
@@ -1515,7 +1680,10 @@ pub fn paint_now_playing_face(
                     photo,
                     push,
                     cap_push,
-                    &rings,
+                    album_cap,
+                    Some(&track.thumbs),
+                    px,
+                    if i == 0 { "L" } else { "R" },
                 );
 
                 let (drag_f, commit_f) = paint_speaker_inner_progress_arc(
@@ -1556,14 +1724,15 @@ pub fn paint_now_playing_side_rail(
     let liked = app.song_is_liked(&heard.id);
     let btn_d = (42.0 * s).round();
     let gap = (10.0 * s).round();
-    let count = 8usize;
+    // Clean 7-button vertical glass side rail:
+    // Player Face (Click: choose · Right-click: customize) > Favorite > Previous > Play > Next > PEQ > Share
+    let count = 7usize;
     let total_h = count as f32 * btn_d + (count - 1) as f32 * gap;
     let top_y = stage_center_y - total_h * 0.5 + btn_d * 0.5;
     let rail_bounds = Rect::from_center_size(pos2(rail_center_x, stage_center_y), vec2(btn_d + 16.0 * s, total_h + 16.0 * s));
 
-    let items: [(&str, VecIcon, &str, bool, bool); 8] = [
-        ("rail-face", VecIcon::LayoutSwitch, "Cycle Player Face (Right-click: Customize)", app.rechord.active_face != PlaybackFace::Poster, false),
-        ("rail-custom", VecIcon::MoreDots, "Customize Player Face Appearance", app.rechord.show_customize_modal, false),
+    let items: [(&str, VecIcon, &str, bool, bool); 7] = [
+        ("rail-face", VecIcon::LayoutSwitch, "Player Face (Click: choose · Right-click: customize)", app.rechord.active_face != PlaybackFace::Poster, false),
         ("rail-like", if liked { VecIcon::HeartFilled } else { VecIcon::HeartOutline }, if liked { "Remove from favourites" } else { "Add to favourites" }, liked, false),
         ("rail-prev", VecIcon::PrevTrack, "Previous track", false, false),
         ("rail-play", if is_playing { VecIcon::Pause } else { VecIcon::Play }, if is_playing { "Pause" } else { "Play" }, true, true),
@@ -1610,24 +1779,54 @@ pub fn paint_now_playing_side_rail(
                 if right_clicked {
                     egui::Popup::close_all(ui.ctx());
                     open_appearance_for_active_face(app);
-                } else if resp.clicked() {
-                    app.rechord.active_face = app.rechord.active_face.cycle_next();
                 }
+                glass::popup(egui::Popup::menu(&resp), |ui| {
+                    ui.set_width(164.0);
+                    ui.spacing_mut().item_spacing = vec2(0.0, 2.0);
+                    ui.add_space(4.0);
+                    for (face, label) in [
+                        (PlaybackFace::Vinyl, "Vinyl"),
+                        (PlaybackFace::Poster, "Poster"),
+                        (PlaybackFace::TapeReel, "Tape deck"),
+                        (PlaybackFace::Speaker, "Speaker"),
+                    ] {
+                        let sel = app.rechord.active_face == face;
+                        let (row_r, row_resp) = ui.allocate_exact_size(vec2(ui.available_width(), 34.0), Sense::click());
+                        let row_resp = row_resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+                        let rh = theme::anim_bool(ui.ctx(), row_resp.id.with("h"), row_resp.hovered(), 0.12);
+                        if sel {
+                            ui.painter().rect_filled(row_r, CornerRadius::same(8), theme::with_alpha(accent, 0.22));
+                            ui.painter().rect_stroke(row_r, CornerRadius::same(8), Stroke::new(1.1, theme::with_alpha(accent, 0.85)), StrokeKind::Inside);
+                        } else if rh > 0.01 {
+                            ui.painter().rect_filled(row_r, CornerRadius::same(8), theme::glass(0.10 * rh));
+                        }
+                        let txt_col = if sel {
+                            theme::lerp_color(accent, Color32::WHITE, 0.22)
+                        } else {
+                            Color32::from_white_alpha(235)
+                        };
+                        ui.painter().text(pos2(row_r.left() + 12.0, row_r.center().y), Align2::LEFT_CENTER, label, theme::semibold(13.5), txt_col);
+                        if sel {
+                            ui.painter().circle_filled(pos2(row_r.right() - 14.0, row_r.center().y), 4.0, accent);
+                        }
+                        if row_resp.clicked() {
+                            app.rechord.active_face = face;
+                            ui.close();
+                        }
+                    }
+                    ui.add_space(4.0);
+                });
             }
-            1 if resp.clicked() => {
-                egui::Popup::close_all(ui.ctx());
-                open_appearance_for_active_face(app);
-            }
-            2 if resp.clicked() => app.actions.push(Action::Like(heard.clone(), !liked)),
-            3 if resp.clicked() => app.prev(),
-            4 if resp.clicked() => app.toggle(),
-            5 if resp.clicked() => app.next(),
-            6 if resp.clicked() => {
+            1 if resp.clicked() => app.actions.push(Action::Like(heard.clone(), !liked)),
+            2 if resp.clicked() => app.prev(),
+            3 if resp.clicked() => app.toggle(),
+            4 if resp.clicked() => app.next(),
+            5 if resp.clicked() => {
                 app.np_open = false;
                 app.settings_open = true;
                 pages::settings_open(app, pages::SettingsTab::Playback);
             }
-            7 if resp.clicked() => {
+            6 if resp.clicked() => {
                 egui::Popup::close_all(ui.ctx());
                 app.rechord.show_share_clip_modal = true;
             }
@@ -1658,7 +1857,7 @@ pub fn show_appearance_modal(app: &mut App, ctx: &egui::Context) {
 
     let tab = app.rechord.customize_tab;
     let title = match tab {
-        PlaybackFace::TapeReel => "Tape reel appearance",
+        PlaybackFace::TapeReel => "Tape deck appearance",
         PlaybackFace::Speaker => "Speaker appearance",
         _ => "Vinyl appearance",
     };
@@ -1708,7 +1907,7 @@ pub fn show_appearance_modal(app: &mut App, ctx: &egui::Context) {
                 ui.spacing_mut().item_spacing.x = 6.0;
                 for (f, lbl) in [
                     (PlaybackFace::Vinyl, "Vinyl"),
-                    (PlaybackFace::TapeReel, "Tape Reel"),
+                    (PlaybackFace::TapeReel, "Tape Deck"),
                     (PlaybackFace::Speaker, "Speaker"),
                 ] {
                     if widgets::pill(ui, lbl, None, app.rechord.customize_tab == f).clicked() {
@@ -1855,7 +2054,7 @@ fn show_tape_appearance_body(app: &mut App, ui: &mut Ui, accent: Color32, _photo
         pos2(prev_r.center().x, prev_r.bottom() - 13.0),
         Align2::CENTER_CENTER,
         format!(
-            "Tape reel · {} · {}",
+            "Tape deck · {} · {}",
             if app.rechord.cassette_full_art { "Full Art" } else { "Reel" },
             if app.rechord.cassette_brown_tape { "Brown tape" } else { "Black tape" }
         ),
@@ -1920,15 +2119,15 @@ fn show_tape_appearance_body(app: &mut App, ui: &mut Ui, accent: Color32, _photo
 }
 
 fn show_speaker_appearance_body(app: &mut App, ui: &mut Ui, accent: Color32, photo: bool) {
-    let base_rgb = resolve_speaker_base_rgb(app.rechord.speaker_color_mode, accent, app.rechord.speaker_custom_rgb);
     let fin = app.rechord.face_config.speaker_cone_finish_index % 3;
-    // Wrap entire speaker appearance body in a ScrollArea so bottom toggles NEVER clip!
+    let base_rgb = resolve_speaker_base_rgb(app.rechord.speaker_color_mode, fin, accent, app.rechord.speaker_custom_rgb);
     egui::ScrollArea::vertical().id_salt("speaker-appearance-scroll").auto_shrink([false, false]).show(ui, |ui| {
         let (prev_r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 176.0), Sense::hover());
         ui.painter().rect_filled(prev_r, CornerRadius::same(14), Color32::from_rgb(20, 23, 30));
         ui.painter().rect_stroke(prev_r, CornerRadius::same(14), Stroke::new(1.0, Color32::from_white_alpha(30)), StrokeKind::Inside);
         let c = pos2(prev_r.center().x, prev_r.center().y - 10.0);
         let p = ui.painter().clone();
+        let cur_thumbs = app.current().map(|t| t.thumbs.clone());
         paint_25d_speaker_driver(
             ui,
             &p,
@@ -1941,7 +2140,10 @@ fn show_speaker_appearance_body(app: &mut App, ui: &mut Ui, accent: Color32, pho
             photo,
             0.0,
             0.0,
-            &[(-1.0, 0.0); 3],
+            app.rechord.speaker_center_album_art,
+            cur_thumbs.as_deref(),
+            128,
+            "spk-prev",
         );
         let color_lbl = match app.rechord.speaker_color_mode {
             0 => "Graphite",
@@ -1975,19 +2177,23 @@ fn show_speaker_appearance_body(app: &mut App, ui: &mut Ui, accent: Color32, pho
                 ui.painter().rect_stroke(rect, CornerRadius::same(12), Stroke::new(if selected { 1.6 } else { 1.0 }, if selected { Color32::WHITE } else { Color32::from_white_alpha(30) }), StrokeKind::Inside);
                 let sc = pos2(rect.center().x, rect.top() + 42.0);
                 let sp = ui.painter().clone();
+                let sw_rgb = resolve_speaker_base_rgb(app.rechord.speaker_color_mode, idx, accent, app.rechord.speaker_custom_rgb);
                 paint_25d_speaker_driver(
                     ui,
                     &sp,
                     sc,
                     28.0,
                     idx,
-                    base_rgb,
+                    sw_rgb,
                     app.rechord.speaker_color_mode,
                     accent,
                     false,
                     0.0,
                     0.0,
-                    &[(-1.0, 0.0); 3],
+                    false,
+                    None,
+                    64,
+                    "spk-sw",
                 );
                 ui.painter().text(pos2(rect.center().x, rect.bottom() - 14.0), Align2::CENTER_CENTER, *lbl, theme::regular(12.0), Color32::WHITE);
                 if resp.clicked() {
@@ -2011,6 +2217,17 @@ fn show_speaker_appearance_body(app: &mut App, ui: &mut Ui, accent: Color32, pho
                 app.rechord.speaker_dual_output = true;
             }
             ui.label(RichText::new("(Share uses Single)").size(11.5).color(theme::text_dim()));
+        });
+
+        ui.add_space(8.0);
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("Center cap:").size(13.0).color(theme::text_dim()));
+            if widgets::pill(ui, "Album art", None, app.rechord.speaker_center_album_art).clicked() {
+                app.rechord.speaker_center_album_art = true;
+            }
+            if widgets::pill(ui, "Matte dome", None, !app.rechord.speaker_center_album_art).clicked() {
+                app.rechord.speaker_center_album_art = false;
+            }
         });
 
         ui.add_space(10.0);

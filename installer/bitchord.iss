@@ -10,7 +10,7 @@
 ;   iscc /DArm64 installer\bitchord.iss
 ; Add -arm64 to both filenames and --target aarch64-pc-windows-msvc to rustc.
 
-#define AppName "BitChord"
+#define AppName "ReChord"
 #ifndef AppVersion
 #define AppVersion "4.0.0"
 #endif
@@ -76,18 +76,20 @@ Name: "cleandata"; Description: "Remove the existing BitChord data before instal
 Source: "{#BinDir}\{#AppExe}"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\README.md"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\LICENSE"; DestDir: "{app}"; Flags: ignoreversion
-; Settings › App icon's icons, where every user can read them, for the shortcuts below.
-Source: "..\assets\icon\variants\*.ico"; DestDir: "{app}\icons"; Flags: ignoreversion
 
 [Dirs]
 ; Inno processes [Dirs] after closing applications and before replacing files.
 Name: "{app}"; BeforeInstall: WipePreviousInstall
 
+[Files]
+Source: "..\bin\ffmpeg.exe"; DestDir: "{app}\bin"; Flags: ignoreversion skipifsourcedoesntexist
+Source: "..\bin\ffprobe.exe"; DestDir: "{app}\bin"; Flags: ignoreversion skipifsourcedoesntexist
+Source: "..\bin\FFMPEG-LICENSE.txt"; DestDir: "{app}\bin"; Flags: ignoreversion skipifsourcedoesntexist
+
 [Icons]
-; With the app icon picked in Settings, so an update doesn't put the classic one back.
-Name: "{group}\{#AppName}"; Filename: "{app}\{#AppExe}"; IconFilename: "{code:ShortcutIcon}"
+Name: "{group}\{#AppName}"; Filename: "{app}\{#AppExe}"
 Name: "{group}\Uninstall {#AppName}"; Filename: "{uninstallexe}"
-Name: "{autodesktop}\{#AppName}"; Filename: "{app}\{#AppExe}"; IconFilename: "{code:ShortcutIcon}"; Tasks: desktopicon
+Name: "{autodesktop}\{#AppName}"; Filename: "{app}\{#AppExe}"; Tasks: desktopicon
 
 [Registry]
 ; bitchord:// links (jam and party invites). HKA is HKCU for per-user installs, HKLM
@@ -117,8 +119,6 @@ const
   // treated the two apps as one program. Ours is a new one; an old install under
   // the shared ID is uninstalled here so it doesn't linger beside the new entry.
   LegacyAppId = '{6E0B7C4A-2D1F-4C8E-9B3A-7F5D1E2A9C40}';
-  // Settings › App icon's icons but Classic, as named in appicon.rs (a test checks).
-  IconVariants = ',official,smilering,gear,wave,vinyl,lyrics,duet,kawarp,fluent,';
 
 var
   // Where a previous BitChord install lives, from its uninstall key's
@@ -128,9 +128,6 @@ var
   // update that just runs it would mix old files into the new install.
   PrevDir: String;
   ProfileResetSucceeded: Boolean;
-  // Whether Setup's own process is elevated, once probed (see SetupElevated).
-  SetupElevationProbed: Boolean;
-  SetupElevation: Boolean;
 
 // Keep the registry root and view with the first matching value so related
 // values can be read from that same registration.
@@ -202,48 +199,6 @@ begin
   if RegQueryStringValue(root, path, 'InstallLocation', location) and
      NormalizeInstallDir(location) then
     Result := location;
-end;
-
-// The icon for the app's shortcuts: the one picked in Settings › App icon (the app saves its
-// name in its data folder) when it's one of IconVariants and in {app}\icons, else the exe's
-// own, the classic one. The app points its shortcuts at the same file (appicon.rs).
-// Whether Setup's own process is elevated: HKLM\Software is writable only with the
-// admin half of an all-users install, or a right-clicked "Run as administrator" —
-// the start the profile reset can't come back from. Cached, so the probe runs once.
-function SetupElevated(): Boolean;
-begin
-  if not SetupElevationProbed then begin
-    SetupElevationProbed := True;
-    SetupElevation := RegWriteStringValue(HKLM, 'Software\BitChordProbe', '', '');
-    if SetupElevation then
-      RegDeleteKeyIncludingSubkeys(HKLM, 'Software\BitChordProbe');
-  end;
-  Result := SetupElevation;
-end;
-
-function ShortcutIcon(Param: String): String;
-var
-  Saved: AnsiString;
-  Id, Ico: String;
-begin
-  Result := ExpandConstant('{app}\{#AppExe}');
-  // "cleandata" wipes the profile at ssPostInstall, taking the saved choice with it:
-  // the app comes back on the classic icon, and the shortcuts must say so from the
-  // start. Elevated, the reset can't come back to the original user's unprivileged
-  // token — the app refuses it and the profile, its choice included, survives — so the
-  // saved icon is what really lands on the shortcuts. The profile reset's own failure
-  // note says the same: rerun without starting as administrator.
-  if IsTaskSelected('cleandata') and not SetupElevated() then
-    Exit;
-  if not LoadStringFromFile(ExpandConstant('{userappdata}\bitchord\data\app_icon'), Saved) then
-    Exit;
-  Id := Trim(String(Saved));
-  // Only a name from the list: never a path, nor an icon an older version left behind.
-  if (Id = '') or (Pos(',', Id) > 0) or (Pos(',' + Id + ',', IconVariants) = 0) then
-    Exit;
-  Ico := ExpandConstant('{app}\icons\') + Id + '.ico';
-  if FileExists(Ico) then
-    Result := Ico;
 end;
 
 // HKEY_AUTO uses the selected install mode's root and default registry view,
@@ -400,34 +355,6 @@ begin
     Result := 10;
 end;
 
-// Point the app's shortcuts at the exe's own icon (the classic one) again, after a
-// profile reset that succeeded: the reset removed app_icon, so the saved choice the
-// shortcuts were created with (see ShortcutIcon) is gone with the rest of the data.
-// Recreates both links where [Icons] wrote them — Setup still runs elevated here, so
-// an all-users install's common Start-menu shortcut is writable; the app itself,
-// launched unelevated, could not repair it.
-procedure ResetShortcutIcons();
-var
-  Exe, GroupLink, DesktopLink: String;
-begin
-  Exe := ExpandConstant('{app}\{#AppExe}');
-  GroupLink := ExpandConstant('{group}\{#AppName}.lnk');
-  DesktopLink := ExpandConstant('{autodesktop}\{#AppName}.lnk');
-  // An empty IconFilename points the link at ShortcutTo's own icon — the classic one.
-  if FileExists(GroupLink) then begin
-    DeleteFile(GroupLink);
-    CreateShellLink(GroupLink, '', Exe, '', ExpandConstant('{app}'), '', 0, SW_SHOWNORMAL);
-    Log('Start-menu shortcut back on the classic icon.');
-  end;
-  // Only when the desktop shortcut was asked for; [Icons] makes it under the
-  // desktopicon task, and a task unchecked leaves no link to rewrite.
-  if IsTaskSelected('desktopicon') and FileExists(DesktopLink) then begin
-    DeleteFile(DesktopLink);
-    CreateShellLink(DesktopLink, '', Exe, '', ExpandConstant('{app}'), '', 0, SW_SHOWNORMAL);
-    Log('Desktop shortcut back on the classic icon.');
-  end;
-end;
-
 procedure ResetInstallProfile;
 var
   code: Integer;
@@ -447,12 +374,6 @@ begin
     failure := 'Profile reset exited with code ' + IntToStr(code) + '.'
   else begin
     ProfileResetSucceeded := True;
-    // The reset took the saved icon choice with it, so the app comes back on the
-    // classic one — and the shortcuts, already written with the saved choice (the
-    // unelevated ShortcutIcon path), must say so too. All-users shortcuts need
-    // elevation to rewrite, which Setup still has here; the app itself may not.
-    // An already-elevated Setup never gets here: it can't reset the profile.
-    ResetShortcutIcons();
     exit;
   end;
   ProfileResetSucceeded := False;

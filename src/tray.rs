@@ -21,7 +21,6 @@
 //! `ui::integrations::tray_window`), and recovery never depends on the icon alone:
 //! launching the app again (or `--show`) shows the window regardless.
 
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, Once};
 
 use tray_icon::menu::{CheckMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem};
@@ -44,7 +43,6 @@ pub enum Cmd {
 }
 
 static PENDING: Mutex<Vec<Cmd>> = Mutex::new(Vec::new());
-static INTERACTING: AtomicBool = AtomicBool::new(false);
 
 /// How soon a second click makes a double-click: the system's on Windows, macOS's default there.
 pub fn double_click_time() -> std::time::Duration {
@@ -106,12 +104,8 @@ impl Tray {
         HANDLERS.call_once(|| {
             let w = wake.clone();
             TrayIconEvent::set_event_handler(Some(move |e: TrayIconEvent| {
-                match e {
-                    TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, .. } => {
-                        push(Cmd::Click(std::time::Instant::now()), &w);
-                    }
-                    TrayIconEvent::Click { .. } | TrayIconEvent::DoubleClick { .. } => interact(&w),
-                    _ => {}
+                if let TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, .. } = e {
+                    push(Cmd::Click(std::time::Instant::now()), &w);
                 }
             }));
             MenuEvent::set_event_handler(Some(move |e: MenuEvent| match e.id.as_ref() {
@@ -142,7 +136,7 @@ impl Tray {
         let (w, h) = png.dimensions();
         let icon = TrayIconBuilder::new()
             .with_icon(tray_icon::Icon::from_rgba(png.into_raw(), w, h)?)
-            .with_tooltip("BitChord")
+            .with_tooltip("ReChord")
             .with_menu(Box::new(menu.menu))
             .with_menu_on_left_click(false)
             .build()?;
@@ -191,8 +185,8 @@ impl Tray {
 /// "BitChord", with the song under it. Windows cuts a tooltip off at 127 characters
 /// (UTF-16 ones), so a long one ends in "…" there instead.
 fn tooltip(song: Option<&str>) -> String {
-    let Some(song) = song else { return "BitChord".to_owned() };
-    cut(&format!("BitChord\n{song}"), 127, |g| g.encode_utf16().count())
+    let Some(song) = song else { return "ReChord".to_owned() };
+    cut(&format!("ReChord\n{song}"), 127, |g| g.encode_utf16().count())
 }
 
 /// The song line at the top of the menu. The menu is as wide as its widest item, so a
@@ -277,7 +271,7 @@ fn build(png: image::RgbaImage, playing: bool, autostart_on: bool) -> anyhow::Re
     let (w, h) = png.dimensions();
     let mut builder = TrayIconBuilder::new()
         .with_icon(tray_icon::Icon::from_rgba(png.into_raw(), w, h)?)
-        .with_tooltip("BitChord")
+        .with_tooltip("ReChord")
         .with_menu(Box::new(menu.menu))
         .with_menu_on_left_click(false);
     if crate::update::flatpak()
@@ -456,29 +450,13 @@ mod gtk_thread {
 }
 
 fn push(cmd: Cmd, wake: &impl Fn()) {
-    INTERACTING.store(true, Ordering::Relaxed);
     PENDING.lock().unwrap().push(cmd);
-    wake();
-}
-
-fn interact(wake: &impl Fn()) {
-    INTERACTING.store(true, Ordering::Relaxed);
     wake();
 }
 
 /// Clicks since the last call.
 pub fn take() -> Vec<Cmd> {
     std::mem::take(&mut *PENDING.lock().unwrap())
-}
-
-/// The UI may be losing focus because a tray icon or menu is being used.
-pub fn interacting() -> bool {
-    INTERACTING.load(Ordering::Relaxed)
-}
-
-/// The frame that saw the tray interaction has now handled focus and tray commands.
-pub fn finish_interaction() {
-    INTERACTING.store(false, Ordering::Relaxed);
 }
 
 #[cfg(test)]
@@ -497,15 +475,15 @@ mod tests {
 
     #[test]
     fn tooltip_fits_windows() {
-        assert_eq!(tooltip(None), "BitChord");
-        assert_eq!(tooltip(Some("Song — Artist")), "BitChord\nSong — Artist");
-        // Just fits: left as it is.
-        let fits = "a".repeat(127 - 9);
-        assert_eq!(tooltip(Some(&fits)), format!("BitChord\n{fits}"));
-        assert_eq!(tooltip(Some(&"a".repeat(200))), format!("BitChord\n{}…", "a".repeat(117)));
+        assert_eq!(tooltip(None), "ReChord");
+        assert_eq!(tooltip(Some("Song — Artist")), "ReChord\nSong — Artist");
+        // Just fits: left as it is ("ReChord\n" is 8 UTF-16 code units).
+        let fits = "a".repeat(127 - 8);
+        assert_eq!(tooltip(Some(&fits)), format!("ReChord\n{fits}"));
+        assert_eq!(tooltip(Some(&"a".repeat(200))), format!("ReChord\n{}…", "a".repeat(118)));
         // Cut between characters, never inside one (an emoji is two UTF-16 ones).
         let emoji = tooltip(Some(&"😀".repeat(100)));
-        assert_eq!(emoji, format!("BitChord\n{}…", "😀".repeat(58)));
+        assert_eq!(emoji, format!("ReChord\n{}…", "😀".repeat(59)));
         assert!(emoji.encode_utf16().count() <= 127);
     }
 

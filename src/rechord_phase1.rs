@@ -26,7 +26,7 @@ impl PlaybackFace {
         match self {
             Self::Poster => "Poster",
             Self::Vinyl => "Vinyl",
-            Self::TapeReel => "Tape Reel",
+            Self::TapeReel => "Tape Deck",
             Self::Speaker => "Speaker",
         }
     }
@@ -48,6 +48,7 @@ impl PlaybackFace {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LocalLibrarySection {
     Songs,
+    HiRes,
     Artists,
     Albums,
     AlbumArtists,
@@ -61,8 +62,9 @@ pub enum LocalLibrarySection {
 }
 
 impl LocalLibrarySection {
-    pub const ALL: [Self; 11] = [
+    pub const ALL: [Self; 12] = [
         Self::Songs,
+        Self::HiRes,
         Self::Artists,
         Self::Albums,
         Self::AlbumArtists,
@@ -78,6 +80,7 @@ impl LocalLibrarySection {
     pub fn label(self) -> &'static str {
         match self {
             Self::Songs => "Songs",
+            Self::HiRes => "Hi-Res",
             Self::Artists => "Artists",
             Self::Albums => "Albums",
             Self::AlbumArtists => "Album Artists",
@@ -127,10 +130,11 @@ pub fn classify_format_sticker(
     ) || lower.contains("flac")
         || lower.contains("lossless");
     if is_lossless {
-        if bit_depth.unwrap_or(16) >= 24 || sample_rate_hz > 48_000 {
-            return AudioFormatSticker::HiRes;
-        }
-        return AudioFormatSticker::Lossless;
+        return if bit_depth.unwrap_or(16) >= 24 || sample_rate_hz > 48_000 {
+            AudioFormatSticker::HiRes
+        } else {
+            AudioFormatSticker::Lossless
+        };
     }
     AudioFormatSticker::Lossy
 }
@@ -180,16 +184,16 @@ pub fn resolve_bundled_tool(program: &str, data_root: &Path) -> Option<PathBuf> 
         return Some(data_bin);
     }
 
-    if let Ok(exe) = std::env::current_exe() {
-        if let Some(dir) = exe.parent() {
-            let sub_bin = dir.join("bin").join(&fname);
-            if sub_bin.is_file() {
-                return Some(sub_bin);
-            }
-            let sibling = dir.join(&fname);
-            if sibling.is_file() {
-                return Some(sibling);
-            }
+    if let Ok(exe) = std::env::current_exe()
+        && let Some(dir) = exe.parent()
+    {
+        let sub_bin = dir.join("bin").join(&fname);
+        if sub_bin.is_file() {
+            return Some(sub_bin);
+        }
+        let sibling = dir.join(&fname);
+        if sibling.is_file() {
+            return Some(sibling);
         }
     }
 

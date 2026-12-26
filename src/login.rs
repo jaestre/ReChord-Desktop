@@ -23,14 +23,21 @@ pub enum Site {
     Google,
     /// open.spotify.com, for the Spotify transfer.
     Spotify,
+    /// discord.com, for Rich Presence through the linked account (fresh-iframe
+    /// token capture, like ForkChord's agent shim).
+    Discord,
     /// listenbrainz.org, for scrobbling (reads `current_user.auth_token` once signed in).
     ListenBrainz,
-    /// play.qobuz.com, for native Hi-Res FLAC add-on streaming & downloads.
+    /// Qobuz native hi-res add-on sign-in.
     Qobuz,
-    /// listen.tidal.com, for native PKCE OAuth add-on streaming & downloads.
+    /// TIDAL native PKCE add-on sign-in.
     Tidal,
-    /// deezer.com, for native ARL cookie add-on streaming & downloads.
+    /// Deezer native add-on sign-in.
     Deezer,
+    /// Jellyfin native self-hosted server WebView2 sign-in.
+    Jellyfin,
+    /// Plex native WebView2 sign-in (`app.plex.tv`).
+    Plex,
 }
 
 impl Site {
@@ -38,10 +45,13 @@ impl Site {
         match self {
             Site::Google => FLAG,
             Site::Spotify => SPOTIFY_FLAG,
+            Site::Discord => DISCORD_FLAG,
             Site::ListenBrainz => LISTENBRAINZ_FLAG,
-            Site::Qobuz => "--login-qobuz",
-            Site::Tidal => "--login-tidal",
-            Site::Deezer => "--login-deezer",
+            Site::Qobuz => QOBUZ_FLAG,
+            Site::Tidal => TIDAL_FLAG,
+            Site::Deezer => DEEZER_FLAG,
+            Site::Jellyfin => JELLYFIN_FLAG,
+            Site::Plex => PLEX_FLAG,
         }
     }
 
@@ -49,10 +59,13 @@ impl Site {
         match self {
             Site::Google => tr!("login-youtube"),
             Site::Spotify => tr!("transfer-sign-in-spotify"),
+            Site::Discord => tr!("login-discord"),
             Site::ListenBrainz => tr!("login-listenbrainz"),
             Site::Qobuz => "Sign in to Qobuz Add-on",
             Site::Tidal => "Sign in to TIDAL Add-on (PKCE)",
             Site::Deezer => "Sign in to Deezer Add-on",
+            Site::Jellyfin => "Sign in to Jellyfin Server",
+            Site::Plex => "Sign in to Plex",
         }
     }
 
@@ -60,10 +73,13 @@ impl Site {
         match self {
             Site::Google => "https://accounts.google.com/ServiceLogin?service=youtube&continue=https%3A%2F%2Fmusic.youtube.com%2F",
             Site::Spotify => "https://accounts.spotify.com/en/login?continue=https%3A%2F%2Fopen.spotify.com%2F",
+            Site::Discord => "https://discord.com/login",
             Site::ListenBrainz => "https://listenbrainz.org/login/musicbrainz/?next=/settings/",
             Site::Qobuz => "https://play.qobuz.com/login",
             Site::Tidal => "https://listen.tidal.com/",
             Site::Deezer => "https://www.deezer.com/login",
+            Site::Jellyfin => "http://localhost:8096/",
+            Site::Plex => "https://app.plex.tv/desktop/#!/",
         }
     }
 
@@ -72,10 +88,22 @@ impl Site {
         match self {
             Site::Google => "https://music.youtube.com/",
             Site::Spotify => "https://open.spotify.com/",
+            Site::Discord => "https://discord.com/",
             Site::ListenBrainz => "https://listenbrainz.org/",
             Site::Qobuz => "https://play.qobuz.com/",
             Site::Tidal => "https://listen.tidal.com/",
             Site::Deezer => "https://www.deezer.com/",
+            Site::Jellyfin => "http://localhost:8096/",
+            Site::Plex => "https://app.plex.tv/",
+        }
+    }
+
+    /// Desktop viewport size for the sign-in window. Qobuz's web player refuses to render
+    /// login below 1024 px wide and shows a "Download Qobuz" gate instead.
+    fn window_size(self) -> (f64, f64) {
+        match self {
+            Site::Qobuz | Site::Jellyfin | Site::Plex => (1120.0, 800.0),
+            _ => (480.0, 720.0),
         }
     }
 
@@ -84,9 +112,7 @@ impl Site {
         match self {
             Site::Google => "SAPISID",
             Site::Spotify => "sp_dc",
-            Site::ListenBrainz => "",
-            Site::Qobuz => "user_auth_token",
-            Site::Tidal => "",
+            Site::Discord | Site::ListenBrainz | Site::Qobuz | Site::Tidal | Site::Jellyfin | Site::Plex => "",
             Site::Deezer => "arl",
         }
     }
@@ -95,7 +121,7 @@ impl Site {
 pub enum Outcome {
     /// Google: the `Cookie` header value for youtube.com. Spotify: the `sp_dc` cookie's value.
     Cookie(String),
-    /// ListenBrainz: the account token read out of the page.
+    /// Discord: the account token read out of the page (fresh-iframe trick).
     Token(String),
     Cancelled,
     Failed(String),
@@ -108,10 +134,21 @@ const SAFARI_UA: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWe
 /// Command-line flags that make the binary run only a sign-in window.
 pub const FLAG: &str = "--login";
 pub const SPOTIFY_FLAG: &str = "--login-spotify";
+pub const DISCORD_FLAG: &str = "--login-discord";
 pub const LISTENBRAINZ_FLAG: &str = "--login-listenbrainz";
+pub const QOBUZ_FLAG: &str = "--login-qobuz";
+pub const TIDAL_FLAG: &str = "--login-tidal";
+pub const DEEZER_FLAG: &str = "--login-deezer";
+pub const JELLYFIN_FLAG: &str = "--login-jellyfin";
+pub const PLEX_FLAG: &str = "--login-plex";
 
 /// Show the sign-in window in a child process; `done` is called exactly once.
 pub fn spawn(site: Site, profile_dir: PathBuf, done: impl FnOnce(Outcome) + Send + 'static) {
+    spawn_with_url(site, profile_dir, None, done);
+}
+
+/// Show the sign-in window in a child process with an optional custom start URL (used by Jellyfin).
+pub fn spawn_with_url(site: Site, profile_dir: PathBuf, custom_url: Option<String>, done: impl FnOnce(Outcome) + Send + 'static) {
     std::thread::Builder::new()
         .name("login".into())
         .spawn(move || {
@@ -129,8 +166,11 @@ pub fn spawn(site: Site, profile_dir: PathBuf, done: impl FnOnce(Outcome) + Send
                 cmd.arg(site.flag())
                     .arg(&profile_dir)
                     // The language picked in Settings, so the child's own words come in it.
-                    .arg(crate::i18n::current())
-                    .stdin(std::process::Stdio::null())
+                    .arg(crate::i18n::current());
+                if let Some(u) = &custom_url {
+                    cmd.arg(u);
+                }
+                cmd.stdin(std::process::Stdio::null())
                     .stdout(std::process::Stdio::piped())
                     .stderr(std::process::Stdio::piped());
                 let mut child = cmd.spawn()?;
@@ -258,7 +298,12 @@ pub fn webkit_env(cmd: &mut std::process::Command) {
 
 /// Entry point of the child process: run the window and report on stdout.
 pub fn child_main(site: Site, profile_dir: PathBuf) {
-    match run(site, profile_dir) {
+    child_main_with_url(site, profile_dir, None);
+}
+
+/// Entry point of a `--login-*` child process with an optional custom URL (Jellyfin server URL).
+pub fn child_main_with_url(site: Site, profile_dir: PathBuf, custom_url: Option<String>) {
+    match run(site, profile_dir, custom_url) {
         Ok(Outcome::Cookie(c)) => println!("cookie {c}"),
         Ok(Outcome::Token(t)) => println!("discord {t}"),
         Ok(Outcome::Cancelled) => println!("cancelled"),
@@ -343,46 +388,29 @@ fn store_id(profile_dir: &std::path::Path) -> [u8; 16] {
     id
 }
 
-/// The sign-in process's menu bar: an Edit menu, so the standard editing shortcuts reach
-/// the page, and ⌘W to close the window. Kept alive by the caller for as long as it runs.
-#[cfg(target_os = "macos")]
-fn edit_menu() -> Option<tray_icon::menu::Menu> {
-    use tray_icon::menu::{Menu, PredefinedMenuItem as Item, Submenu};
-    // macOS titles the first menu with the app's name, whatever it's given.
-    let app = Submenu::with_items("", true, &[&Item::close_window(None)]).ok()?;
-    let edit = Submenu::with_items(
-        crate::tr!("login-menu-edit"),
-        true,
-        &[
-            &Item::undo(None),
-            &Item::redo(None),
-            &Item::separator(),
-            &Item::cut(None),
-            &Item::copy(None),
-            &Item::paste(None),
-            &Item::select_all(None),
-        ],
-    )
-    .ok()?;
-    let menu = Menu::with_items(&[&app, &edit]).ok()?;
-    menu.init_for_nsapp();
-    Some(menu)
-}
-
-fn run(site: Site, profile_dir: PathBuf) -> anyhow::Result<Outcome> {
+fn run(site: Site, profile_dir: PathBuf, custom_url: Option<String>) -> anyhow::Result<Outcome> {
+    if matches!(site, Site::Discord) {
+        return run_token_window(site, profile_dir, DISCORD_TOKEN_SCRIPT, None);
+    }
     if matches!(site, Site::ListenBrainz) {
-        return run_token_window(site, profile_dir, LISTENBRAINZ_TOKEN_SCRIPT);
+        return run_token_window(site, profile_dir, LISTENBRAINZ_TOKEN_SCRIPT, None);
+    }
+    if matches!(site, Site::Qobuz | Site::Tidal) {
+        return run_token_window(site, profile_dir, crate::rechord_phase2::WEBVIEW_HOOK_SCRIPT, None);
+    }
+    if matches!(site, Site::Jellyfin) {
+        return run_token_window(site, profile_dir, JELLYFIN_TOKEN_SCRIPT, custom_url);
+    }
+    if matches!(site, Site::Plex) {
+        return run_token_window(site, profile_dir, PLEX_TOKEN_SCRIPT, None);
     }
     let mut event_loop = EventLoopBuilder::<()>::with_user_event().build();
 
+    let (win_w, win_h) = site.window_size();
     let window = WindowBuilder::new()
         .with_title(site.title())
-        .with_inner_size(tao::dpi::LogicalSize::new(480.0, 720.0))
+        .with_inner_size(tao::dpi::LogicalSize::new(win_w, win_h))
         .build(&event_loop)?;
-    // macOS hands ⌘V, ⌘C, ⌘X, ⌘A and ⌘Z to a web view only through the app's Edit
-    // menu, and this process had none, so an email or password couldn't be pasted.
-    #[cfg(target_os = "macos")]
-    let _menu = edit_menu();
 
     let proxy = event_loop.create_proxy();
     #[cfg(target_os = "macos")]
@@ -405,7 +433,11 @@ fn run(site: Site, profile_dir: PathBuf) -> anyhow::Result<Outcome> {
         crate::proxy::webview(builder, matches!(site, Site::Google))
             .with_url(site.start())
             .with_on_page_load_handler(move |ev, url| {
-                if matches!(ev, PageLoadEvent::Finished) && url.starts_with(site.home()) {
+                // For Deezer, `start` (`https://www.deezer.com/login`) already starts with `home`
+                // (`https://www.deezer.com/`): wait until the flow actually leaves `/login` so a
+                // stale `arl` cookie in the WebView profile is never captured prematurely!
+                let on_login_gate = matches!(site, Site::Deezer) && url.contains("/login");
+                if matches!(ev, PageLoadEvent::Finished) && url.starts_with(site.home()) && !on_login_gate {
                     let _ = proxy.send_event(());
                 }
             }),
@@ -428,15 +460,10 @@ fn run(site: Site, profile_dir: PathBuf) -> anyhow::Result<Outcome> {
                     // session has the session cookie (SAPISID, sp_dc).
                     if let Some(c) = cookies.iter().find(|c| c.name() == site.session_cookie()) {
                         outcome = Outcome::Cookie(match site {
-                            Site::Spotify => c.value().to_owned(),
+                            Site::Spotify | Site::Deezer => c.value().to_owned(),
                             Site::Google => cookies.iter().map(|c| format!("{}={}", c.name(), c.value())).collect::<Vec<_>>().join("; "),
                             // Never reached: token-capture windows branch before this path.
-                            Site::ListenBrainz => String::new(),
-                            // Unreachable too: TIDAL's empty session_cookie name never matches.
-                            Site::Tidal => String::new(),
-                            // Qobuz's `user_auth_token` and Deezer's `arl` are the account
-                            // token themselves: the value is the outcome.
-                            Site::Qobuz | Site::Deezer => c.value().to_owned(),
+                            Site::Discord | Site::ListenBrainz | Site::Qobuz | Site::Tidal | Site::Jellyfin | Site::Plex => String::new(),
                         });
                         *flow = ControlFlow::Exit;
                     } else {
@@ -456,15 +483,10 @@ fn run(site: Site, profile_dir: PathBuf) -> anyhow::Result<Outcome> {
                         Ok(cookies) => {
                             if let Some(c) = cookies.iter().find(|c| c.name() == site.session_cookie()) {
                                 outcome = Outcome::Cookie(match site {
-                                    Site::Spotify => c.value().to_owned(),
+                                    Site::Spotify | Site::Deezer => c.value().to_owned(),
                                     Site::Google => cookies.iter().map(|c| format!("{}={}", c.name(), c.value())).collect::<Vec<_>>().join("; "),
                                     // Never reached: token-capture windows branch before this path.
-                                    Site::ListenBrainz => String::new(),
-                                    // Unreachable too: TIDAL's empty session_cookie name never matches.
-                                    Site::Tidal => String::new(),
-                                    // Qobuz's `user_auth_token` and Deezer's `arl` are the account
-                                    // token themselves: the value is the outcome.
-                                    Site::Qobuz | Site::Deezer => c.value().to_owned(),
+                                    Site::Discord | Site::ListenBrainz | Site::Qobuz | Site::Tidal | Site::Jellyfin | Site::Plex => String::new(),
                                 });
                                 *flow = ControlFlow::Exit;
                             } else if n < 30 {
@@ -490,6 +512,18 @@ fn run(site: Site, profile_dir: PathBuf) -> anyhow::Result<Outcome> {
     drop(webview);
     Ok(outcome)
 }
+
+/// The token grab, run in the page: Discord takes `localStorage` away from its own
+/// window, so a fresh same-origin iframe reads it every two seconds until it's there
+/// and posts it to the IPC handler (DiscordLoginScreen's TOKEN_SNIPPET, and the same
+/// trick ForkChord's agent shim plays).
+const DISCORD_TOKEN_SCRIPT: &str = concat!(
+    "(function(){var grab=function(){try{var f=document.createElement('iframe');",
+    "f.style.display='none';(document.body||document.documentElement).appendChild(f);",
+    "var t=f.contentWindow.localStorage.getItem('token');f.remove();",
+    "if(t&&t.length>20){window.ipc.postMessage(t);}}catch(e){}};",
+    "grab();window.addEventListener('load',grab);setInterval(grab,2000);})();"
+);
 
 /// Reads `current_user.auth_token` from ListenBrainz's `#global-react-props` JSON once
 /// signed in (with a fallback to the token input on `/settings/`).
@@ -525,14 +559,55 @@ enum TokenEvent {
     PageLoaded(String),
 }
 
-/// Token-capture login window (Discord & ListenBrainz): injects `script` and waits until
-/// the signed-in page posts the account token over the webview's IPC channel.
-fn run_token_window(site: Site, profile_dir: PathBuf, script: &str) -> anyhow::Result<Outcome> {
+/// Captures Jellyfin web login credentials from `localStorage.jellyfin_credentials` (works with
+/// password login, Quick Connect, SSO/OIDC, LDAP, and 2FA on any self-hosted Jellyfin server).
+const JELLYFIN_TOKEN_SCRIPT: &str = concat!(
+    "(function(){var sent=false;",
+    "function emit(obj){if(sent)return;if(obj&&obj.token&&obj.token.length>=16&&obj.userId){sent=true;try{window.ipc.postMessage(JSON.stringify(obj));}catch(e){}}}",
+    "function check(){if(sent)return;try{",
+    "var raw=window.localStorage.getItem('jellyfin_credentials');",
+    "if(raw){var d=JSON.parse(raw);var srvs=(d&&d.Servers)||[];",
+    "for(var i=0;i<srvs.length;i++){var s=srvs[i];",
+    "if(s&&s.AccessToken&&s.UserId){emit({url:s.ManualAddress||s.LocalAddress||location.origin,token:s.AccessToken,userId:s.UserId,serverName:s.Name||''});return;}}}",
+    "}catch(e){}}",
+    "var origFetch=window.fetch;if(origFetch){window.fetch=function(){return origFetch.apply(this,arguments).then(function(r){",
+    "try{var u=String(arguments[0]&&arguments[0].url||arguments[0]||'');",
+    "if(u.indexOf('Authenticate')!==-1&&r.ok){r.clone().json().then(function(j){",
+    "if(j&&j.AccessToken&&j.User&&j.User.Id){emit({url:location.origin,token:j.AccessToken,userId:j.User.Id,serverName:'',username:j.User.Name||''});}",
+    "}).catch(function(){});}}catch(e){}return r;});};}",
+    "check();window.addEventListener('load',check);setInterval(check,900);})();"
+);
+
+/// Captures Plex account `myPlexAccessToken` from `app.plex.tv` after native Plex sign-in.
+const PLEX_TOKEN_SCRIPT: &str = concat!(
+    "(function(){var sent=false;",
+    "function emit(t){if(sent)return;if(typeof t==='string'){t=t.trim();if(t.length>=16&&t.indexOf(' ')===-1){sent=true;try{window.ipc.postMessage(t);}catch(e){}}}}",
+    "function check(){if(sent)return;try{",
+    "var direct=window.localStorage.getItem('myPlexAccessToken');if(direct){emit(direct);return;}",
+    "for(var i=0;i<window.localStorage.length;i++){var k=window.localStorage.key(i)||'';",
+    "if(k.toLowerCase().indexOf('plex')!==-1||k.toLowerCase().indexOf('token')!==-1||k.toLowerCase().indexOf('user')!==-1){",
+    "var v=window.localStorage.getItem(k)||'';",
+    "if(v.indexOf('authToken')!==-1){try{var o=JSON.parse(v);if(o&&o.authToken){emit(o.authToken);return;}}catch(e){}}",
+    "if(v.indexOf('myPlexAccessToken')!==-1){try{var o2=JSON.parse(v);if(o2&&o2.myPlexAccessToken){emit(o2.myPlexAccessToken);return;}}catch(e){}}",
+    "}}",
+    "}catch(e){}}",
+    "var origOpen=XMLHttpRequest.prototype.setRequestHeader;",
+    "if(origOpen){XMLHttpRequest.prototype.setRequestHeader=function(k,v){try{if(String(k).toLowerCase()==='x-plex-token'&&v)emit(String(v));}catch(e){}return origOpen.apply(this,arguments);};}",
+    "check();window.addEventListener('load',check);setInterval(check,900);})();"
+);
+
+/// Token-capture login window (Discord, ListenBrainz, Qobuz, TIDAL, Jellyfin, Plex): injects `script`
+/// and waits until the signed-in page posts the account token/payload over the webview's IPC channel.
+fn run_token_window(site: Site, profile_dir: PathBuf, script: &str, custom_url: Option<String>) -> anyhow::Result<Outcome> {
     let mut event_loop = EventLoopBuilder::<TokenEvent>::with_user_event().build();
-    let window = WindowBuilder::new()
+    let (win_w, win_h) = site.window_size();
+    let mut wb = WindowBuilder::new()
         .with_title(site.title())
-        .with_inner_size(tao::dpi::LogicalSize::new(480.0, 720.0))
-        .build(&event_loop)?;
+        .with_inner_size(tao::dpi::LogicalSize::new(win_w, win_h));
+    if matches!(site, Site::Qobuz | Site::Jellyfin | Site::Plex) {
+        wb = wb.with_min_inner_size(tao::dpi::LogicalSize::new(1024.0, 680.0));
+    }
+    let window = wb.build(&event_loop)?;
     let ipc_proxy = event_loop.create_proxy();
     let page_proxy = event_loop.create_proxy();
     #[cfg(target_os = "macos")]
@@ -547,11 +622,20 @@ fn run_token_window(site: Site, profile_dir: PathBuf, script: &str) -> anyhow::R
     let webview = build_in(
         crate::proxy::webview(builder, false)
             .with_ipc_handler(move |req| {
-                // The script's answer: the token, still wrapped in its JSON quotes if any.
-                let token = req.body().trim().trim_matches('"');
-                // A real token is long; short answers are the page not signed in yet,
-                // or noise from something else posting on the channel.
-                if token.len() >= 20 && token.bytes().all(|b| b.is_ascii_graphic()) {
+                let raw = req.body().trim();
+                let token = if matches!(site, Site::Qobuz | Site::Tidal | Site::Jellyfin) {
+                    raw
+                } else {
+                    raw.trim_matches('"')
+                };
+                let valid = if matches!(site, Site::Qobuz | Site::Tidal | Site::Jellyfin) {
+                    token.len() >= 20 && token.bytes().all(|b| (0x20..=0x7E).contains(&b))
+                } else if matches!(site, Site::Plex) {
+                    token.len() >= 16 && token.bytes().all(|b| b.is_ascii_graphic())
+                } else {
+                    token.len() >= 20 && token.bytes().all(|b| b.is_ascii_graphic())
+                };
+                if valid {
                     let _ = ipc_proxy.send_event(TokenEvent::Token(token.to_owned()));
                 }
             })
@@ -561,7 +645,7 @@ fn run_token_window(site: Site, profile_dir: PathBuf, script: &str) -> anyhow::R
                 }
             })
             .with_initialization_script(script)
-            .with_url(site.start()),
+            .with_url(custom_url.as_deref().unwrap_or_else(|| site.start())),
         &window,
     )?;
 

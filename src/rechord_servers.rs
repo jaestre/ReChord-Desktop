@@ -46,7 +46,6 @@ pub struct ServerTrack {
     pub bitrate_kbps: u32,
     pub sample_rate_hz: u32,
     pub bit_depth: Option<u8>,
-    pub stream_rel_path: String, // Plex part key or Jellyfin container hint
 }
 
 /// Normalizes a Jellyfin/Plex server URL (adds `http://` if scheme omitted, trims trailing slashes).
@@ -105,6 +104,171 @@ pub fn save_plex_session(data_dir: &Path, s: &PlexVaultSession) {
 
 pub fn delete_plex_session(data_dir: &Path) {
     crate::vault::delete("rechord_plex", data_dir);
+}
+
+/// Binds a Jellyfin account directly from the JSON payload captured by the native WebView2 login window.
+pub async fn jellyfin_bind_from_capture(
+    http: &reqwest::Client,
+    payload_json: &str,
+    fallback_url: &str,
+) -> Result<JellyfinVaultSession, String> {
+    let val: Value = serde_json::from_str(payload_json)
+        .map_err(|e| format!("Invalid Jellyfin web login capture: {e}"))?;
+    let token = val
+        .get("token")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.trim().is_empty())
+        .ok_or_else(|| "Captured Jellyfin session missing AccessToken.".to_owned())?
+        .trim()
+        .to_owned();
+    let user_id = val
+        .get("userId")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.trim().is_empty())
+        .ok_or_else(|| "Captured Jellyfin session missing UserId.".to_owned())?
+        .trim()
+        .to_owned();
+    let raw_url = val
+        .get("url")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or(fallback_url);
+    let base = normalize_server_url(raw_url);
+    if base.is_empty() {
+        return Err("Jellyfin server URL is missing.".to_owned());
+    }
+    let device_id = format!("rechord-pc-{:x}", std::process::id());
+    let auth_hdr = jellyfin_auth_header(&device_id, Some(&token));
+    let mut server_name = val
+        .get("serverName")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim()
+        .to_owned();
+    if server_name.is_empty() {
+        server_name = match http
+            .get(format!("{base}/System/Info/Public"))
+            .timeout(Duration::from_secs(6))
+            .send()
+            .await
+        {
+            Ok(r) if r.status().is_success() => r
+                .json::<Value>()
+                .await
+                .ok()
+                .and_then(|v| v.get("ServerName").and_then(|s| s.as_str()).map(str::to_owned))
+                .unwrap_or_else(|| "Jellyfin Server".to_owned()),
+            _ => "Jellyfin Server".to_owned(),
+        };
+    }
+    let mut username = val
+        .get("username")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim()
+        .to_owned();
+    if username.is_empty() {
+        username = match http
+            .get(format!("{base}/Users/{user_id}"))
+            .timeout(Duration::from_secs(6))
+            .header("User-Agent", BROWSER_UA)
+            .header("Authorization", &auth_hdr)
+            .header("X-Emby-Token", &token)
+            .send()
+            .await
+        {
+            Ok(r) if r.status().is_success() => r
+                .json::<Value>()
+                .await
+                .ok()
+                .and_then(|v| v.get("Name").and_then(|s| s.as_str()).map(str::to_owned))
+                .unwrap_or_else(|| "Jellyfin User".to_owned()),
+            _ => "Jellyfin User".to_owned(),
+        };
+    }
+    Ok(JellyfinVaultSession {
+        server_url: base,
+        user_id,
+        access_token: token,
+        server_name,
+        username,
+        device_id,
+    })
+}
+
+/// Discovers and binds the user's reachable Plex Media Server automatically using the account token
+/// captured by the native Plex WebView2 login (`https://app.plex.tv`).
+pub async fn plex_discover_and_bind(
+    http: &reqwest::Client,
+    account_token: &str,
+) -> Result<PlexVaultSession, String> {
+    let tok = account_token.trim();
+    if tok.is_empty() {
+        return Err("Captured Plex token is empty.".to_owned());
+    }
+    let resp = http
+        .get("https://plex.tv/api/v2/resources?includeHttps=1&includeRelay=1")
+        .timeout(Duration::from_secs(14))
+        .header("User-Agent", BROWSER_UA)
+        .header("Accept", "application/json")
+        .header("X-Plex-Token", tok)
+        .header("X-Plex-Client-Identifier", "rechord-desktop-v4")
+        .header("X-Plex-Product", "ReChord")
+        .header("X-Plex-Version", "4.0.0")
+        .send()
+        .await
+        .map_err(|e| format!("Failed querying Plex servers: {e}"))?;
+    if !resp.status().is_success() {
+        return Err(format!("Plex account token rejected (HTTP {}).", resp.status().as_u16()));
+    }
+    let resources: Value = resp
+        .json()
+        .await
+        .map_err(|e| format!("Invalid Plex resources JSON: {e}"))?;
+    let mut candidates: Vec<(bool, bool, String, String, String)> = Vec::new();
+    for res in resources.as_array().into_iter().flatten() {
+        let provides = res.get("provides").and_then(|v| v.as_str()).unwrap_or("");
+        if !provides.contains("server") {
+            continue;
+        }
+        let srv_name = res.get("name").and_then(|v| v.as_str()).unwrap_or("Plex Media Server").to_owned();
+        let srv_tok = res.get("accessToken").and_then(|v| v.as_str()).unwrap_or(tok).to_owned();
+        let owned = res.get("owned").and_then(|v| v.as_bool()).unwrap_or(false);
+        for conn in res.get("connections").and_then(|v| v.as_array()).into_iter().flatten() {
+            let Some(uri) = conn.get("uri").and_then(|v| v.as_str()).filter(|s| !s.is_empty()) else {
+                continue;
+            };
+            let local = conn.get("local").and_then(|v| v.as_bool()).unwrap_or(false);
+            let relay = conn.get("relay").and_then(|v| v.as_bool()).unwrap_or(false);
+            candidates.push((owned, local && !relay, uri.trim_end_matches('/').to_owned(), srv_tok.clone(), srv_name.clone()));
+        }
+    }
+    candidates.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.cmp(&a.1)));
+    for (_, _, uri, srv_tok, srv_name) in &candidates {
+        if let Ok(r) = http
+            .get(format!("{uri}/library/sections"))
+            .timeout(Duration::from_secs(5))
+            .header("Accept", "application/json")
+            .header("X-Plex-Token", srv_tok)
+            .send()
+            .await
+            && r.status().is_success()
+        {
+            return Ok(PlexVaultSession {
+                server_url: uri.clone(),
+                token: srv_tok.clone(),
+                server_name: srv_name.clone(),
+            });
+        }
+    }
+    if let Some((_, _, uri, srv_tok, srv_name)) = candidates.into_iter().next() {
+        return Ok(PlexVaultSession {
+            server_url: uri,
+            token: srv_tok,
+            server_name: srv_name,
+        });
+    }
+    Err("Signed into Plex, but no Plex Media Server was found on this account.".to_owned())
 }
 
 /// Signs in to a Jellyfin server (`POST /Users/AuthenticateByName`) matching ReChord Android `JellyfinClient.kt`.
@@ -290,7 +454,6 @@ pub async fn jellyfin_list_tracks(
                 bitrate_kbps,
                 sample_rate_hz,
                 bit_depth,
-                stream_rel_path: container,
             });
             if out.len() >= max_items {
                 return Ok(out);
@@ -457,7 +620,6 @@ pub async fn plex_list_tracks(
                 bitrate_kbps,
                 sample_rate_hz: 0,
                 bit_depth: None,
-                stream_rel_path: part_key,
             });
             if out.len() >= JELLYFIN_MAX_ITEMS {
                 return Ok(out);

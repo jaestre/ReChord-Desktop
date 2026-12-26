@@ -57,124 +57,42 @@ pub(super) fn settings(app: &mut App, ui: &mut Ui) {
 
 fn connection(app: &mut App, ui: &mut Ui) {
     let linked = app.discord_link_token.is_some();
-    let ipc_connected = app.discord_enabled && app.discord.as_ref().is_some_and(|d| d.is_connected());
-    let status = app.discord_link.as_ref().map(|s| s.status()).unwrap_or(("off", None));
-    let fallback_active = app.discord_enabled && !ipc_connected && linked && status.0 == "ready";
-    let (mut refresh_ipc, mut toggle_token, mut disconnect) = (false, false, false);
-    settings_section(ui, tr!("discord-connection"), None, None, |ui| {
-        let (status_title, status_sub) = if !app.discord_enabled {
-            (tr!("discord-status-off"), tr!("discord-status-off-detail"))
-        } else if ipc_connected {
-            (tr!("discord-status-connected"), tr!("discord-status-ipc-detail"))
-        } else if fallback_active {
-            (tr!("discord-status-connected"), tr!("discord-status-fallback-detail"))
-        } else if app.discord.is_none() && !linked {
-            (tr!("discord-status-not-connected"), tr!("discord-status-no-app-id"))
-        } else {
-            (tr!("discord-status-not-connected"), tr!("discord-status-not-connected-detail"))
-        };
-        setting_row(ui, status_title, Some(status_sub), |ui| {
-            if app.discord_enabled && app.discord.is_some() {
-                refresh_ipc = widgets::pill(ui, tr!("nav-refresh"), None, false).clicked();
+    let (mut connect, mut disconnect) = (false, false);
+    settings_section(ui, "Discord connection", None, None, |ui| {
+        // Without a linked account the plain IPC card shows through the Discord app.
+        let detail = if linked {
+            match &app.discord_link_user {
+                Some(u) => format!("The Discord card shows on {}'s profile.", u.name),
+                None => "Discord is linked. The card shows on the linked account.".to_owned(),
             }
-        });
-
-        divider(ui);
-
-        let can_set_token = !linked && !ipc_connected;
-        if !can_set_token && app.discord_show_token {
-            app.discord_show_token = false;
-            app.discord_token_draft.clear();
-        }
-
-        let account_label = app.discord_link_user.as_ref().map(|u| u.name.as_str());
-        let fallback_detail = if app.discord_link_busy {
-            tr!("discord-fallback-checking").to_owned()
-        } else if linked {
-            if ipc_connected {
-                match account_label {
-                    Some(name) => tr!("discord-fallback-standby-named", name = name),
-                    None => tr!("discord-fallback-standby").to_owned(),
-                }
-            } else if !app.discord_enabled {
-                match account_label {
-                    Some(name) => tr!("discord-fallback-disabled-named", name = name),
-                    None => tr!("discord-fallback-disabled").to_owned(),
-                }
-            } else if let Some(msg) = &status.1 {
-                msg.clone()
-            } else {
-                match status.0 {
-                    "ready" => match account_label {
-                        Some(name) => tr!("discord-fallback-active-named", name = name),
-                        None => tr!("discord-fallback-active").to_owned(),
-                    },
-                    "connecting" => tr!("discord-fallback-connecting").to_owned(),
-                    "error" | "refused" => tr!("discord-fallback-down").to_owned(),
-                    _ => match account_label {
-                        Some(name) => tr!("discord-fallback-saved-named", name = name),
-                        None => tr!("discord-fallback-saved").to_owned(),
-                    },
-                }
-            }
-        } else if ipc_connected {
-            tr!("discord-fallback-not-needed").to_owned()
-        } else if let Some(notice) = &app.discord_link_notice {
-            notice.clone()
         } else {
-            tr!("discord-fallback-optional").to_owned()
+            "Link your account to show Rich Presence on your profile even when the Discord app is closed. The Discord desktop app can also show Rich Presence over IPC.".to_owned()
         };
-
-        setting_row(ui, tr!("discord-fallback-title"), Some(&fallback_detail), |ui| {
+        let status = app.discord_link.as_ref().map(|s| s.status()).unwrap_or(("off", None));
+        let link_detail = match (&status.1, app.discord_link_busy) {
+            (Some(p), _) => p.clone(),
+            (None, true) if app.discord_cleanup.is_some() => "Clearing the old Discord sign-in…".to_owned(),
+            (None, true) => "Waiting for the Discord page…".to_owned(),
+            (None, false) if linked => match status.0 {
+                "ready" => detail,
+                "connecting" => "Bringing the linked account's gateway up…".to_owned(),
+                "error" => "The linked account's gateway is down.".to_owned(),
+                _ => "Linked. The card starts with the Rich Presence switch below.".to_owned(),
+            },
+            (None, false) => detail,
+        };
+        setting_row(ui, "Link Discord", Some(&link_detail), |ui| {
             if linked {
                 disconnect = widgets::pill(ui, tr!("settings-disconnect"), None, false).clicked();
             } else if app.discord_link_busy {
                 ui.spinner();
-            } else if can_set_token {
-                let label = if app.discord_show_token { tr!("ui-cancel") } else { tr!("discord-fallback-set-token") };
-                toggle_token = widgets::pill(ui, label, None, app.discord_show_token).clicked();
+            } else {
+                connect = widgets::pill(ui, tr!("settings-connect"), None, false).clicked();
             }
         });
-
-        if toggle_token {
-            app.discord_show_token = !app.discord_show_token;
-            if !app.discord_show_token {
-                app.discord_token_draft.clear();
-            }
-        }
-        if can_set_token && !app.discord_link_busy && app.discord_show_token {
-            ui.add_space(4.0);
-            let mut submit = false;
-            ui.allocate_ui_with_layout(
-                vec2(ui.available_width(), 36.0),
-                Layout::right_to_left(egui::Align::Center),
-                |ui| {
-                    ui.spacing_mut().item_spacing.x = 8.0;
-                    if widgets::pill(ui, tr!("settings-save"), None, false).clicked() {
-                        submit = true;
-                    }
-                    let w = ui.available_width().max(160.0);
-                    let resp = ui.add_sized(
-                        vec2(w, 34.0),
-                        egui::TextEdit::singleline(&mut app.discord_token_draft)
-                            .password(true)
-                            .align(Align2::LEFT_CENTER)
-                            .hint_text(tr!("discord-fallback-hint")),
-                    );
-                    if resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-                        submit = true;
-                    }
-                },
-            );
-            ui.add_space(6.0);
-            if submit {
-                let raw = app.discord_token_draft.clone();
-                app.link_discord_token(raw);
-            }
-        }
     });
-    if refresh_ipc && let Some(d) = &app.discord {
-        d.refresh();
+    if connect {
+        app.link_discord();
     }
     if disconnect {
         app.unlink_discord();
@@ -192,7 +110,7 @@ fn rest(app: &App, ui: &mut Ui, prefs: &mut Prefs) {
             segmented(ui, &mut prefs.kind, &[Kind::Listening, Kind::Playing], |k| k.label().to_owned());
         });
         divider(ui);
-        setting_row(ui, tr!("discord-app-name"), Some("Leave blank for BitChord PC. Supports the same variables as the activity text."), |ui| {
+        setting_row(ui, tr!("discord-app-name"), Some("Leave blank for ReChord PC. Supports the same variables as the activity text."), |ui| {
             text_field(ui, "Discord app name", &mut prefs.app_name, discord::APP_NAME, 256);
         });
         ui.add_enabled_ui(on, |ui| {
@@ -345,7 +263,7 @@ fn image_mode(app: &App, ui: &mut Ui, image: &mut discord_artwork::ImagePrefs, a
             setting_row(ui, "Canvas size", Some("A GIF over Discord's budget loses frames, not size. When a clip is unavailable, the cover stays still."), |ui| {
                 step_slider(ui, &mut artwork.canvas_size, discord_artwork::CANVAS_SIZE, |s| format!("{s} px"));
             });
-            note(ui, "Discord can't play video, so BitChord makes a looping GIF of it and puts it on a file host. Higher frame rates and bigger pictures take longer, and the still artwork stands in meanwhile. If the song ends before it's done, the GIF keeps going in the background so it's ready next time.");
+            note(ui, "Discord can't play video, so ReChord makes a looping GIF of it and puts it on a file host. Higher frame rates and bigger pictures take longer, and the still artwork stands in meanwhile. If the song ends before it's done, the GIF keeps going in the background so it's ready next time.");
             canvas_progress(ui);
         }
         if image.mode.is_rotating() {
@@ -705,11 +623,17 @@ fn notes(p: &Presence, card: &Card, prefs: &Prefs) -> Vec<&'static str> {
 }
 
 fn note(ui: &mut Ui, text: &str) {
+    if filtering() {
+        return;
+    }
     ui.add_space(10.0);
     ui.label(RichText::new(text).font(theme::regular(12.5)).color(theme::text_dim()));
 }
 
 fn caption(ui: &mut Ui, text: &str) {
+    if filtering() {
+        return;
+    }
     ui.label(RichText::new(text).font(theme::semibold(12.5)).color(theme::text_dim()));
     ui.add_space(6.0);
 }
