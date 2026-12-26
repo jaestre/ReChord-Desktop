@@ -139,7 +139,12 @@ elease, .rustc_info.json, CACHEDIR.TAG.
 <!-- DOCDEV:WAVE_NOTES_INDEX_START -->
 ## Wave / Drop notes index (integrated)
 
-> **"Document development"** (standing process rule, separate from "end task"): when merging a folder or completing a wave/drop, integrate any new `RECHORD_*_NOTES.md` (or equivalent wave/drop notes) into this `DEVELOPMENT.md` and add it to this index. Keep the original note file in the repo, but `DEVELOPMENT.md` is the canonical indexed record. "End task" remains the build/prune/push/verify checklist; "document development" is the documentation/indexing step and must be done as its own explicit task.
+> **Standard shortcuts (verbiage):**
+> - **"Document development"** — integrate any new `RECHORD_*_NOTES.md` (or equivalent wave/drop notes) into this `DEVELOPMENT.md` and add/update this index. Original note files may be deleted after integration; `DEVELOPMENT.md` is the canonical indexed record.
+> - **"End task"** — rebuild/check as appropriate, prune `target/debug` and `target/tmp` (keep `target/release`), update `DEVELOPMENT.md` with the build/result notes, and verify the working tree is clean of build junk.
+> - **"Sync to the repo"** — commit all intended changes, push, and verify `local main == origin/main` with a clean working tree.
+>
+> These are three separate tasks/shortcuts. When merging a folder or completing a wave/drop, do **document development** for the notes, then **end task** for the build/prune, then **sync to the repo**.
 
 ### Index
 
