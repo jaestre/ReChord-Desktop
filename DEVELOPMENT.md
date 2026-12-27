@@ -576,4 +576,19 @@ Built on top of your latest `ReChord-Desktop-main.zip` (`45,379,285` bytes), ado
 7. **Local-Track Radio Error Fix (`src/ui/actions.rs`):**
    - Intercepted `local:` tracks in `Action::Open(Target::Song) | Action::Radio` so they queue a real Local Music radio mix (same artist first + shuffled local tracks) instead of sending `local:<hash>` to YouTube's radio API (`"nothing to line up after local:..."`).
 
+
+### v1.20.18 merge - Real Audio-Driven Speaker Share Clip + Flexing Surround
+
+*Source: `ReChord-Desktop-main` delta (no separate wave notes file); merged by copying changed files and deleting subfolder.*
+
+1. **Real Audio-Driven Speaker Share Clip (`src/video_clip.rs`, +294/-19):**
+   - Replaced the generic simulated bass envelope with a real 15-second audio envelope extracted from the source track via FFmpeg (`build_audio_motion_envelope` / PCM analysis) so Speaker share clips react to the actual song.
+   - Added physics-driven speaker motion for share export (`SpeakerPhysics`, `advance_speaker_motion`) with damped spring excursion, onset kick, and ripple emission.
+   - Added a physically flexing rubber surround in the Speaker share clip (Simple + Photorealistic 1:1) via `rubber_surround_profile` / `draw_rubber_surround`, so the surround deforms with cone motion instead of staying static.
+   - Wired the new audio envelope + speaker motion through the share-clip render path (`export_share_video`, shared frame rendering) while keeping the existing visual stack intact.
+2. **Version / About (`Cargo.toml`, `Cargo.lock`, `src/ui/pages.rs`):**
+   - Bumped package version to `1.20.18` (`Cargo.toml` + root `Cargo.lock`).
+   - Updated Settings -> About blurb to mention "Real Audio-Driven Speaker Share Clips with Physically Flexing Rubber Surround (Simple + Photo 1:1)".
+
+**Build / result (end task):** `cargo build --release --locked` succeeded (9m 02s, `bitchord v1.20.18`). Produced `ReChord-PC-v1.20.18.exe` (72,252,416 B, SHA-256 `7e3da52776a7f40ace916c4532fbc5eb4dcc604722f1e68cfa8703fdc3cdca2b`), byte-identical to `target/release/bitchord.exe`. `target/debug`/`target/tmp` absent (no prune needed); `target/release` kept. No EXEs staged.
 <!-- DOCDEV:WAVE_NOTES_INDEX_END -->

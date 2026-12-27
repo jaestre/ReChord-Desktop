@@ -4041,7 +4041,7 @@ fn settings_about(ui: &mut Ui) {
             Some(concat!(
                 "v",
                 env!("CARGO_PKG_VERSION"),
-                " · Locked Speaker Physics (Zero Center Cap Shadow), Scaled Photorealistic Tape Deck, KuGou + NetEase + JP/KR East Asian Lyrics, Local Radio Auto-Queue, Clean Storage Settings & Full Credits"
+                " · Real Audio-Driven Speaker Share Clips with Physically Flexing Rubber Surround (Simple + Photo 1:1), Locked Live Speaker Physics, Scaled Photorealistic Tape Deck, KuGou + NetEase + JP/KR East Asian Lyrics, Local Radio Auto-Queue, Clean Storage Settings & Full Credits"
             )),
             |_| {},
         );

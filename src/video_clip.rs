@@ -19,7 +19,7 @@ use image::{Rgba, RgbaImage};
 use crate::rechord_phase1::PlaybackFace;
 use crate::rechord_phase2::format_streaming_flac_stem;
 use crate::ui::rechord_faces::{
-    SpeakerPhotoLayer, SpeakerPhysicsState, extract_clean_tape_mechanism_rgba,
+    RIPPLE_DUR_SECS, SpeakerPhotoLayer, SpeakerPhysicsState, extract_clean_tape_mechanism_rgba,
     extract_speaker_photo_layer_rgba, generate_speaker_cone_rgba, generate_speaker_dome_cap_rgba,
     generate_speaker_frame_rgba, generate_speaker_surround_rgba, generate_vinyl_finish_rgba,
 };
@@ -484,6 +484,23 @@ pub fn export_story_snippet_mp4(spec: &StoryClipSpec, ffmpeg_bin: &Path) -> Resu
 
     let total_frames = FPS * CLIP_SECS;
     let mut spk_phys = SpeakerPhysicsState::default();
+    // Extract the EXACT 15-second track audio's 28–175 Hz bass envelope via FFmpeg so Speaker Share
+    // reacts 1:1 to the real kick drums & bassline just like the live music player!
+    let clip_bass: Vec<f32> = if spec.face == PlaybackFace::Speaker {
+        let env = extract_clip_bass_envelope(ffmpeg_bin, &spec.source_audio, spec.start_secs.max(0.0), total_frames as usize);
+        if let Some(&b0) = env.first() {
+            let pk = b0.max(0.15);
+            let norm = b0 / pk;
+            spk_phys.beat_peak = pk;
+            spk_phys.beat_slow = norm;
+            spk_phys.beat_avg = norm;
+            spk_phys.beat_level = norm;
+            spk_phys.beat_last = norm;
+        }
+        env
+    } else {
+        Vec::new()
+    };
 
     for f in 0..total_frames {
         let t = f as f32 / FPS as f32;
@@ -583,35 +600,66 @@ pub fn export_story_snippet_mp4(spec: &StoryClipSpec, ffmpeg_bin: &Path) -> Resu
                 draw_real_reel_flange(&mut frame, flange_disc_img.as_ref(), label_large.as_ref(), tak_x, tak_y, reel_r, spin, tape_c, spec.cassette_full_art);
             }
             PlaybackFace::Speaker => {
-                // Approved v1.18 close-up left-bleed (or whole-speaker when toggled) + true SpeakerSpring physics +
-                // upright circular album art seated cleanly in center cone throat, ZERO rim progress arc!
-                let synth_bass = ((t * 3.8).sin().abs().powf(4.0) * 0.85 + (t * 7.6).sin().abs().powf(5.0) * 0.30 + 0.12).clamp(0.0, 1.0);
-                spk_phys.step_active(synth_bass, 1.0 / FPS as f32);
+                // Exact 1:1 parity with live Wave 16 Speaker: real track bass envelope -> Wave 16
+                // `SpeakerPhysicsState` -> physically compressing/expanding rubber surround -> moving cone ->
+                // stationary 8-screw frame -> sparse heavy-hit ripples -> flush center cap (ZERO glare/halo/shadow)!
+                let heard_bass = clip_bass.get(f as usize).copied().unwrap_or_else(|| {
+                    ((t * 3.8).sin().abs().powf(4.0) * 0.85 + (t * 7.6).sin().abs().powf(5.0) * 0.30 + 0.12).clamp(0.0, 1.0)
+                });
+                spk_phys.step_active(heard_bass, 1.0 / FPS as f32);
                 let push = spk_phys.cone_pos_vis;
                 let cap_push = spk_phys.cap_pos_vis;
 
                 let (scx, scy) = if spec.speaker_whole_view { (540i32, 760i32) } else { (230i32, 735i32) };
                 let base_r = spk_r_px as i32;
-                let cone_frac = if spec.photorealistic { 0.72_f32 } else { 0.745_f32 };
-                let cone_r = ((base_r as f32 * cone_frac) * (1.0 + 0.070 * push)) as i32;
-                let cap_r = ((base_r as f32 * 0.33) * (1.0 + 0.115 * cap_push)) as i32;
-                let bezel_r = (cap_r as f32 * 1.07) as i32;
+                let base_rf = base_r as f32;
+                let cone_frac = if spec.photorealistic { 0.722_f32 } else { 0.745_f32 };
+                let cone_rf = (base_rf * cone_frac) * (1.0 + 0.070 * push);
+                let cone_r = cone_rf.round() as i32;
+                let cap_r = ((base_rf * 0.33) * (1.0 + 0.115 * cap_push)).round() as i32;
+                let bezel_r = (cap_r as f32 * 1.075).round() as i32;
 
                 if let (Some(psurr), Some(pcone), Some(pframe)) = (&spk_photo_surr, &spk_photo_cone, &spk_photo_frame) {
-                    fill_circle(&mut frame, scx, scy, (base_r as f32 * 0.992) as i32, Rgba([12, 13, 17, 255]));
-                    let sr_r = psurr.width() as i32 / 2;
-                    blit_over(&mut frame, psurr, scx - sr_r, scy - sr_r);
-                    let qd = ((base_r as f32 * 2.0 / 0.973) * (1.0 + 0.070 * push)).round().max(180.0) as u32;
+                    fill_circle(&mut frame, scx, scy, (base_rf * 0.992) as i32, Rgba([12, 13, 17, 255]));
+                    // Physically compress & expand the photographic rubber roll between the moving cone edge
+                    // (`cone_rf`) and the stationary 8-screw frame (`0.896 * base_rf`)!
+                    let src_rim = (psurr.width() as f32 * 0.5) * 0.973;
+                    blit_flexing_surround(
+                        &mut frame,
+                        psurr,
+                        scx as f32,
+                        scy as f32,
+                        cone_rf - 3.0,
+                        base_rf * 0.896,
+                        base_rf * 0.908,
+                        src_rim * 0.722,
+                        src_rim * 0.896,
+                        push,
+                    );
+                    let qd = ((base_rf * 2.0 / 0.973) * (1.0 + 0.070 * push)).round().max(180.0) as u32;
                     let scaled_cone = image::imageops::resize(pcone, qd, qd, image::imageops::FilterType::Triangle);
                     let qr = qd as i32 / 2;
                     blit_over(&mut frame, &scaled_cone, scx - qr, scy - qr);
                     let fr_r = pframe.width() as i32 / 2;
                     blit_over(&mut frame, pframe, scx - fr_r, scy - fr_r);
                 } else {
-                    fill_circle(&mut frame, scx, scy, (base_r as f32 * 0.995) as i32, Rgba([14, 15, 19, 255]));
+                    fill_circle(&mut frame, scx, scy, (base_rf * 0.995) as i32, Rgba([14, 15, 19, 255]));
                     if let Some(surr) = &spk_surr_img {
-                        let sr_r = surr.width() as i32 / 2;
-                        blit_over(&mut frame, surr, scx - sr_r, scy - sr_r);
+                        // Physically compress & expand the Simple glossy black rubber roll between the moving
+                        // cone edge (`cone_rf`) and the stationary outer frame (`0.892 * base_rf`)!
+                        let src_half = surr.width() as f32 * 0.5;
+                        blit_flexing_surround(
+                            &mut frame,
+                            surr,
+                            scx as f32,
+                            scy as f32,
+                            cone_rf - 3.0,
+                            base_rf * 0.892,
+                            base_rf * 0.898,
+                            src_half * (0.745 / 0.892),
+                            src_half * 0.992,
+                            push,
+                        );
                     }
                     if let Some(cone) = &spk_cone_img {
                         let d = (cone_r * 2).max(160) as u32;
@@ -620,6 +668,24 @@ pub fn export_story_snippet_mp4(spec: &StoryClipSpec, ffmpeg_bin: &Path) -> Resu
                     }
                     if let Some(fr) = &spk_frame_img {
                         blit_over(&mut frame, fr, scx - base_r, scy - base_r);
+                    }
+                }
+
+                // Exact Wave 16 sparse heavy-hit sound-wave ripples (`kick >= 0.72`, `since_ripple >= 0.60`, subtle `0.18` alpha)
+                for rip in &spk_phys.ripples {
+                    if rip.age < 0.0 || rip.age >= RIPPLE_DUR_SECS {
+                        continue;
+                    }
+                    let age = (rip.age / RIPPLE_DUR_SECS).clamp(0.0, 1.0);
+                    let fade = 1.0 - age;
+                    let rr = bezel_r as f32 + ((cone_rf - bezel_r as f32) - 5.0).max(8.0) * age;
+                    let w_white = (3.2 * (1.0 - age * 0.5)).max(1.4);
+                    let w_dark = (2.4 * (1.0 - age * 0.5)).max(1.1);
+                    let a_w = (0.18 * rip.strength * fade * 255.0).clamp(0.0, 255.0) as u8;
+                    let a_b = (0.12 * rip.strength * fade * 255.0).clamp(0.0, 255.0) as u8;
+                    if a_w > 2 {
+                        draw_ring_aa(&mut frame, scx as f32, scy as f32, rr, w_white, Rgba([255, 255, 255, a_w]));
+                        draw_ring_aa(&mut frame, scx as f32, scy as f32, rr + 2.8, w_dark, Rgba([0, 0, 0, a_b]));
                     }
                 }
 
@@ -1463,5 +1529,201 @@ mod tests {
         let img = image::open(&path).expect("valid png");
         assert_eq!((img.width(), img.height()), (STORY_W, STORY_H));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+
+/// Decodes the exact 15-second clip audio via FFmpeg into mono 22.05 kHz f32le PCM and computes
+/// a per-frame 28–175 Hz bass envelope matching the live player's `audio::spectrum` bass response.
+fn extract_clip_bass_envelope(ffmpeg_bin: &Path, source_audio: &Path, start_secs: f64, total_frames: usize) -> Vec<f32> {
+    const SR: f64 = 22_050.0;
+    let mut cmd = Command::new(ffmpeg_bin);
+    cmd.args([
+        "-hide_banner",
+        "-loglevel",
+        "error",
+        "-ss",
+        &format!("{start_secs:.3}"),
+        "-t",
+        &CLIP_SECS.to_string(),
+        "-i",
+        &source_audio.to_string_lossy(),
+        "-vn",
+        "-ac",
+        "1",
+        "-ar",
+        "22050",
+        "-f",
+        "f32le",
+        "pipe:1",
+    ])
+    .stdin(Stdio::null())
+    .stdout(Stdio::piped())
+    .stderr(Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000);
+    }
+    let Ok(out) = cmd.output() else {
+        return Vec::new();
+    };
+    if !out.status.success() || out.stdout.len() < 4096 {
+        return Vec::new();
+    }
+    let sample_count = out.stdout.len() / 4;
+    let mut pcm = Vec::with_capacity(sample_count);
+    for ch in out.stdout.chunks_exact(4) {
+        let s = f32::from_le_bytes([ch[0], ch[1], ch[2], ch[3]]);
+        pcm.push(if s.is_finite() { s as f64 } else { 0.0 });
+    }
+
+    // 2nd-order Butterworth 28 Hz High-Pass -> 175 Hz Low-Pass cascade isolating kick + sub-bass
+    let biquad = |fc: f64, highpass: bool| -> (f64, f64, f64, f64, f64) {
+        let w0 = std::f64::consts::TAU * fc / SR;
+        let (s, c) = w0.sin_cos();
+        let alpha = s / std::f64::consts::SQRT_2;
+        let (b0, b1, b2) = if highpass {
+            ((1.0 + c) * 0.5, -(1.0 + c), (1.0 + c) * 0.5)
+        } else {
+            ((1.0 - c) * 0.5, 1.0 - c, (1.0 - c) * 0.5)
+        };
+        let a0 = 1.0 + alpha;
+        (b0 / a0, b1 / a0, b2 / a0, (-2.0 * c) / a0, (1.0 - alpha) / a0)
+    };
+    let run_biquad = |buf: &mut [f64], (b0, b1, b2, a1, a2): (f64, f64, f64, f64, f64)| {
+        let (mut x1, mut x2, mut y1, mut y2) = (0.0, 0.0, 0.0, 0.0);
+        for x in buf.iter_mut() {
+            let x0 = *x;
+            let y0 = b0 * x0 + b1 * x1 + b2 * x2 - a1 * y1 - a2 * y2;
+            x2 = x1;
+            x1 = x0;
+            y2 = y1;
+            y1 = y0;
+            *x = y0;
+        }
+    };
+    run_biquad(&mut pcm, biquad(28.0, true));
+    run_biquad(&mut pcm, biquad(175.0, false));
+
+    let win = (SR as usize / FPS as usize).max(1);
+    let mut raw = Vec::with_capacity(total_frames);
+    for f in 0..total_frames {
+        let i0 = (f * win).min(pcm.len());
+        let i1 = ((f + 1) * win).min(pcm.len());
+        if i1 <= i0 {
+            raw.push(0.0f32);
+            continue;
+        }
+        let mut sum2 = 0.0f64;
+        let mut pk = 0.0f64;
+        for &v in &pcm[i0..i1] {
+            let a = v.abs();
+            sum2 += v * v;
+            if a > pk {
+                pk = a;
+            }
+        }
+        let rms = (sum2 / (i1 - i0) as f64).sqrt();
+        raw.push((0.65 * rms + 0.35 * pk) as f32);
+    }
+
+    let mut sorted = raw.clone();
+    sorted.sort_by(f32::total_cmp);
+    let ref_peak = sorted.get((sorted.len() * 96) / 100).copied().unwrap_or(0.0).max(1e-4);
+
+    let mut out_env = Vec::with_capacity(total_frames);
+    let mut prev = 0.0f32;
+    for v in raw {
+        let norm = (v / ref_peak) * 0.92;
+        let comp = if norm <= 0.6 {
+            norm
+        } else {
+            0.6 + 0.4 * ((norm - 0.6) / 0.4).tanh()
+        }
+        .clamp(0.0, 1.0);
+        if comp > prev {
+            prev += (comp - prev) * 0.90;
+        } else {
+            prev = comp.max(prev - 0.14);
+        }
+        out_env.push(prev);
+    }
+    out_env
+}
+
+/// Bilinearly samples an `RgbaImage` at fractional coordinates `(fx, fy)`.
+#[inline]
+fn sample_bilinear(src: &RgbaImage, fx: f32, fy: f32) -> Rgba<u8> {
+    let w = src.width() as i32;
+    let h = src.height() as i32;
+    if w <= 1 || h <= 1 {
+        return Rgba([0, 0, 0, 0]);
+    }
+    let x0 = (fx.floor() as i32).clamp(0, w - 2);
+    let y0 = (fy.floor() as i32).clamp(0, h - 2);
+    let tx = (fx - x0 as f32).clamp(0.0, 1.0);
+    let ty = (fy - y0 as f32).clamp(0.0, 1.0);
+    let p00 = *src.get_pixel(x0 as u32, y0 as u32);
+    let p10 = *src.get_pixel((x0 + 1) as u32, y0 as u32);
+    let p01 = *src.get_pixel(x0 as u32, (y0 + 1) as u32);
+    let p11 = *src.get_pixel((x0 + 1) as u32, (y0 + 1) as u32);
+    let mut out = [0u8; 4];
+    for c in 0..4 {
+        let top = p00[c] as f32 + (p10[c] as f32 - p00[c] as f32) * tx;
+        let bot = p01[c] as f32 + (p11[c] as f32 - p01[c] as f32) * tx;
+        out[c] = (top + (bot - top) * ty).round().clamp(0.0, 255.0) as u8;
+    }
+    Rgba(out)
+}
+
+/// Radially compresses and expands the rubber surround texture between the moving cone edge
+/// (`r_in_cur`) and the stationary cast-metal frame (`r_out`), shifting the roll crest inward on
+/// push and outward on pull just like a real physical woofer surround!
+#[allow(clippy::too_many_arguments)]
+fn blit_flexing_surround(
+    dst: &mut RgbaImage,
+    src: &RgbaImage,
+    cx: f32,
+    cy: f32,
+    r_in_cur: f32,
+    r_out: f32,
+    r_out_draw: f32,
+    r_in_src: f32,
+    r_out_src: f32,
+    push: f32,
+) {
+    let cur_span = (r_out - r_in_cur).max(8.0);
+    let src_span = (r_out_src - r_in_src).max(4.0);
+    let src_cx = src.width() as f32 * 0.5;
+    let src_cy = src.height() as f32 * 0.5;
+    let lean_exp = (1.0 + 0.35 * push).clamp(0.72, 1.38);
+
+    let r_min_2 = (r_in_cur - 2.0).max(0.0).powi(2);
+    let r_max_2 = (r_out_draw + 1.0).powi(2);
+    let x0 = (cx - r_out_draw - 2.0).floor().max(0.0) as i32;
+    let x1 = (cx + r_out_draw + 2.0).ceil().min(dst.width() as f32 - 1.0) as i32;
+    let y0 = (cy - r_out_draw - 2.0).floor().max(0.0) as i32;
+    let y1 = (cy + r_out_draw + 2.0).ceil().min(dst.height() as f32 - 1.0) as i32;
+
+    for py in y0..=y1 {
+        let dy = py as f32 + 0.5 - cy;
+        let dy2 = dy * dy;
+        for px in x0..=x1 {
+            let dx = px as f32 + 0.5 - cx;
+            let d2 = dx * dx + dy2;
+            if d2 < r_min_2 || d2 > r_max_2 {
+                continue;
+            }
+            let r = d2.sqrt().max(1e-4);
+            let u = ((r - r_in_cur) / cur_span).clamp(0.0, 1.0);
+            let u_warped = u.powf(lean_exp);
+            let r_src = r_in_src + u_warped * src_span;
+            let inv_r = r_src / r;
+            let sp = sample_bilinear(src, src_cx + dx * inv_r, src_cy + dy * inv_r);
+            if sp[3] > 1 {
+                blend_px(dst.get_pixel_mut(px as u32, py as u32), sp);
+            }
+        }
     }
 }
