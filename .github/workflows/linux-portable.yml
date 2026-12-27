@@ -48,7 +48,7 @@ jobs:
           VERSION: ${{ steps.meta.outputs.version }}
           BUNDLE_TOOLS: ${{ inputs.bundle_tools }}
         run: |
-          set -euo pipefail
+          set -eu
           STAGE="out/ReChord-Portable-v${VERSION}-linux-x86_64"
           rm -rf "$STAGE" "${STAGE}.tar.gz"
           mkdir -p "$STAGE"
