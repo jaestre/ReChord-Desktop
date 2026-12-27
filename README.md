@@ -9,7 +9,7 @@
 </p>
 
 <p align="center">
-  <b>Windows</b> · <b>GPL-3.0</b> · <b>v1.18</b>
+  <b>Windows</b> · <b>GPL-3.0</b> · <b>v1.20.17</b>
 </p>
 
 > ReChord Desktop is an independent, unofficial client. It is not affiliated with, endorsed by, or
@@ -18,8 +18,8 @@
 
 ## Releases
 
-**v1.18 is the latest build.** Download it from the
-[Releases page](https://github.com/jaestre/ReChord-Desktop/releases/tag/v1.18), and read the
+**v1.20.17 is the latest build.** Download it from the
+[Releases page](https://github.com/jaestre/ReChord-Desktop/releases/tag/v1.20.17), and read the
 [full release notes](RELEASE_NOTES.md). Older builds are retired.
 
 ## What it is
@@ -41,7 +41,7 @@ two UI shells (Windows and Android) you can switch between in Settings.
 
 **Media Library**
 - Multi-folder watching, album grid with real cover art, artist pages, playlists and Smart Mixes, per-track right-click menu (Edit information, Properties, See Artist, Go to file).
-- Downloads from TIDAL/YTM land in the library folder you choose.
+- Downloads from YouTube Music land in the library folder you choose.
 
 **Player UI**
 - Now Playing with Vinyl, Poster and Tape reel skins, groove-drag seeking, a 100-song non-repeat Smart Shuffle and an exact unshuffle.
@@ -50,13 +50,13 @@ two UI shells (Windows and Android) you can switch between in Settings.
 - Windows and Android shells, switched in Settings → Appearance (the UI relaunches; the queue keeps playing).
 
 **Extras**
-- Listen Together rooms over the BitChord relay protocol.
+- Listen Together rooms.
 - Discord Rich Presence (local IPC only, explicit consent).
 - Windows DPAPI vault for every credential - no plaintext secrets in config files.
 
 ## Install
 
-Download `ReChord-PC-v1.18.exe` from the [v1.18 release](https://github.com/jaestre/ReChord-Desktop/releases/tag/v1.18) and run it on Windows 10/11. No installer is required.
+Download `ReChord-PC-v1.20.17.exe` from the [v1.20.17 release](https://github.com/jaestre/ReChord-Desktop/releases/tag/v1.20.17) and run it on Windows 10/11. No installer is required.
 
 ## Build from source
 
@@ -80,12 +80,9 @@ This project only exists because of the people below. Thank you, sincerely.
   editor, playback architecture and countless details were studied from it. Profound thanks for
   building ReChord in the open under GPL-3.0.
 - **[Bitchord Desktop Revived](https://github.com/LoserDenji/Bitchord-Desktop-Revived) by
-  [@LoserDenji](https://github.com/LoserDenji)** - the desktop foundation this fork is based on. Its
+  [@LoserDenji](https://github.com/LoserDenji)** - the desktop foundation this fork is based on. We especially thank Bitchord-Desktop-Revived for the 4.0.0 update, which made this project possible. Its
   Rust/egui architecture, audio stack and years of accumulated fixes are the reason a Windows
-  ReChord could exist at all. Enormous thanks for carrying that project.
-- **Upstream [BitChord](https://github.com/kushagrasinghx/BitChord) by
-  [@kushagrasinghx](https://github.com/kushagrasinghx) and contributors** - the original Android
-  project and community that everything ultimately descends from.
+  ReChord could exist at all.
 - The open-source libraries that do the heavy lifting: **egui/eframe**, **Symphonia**, **wasapi-rs**,
   **ureq**, and the rest of the Rust ecosystem.
 
