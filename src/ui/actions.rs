@@ -577,11 +577,12 @@ impl App {
             }
             Action::LocalEditTags(t) => {
                 if let Some(meta) = crate::local::meta_for(&t.id) {
+                    let artist = meta.track.artist_line();
                     self.rechord.local_edit_modal = Some(super::rechord_ui::LocalEditForm {
                         id: meta.track.id,
                         path: meta.path,
                         title: meta.track.title,
-                        artist: meta.track.artist_line(),
+                        artist,
                         album: meta.track.album.map(|a| a.name).unwrap_or_default(),
                         album_artist: meta.album_artist,
                         genre: if meta.genre == "Unknown Genre" { String::new() } else { meta.genre },

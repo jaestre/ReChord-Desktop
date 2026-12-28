@@ -79,7 +79,8 @@ jobs:
 
           & "$env:SystemRoot\System32\tar.exe" -a -c -f $zipPath -C "out" $stageName
           if ($LASTEXITCODE) { exit 1 }
-          Get-ChildItem $stageDir, $zipPath | Format-Table Name, Length -AutoSize
+          Get-ChildItem $stageDir | Format-Table Name, Length -AutoSize
+          Get-Item $zipPath | Format-Table Name, Length -AutoSize
 
       - name: Upload Windows Portable artifact
         uses: actions/upload-artifact@v4

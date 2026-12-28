@@ -1652,7 +1652,8 @@ pub fn modals(app: &mut App, ctx: &egui::Context) {
         }
     }
 
-    if let Some(res) = app.rechord.artwork_rx.lock().unwrap().take() {
+    let artwork_res = app.rechord.artwork_rx.lock().unwrap().take();
+    if let Some(res) = artwork_res {
         match res {
             Ok((ids, thumb)) => {
                 ctx.forget_image(&thumb.url);
@@ -1667,7 +1668,8 @@ pub fn modals(app: &mut App, ctx: &egui::Context) {
             Err(e) => app.toast(e),
         }
     }
-    if let Some(res) = app.rechord.lyrics_save_rx.lock().unwrap().take() {
+    let lyrics_res = app.rechord.lyrics_save_rx.lock().unwrap().take();
+    if let Some(res) = lyrics_res {
         match res {
             Ok(dest) => app.toast(format!("Saved lyrics: {}", dest.file_name().and_then(|s| s.to_str()).unwrap_or("lyrics.lrc"))),
             Err(e) => app.toast(format!("Save lyrics failed: {e}")),
