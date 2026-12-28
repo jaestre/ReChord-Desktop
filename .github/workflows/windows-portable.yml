@@ -1,0 +1,86 @@
+name: Build ReChord Windows Portable
+
+on:
+  workflow_dispatch:
+    inputs:
+      bundle_tools:
+        description: "Include static ffmpeg.exe, ffprobe.exe, and yt-dlp.exe beside ReChord.exe"
+        type: boolean
+        default: true
+
+jobs:
+  windows-portable:
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust stable toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Rust dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: windows-portable-x64
+
+      - name: Read version from Cargo.toml
+        id: meta
+        shell: pwsh
+        run: |
+          $match = Select-String -Path Cargo.toml -Pattern '^version\s*=\s*"([^"]+)"' | Select-Object -First 1
+          $ver = $match.Matches[0].Groups[1].Value
+          echo "version=$ver" >> $env:GITHUB_OUTPUT
+          Write-Host "Building ReChord Windows Portable v$ver"
+
+      - name: Build release binary
+        shell: pwsh
+        run: cargo build --release --locked
+
+      - name: Package portable folder and ZIP
+        shell: pwsh
+        env:
+          VERSION: ${{ steps.meta.outputs.version }}
+          BUNDLE_TOOLS: ${{ inputs.bundle_tools }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          $stageName = "ReChord-Portable-v$env:VERSION-windows-x86_64"
+          $stageDir  = Join-Path "out" $stageName
+          $zipPath   = Join-Path "out" "$stageName.zip"
+
+          New-Item -ItemType Directory -Force -Path $stageDir | Out-Null
+          Copy-Item "target\release\bitchord.exe" (Join-Path $stageDir "ReChord.exe") -Force
+          Copy-Item "installer\portable.txt"      (Join-Path $stageDir "portable.txt") -Force
+          Copy-Item "README.md"                   (Join-Path $stageDir "README.md") -Force
+          Copy-Item "LICENSE"                     (Join-Path $stageDir "LICENSE") -Force
+
+          if ($env:BUNDLE_TOOLS -eq "true") {
+            $dlDir = Join-Path $env:RUNNER_TEMP "rechord-win-tools"
+            New-Item -ItemType Directory -Force -Path $dlDir | Out-Null
+
+            Write-Host "Downloading static Windows x64 ffmpeg.exe & ffprobe.exe..."
+            $ffZip = Join-Path $dlDir "ffmpeg.zip"
+            Invoke-WebRequest -Uri "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-win64-gpl.zip" -OutFile $ffZip
+            Expand-Archive -Path $ffZip -DestinationPath (Join-Path $dlDir "ffmpeg") -Force
+            $ff  = Get-ChildItem -Path (Join-Path $dlDir "ffmpeg") -Recurse -Filter "ffmpeg.exe"  | Select-Object -First 1
+            $fp  = Get-ChildItem -Path (Join-Path $dlDir "ffmpeg") -Recurse -Filter "ffprobe.exe" | Select-Object -First 1
+            $lic = Get-ChildItem -Path (Join-Path $dlDir "ffmpeg") -Recurse -Filter "LICENSE.txt" | Select-Object -First 1
+            Copy-Item $ff.FullName (Join-Path $stageDir "ffmpeg.exe") -Force
+            Copy-Item $fp.FullName (Join-Path $stageDir "ffprobe.exe") -Force
+            if ($lic) { Copy-Item $lic.FullName (Join-Path $stageDir "FFMPEG-LICENSE.txt") -Force }
+
+            Write-Host "Downloading standalone yt-dlp.exe..."
+            Invoke-WebRequest -Uri "https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp.exe" `
+              -OutFile (Join-Path $stageDir "yt-dlp.exe")
+          }
+
+          & "$env:SystemRoot\System32\tar.exe" -a -c -f $zipPath -C "out" $stageName
+          if ($LASTEXITCODE) { exit 1 }
+          Get-ChildItem $stageDir, $zipPath | Format-Table Name, Length -AutoSize
+
+      - name: Upload Windows Portable artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ReChord-Portable-v${{ steps.meta.outputs.version }}-windows-x86_64
+          path: out/ReChord-Portable-v${{ steps.meta.outputs.version }}-windows-x86_64.zip
+          if-no-files-found: error
