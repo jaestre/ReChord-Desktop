@@ -747,6 +747,9 @@ pub fn search_extra_body(app: &mut App, ui: &mut Ui, q: &str) {
                 widgets::text_at(ui, pos2(art.right() + 12.0, rect.top() + 29.0), &format!("{} · {}", meta.track.artist_line(), meta.format_ext), theme::regular(11.5), theme::text_dim(), text_max_w);
                 let stkr = classify_format_sticker(&meta.format_ext, meta.sample_rate, meta.bit_depth);
                 rechord_ui::paint_format_sticker(ui, Rect::from_center_size(pos2(rect.right() - 78.0, rect.center().y), vec2(32.0, 22.0)), stkr);
+                super::glass::popup(widgets::right_click_menu(&resp).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside), |ui| {
+                    widgets::song_menu(ui, &meta.track, None, meta.liked, None, None, &mut app.actions);
+                });
                 if resp.clicked() {
                     app.actions.push(Action::Play(all_tracks.clone(), idx));
                 }

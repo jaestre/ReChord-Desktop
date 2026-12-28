@@ -179,21 +179,51 @@ pub fn resolve_bundled_tool(program: &str, data_root: &Path) -> Option<PathBuf> 
         program.to_string()
     };
 
+    if let Ok(exe) = std::env::current_exe()
+        && let Some(dir) = exe.parent()
+    {
+        if let Some(contents) = dir.parent() {
+            if let Some(bundle) = contents.parent()
+                && bundle.extension().is_some_and(|x| x == "app")
+                && let Some(portable_root) = bundle.parent()
+            {
+                let beside_direct = portable_root.join(&fname);
+                if beside_direct.is_file() {
+                    return Some(beside_direct);
+                }
+                let beside_bin = portable_root.join("bin").join(&fname);
+                if beside_bin.is_file() {
+                    return Some(beside_bin);
+                }
+            }
+            let res_bin = contents.join("Resources").join("bin").join(&fname);
+            if res_bin.is_file() {
+                return Some(res_bin);
+            }
+        }
+
+        let sibling = dir.join(&fname);
+        if sibling.is_file() {
+            return Some(sibling);
+        }
+        let sub_bin = dir.join("bin").join(&fname);
+        if sub_bin.is_file() {
+            return Some(sub_bin);
+        }
+    }
+
     let data_bin = data_root.join("bin").join(&fname);
     if data_bin.is_file() {
         return Some(data_bin);
     }
 
-    if let Ok(exe) = std::env::current_exe()
-        && let Some(dir) = exe.parent()
+    #[cfg(target_os = "macos")]
     {
-        let sub_bin = dir.join("bin").join(&fname);
-        if sub_bin.is_file() {
-            return Some(sub_bin);
-        }
-        let sibling = dir.join(&fname);
-        if sibling.is_file() {
-            return Some(sibling);
+        for brew_dir in ["/opt/homebrew/bin", "/usr/local/bin"] {
+            let cand = Path::new(brew_dir).join(&fname);
+            if cand.is_file() {
+                return Some(cand);
+            }
         }
     }
 

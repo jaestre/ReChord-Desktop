@@ -703,9 +703,13 @@ fn open_dmg(dmg: &Path, dir: &Path) -> anyhow::Result<PathBuf> {
     std::fs::create_dir_all(&mnt)?;
     let attached = std::process::Command::new("hdiutil").args(["attach", "-nobrowse", "-readonly", "-noautoopen", "-quiet", "-mountpoint"]).arg(&mnt).arg(dmg).status()?;
     anyhow::ensure!(attached.success(), "couldn't open {}", dmg.display());
-    let copied = std::process::Command::new("ditto").arg(mnt.join("bitchord.app")).arg(dir.join("bitchord.app")).status();
+    let bundle_name = if mnt.join("ReChord.app").exists() { "ReChord.app" } else { "bitchord.app" };
+    let copied = std::process::Command::new("ditto").arg(mnt.join(bundle_name)).arg(dir.join(bundle_name)).status();
     let _ = std::process::Command::new("hdiutil").args(["detach", "-quiet"]).arg(&mnt).status();
-    let exe = dir.join("bitchord.app/Contents/MacOS/bitchord");
+    let exe = [dir.join(bundle_name).join("Contents/MacOS/ReChord"), dir.join(bundle_name).join("Contents/MacOS/bitchord")]
+        .into_iter()
+        .find(|p| p.exists())
+        .unwrap_or_else(|| dir.join(bundle_name).join("Contents/MacOS/ReChord"));
     anyhow::ensure!(copied.is_ok_and(|s| s.success()) && exe.exists(), "couldn't copy the app out of {}", dmg.display());
     Ok(exe)
 }
@@ -744,7 +748,13 @@ fn unzip_exe(zip: &Path, dir: &Path) -> anyhow::Result<PathBuf> {
     #[cfg(not(windows))]
     let exe = std::fs::read_dir(dir)?
         .flatten()
-        .flat_map(|e| [e.path().join("bitchord"), e.path().join("bitchord.app/Contents/MacOS/bitchord")])
+        .flat_map(|e| [
+            e.path().join("ReChord"),
+            e.path().join("ReChord.app/Contents/MacOS/ReChord"),
+            e.path().join("Contents/MacOS/ReChord"),
+            e.path().join("bitchord"),
+            e.path().join("bitchord.app/Contents/MacOS/bitchord"),
+        ])
         .find(|p| p.is_file())
         .unwrap_or_else(|| dir.join("bitchord"));
     anyhow::ensure!(status.success() && exe.exists(), "couldn't unpack {}", zip.display());

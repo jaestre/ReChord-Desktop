@@ -346,6 +346,17 @@ impl App {
                 self.lyric_view.resume();
             }
             Action::Like(t, like) => {
+                if crate::local::is_local(&t.id) {
+                    crate::local::set_liked(&t.id, like);
+                    if like {
+                        self.liked.insert(t.id);
+                        self.toast("Added to liked songs.");
+                    } else {
+                        self.liked.remove(&t.id);
+                        self.toast("Removed from liked songs.");
+                    }
+                    return;
+                }
                 if self.steered().is_some() && !self.is_connect_remote() && self.current_id() == Some(t.id.as_str()) {
                     self.connect.link.remote_command(serde_json::json!({ "action": "like", "value": like }));
                     return;
@@ -412,6 +423,10 @@ impl App {
             Action::DeleteDownload(t) => self.backend.request(Req::Delete { track: t }),
             Action::CancelDownload(key) => self.backend.cancel_downloads(&key),
             Action::AddToPlaylist(tracks) => {
+                if !tracks.is_empty() && tracks.iter().all(|t| crate::local::is_local(&t.id)) {
+                    self.rechord.local_playlist_picker_modal = Some((tracks, String::new()));
+                    return;
+                }
                 if !self.logged_in { return self.toast(tr!("status-sign-in-edit")); }
                 // One song: YouTube Music says which playlists have it, to tick them.
                 let ticks = match &tracks[..] {
@@ -538,6 +553,96 @@ impl App {
                     let at = self.audio.status.position();
                     self.play_current_at(at, false);
                 }
+            }
+            Action::AddCollectionToPlaylist(target) => {
+                if !self.logged_in {
+                    self.toast(tr!("status-sign-in-edit"));
+                    return;
+                }
+                if let Target::Album(id) | Target::Playlist(id) = &target
+                    && self.opened(id).is_some_and(|_| !self.receiving(id))
+                {
+                    let tracks = self.opened(id).map(|o| o.c.tracks.clone()).unwrap_or_default();
+                    self.apply(Action::AddToPlaylist(tracks));
+                    return;
+                }
+                let ask = self.alloc_collection_ask();
+                self.rechord.playlist_add_pending.push(ask);
+                self.backend.request(Req::PlayCollection { target, ask });
+            }
+            Action::OpenLocalPlaylistPicker(tracks) => {
+                if !tracks.is_empty() {
+                    self.rechord.local_playlist_picker_modal = Some((tracks, String::new()));
+                }
+            }
+            Action::LocalEditTags(t) => {
+                if let Some(meta) = crate::local::meta_for(&t.id) {
+                    self.rechord.local_edit_modal = Some(super::rechord_ui::LocalEditForm {
+                        id: meta.track.id,
+                        path: meta.path,
+                        title: meta.track.title,
+                        artist: meta.track.artist_line(),
+                        album: meta.track.album.map(|a| a.name).unwrap_or_default(),
+                        album_artist: meta.album_artist,
+                        genre: if meta.genre == "Unknown Genre" { String::new() } else { meta.genre },
+                        year: meta.year,
+                        track_nr: meta.track.track_nr.map(|n| n.to_string()).unwrap_or_default(),
+                        disc_nr: meta.disc_nr.map(|n| n.to_string()).unwrap_or_default(),
+                    });
+                }
+            }
+            Action::LocalChangeArtwork(ids) => {
+                if !ids.is_empty() {
+                    let slot = self.rechord.artwork_rx.clone();
+                    std::thread::spawn(move || {
+                        if let Some(file) = rfd::FileDialog::new()
+                            .set_title("Choose artwork image")
+                            .add_filter("Images", &["png", "jpg", "jpeg", "webp"])
+                            .pick_file()
+                        {
+                            let res = crate::local::set_artwork_for_tracks(&ids, &file).map(|th| (ids, th));
+                            *slot.lock().unwrap() = Some(res);
+                        }
+                    });
+                }
+            }
+            Action::LocalSaveLyrics(t) => {
+                super::rechord_ui::save_local_track_lyrics(self, t);
+            }
+            Action::LocalRemoveFromLibrary(id) => {
+                crate::local::remove(&id);
+                self.read_local();
+                self.toast("Removed from library.");
+            }
+            Action::LocalConfirmDeleteDevice(t) => {
+                self.rechord.local_delete_confirm_modal = Some(t);
+            }
+            Action::LocalOpenGroup { section, group } => {
+                self.rechord.library_source = super::rechord_ui::LibrarySourceTab::Local;
+                self.rechord.local_section = section;
+                self.rechord.local_selected_group = Some(group);
+                self.go(Page::LocalMusic);
+            }
+            Action::ShowSongInfo(t) => {
+                self.rechord.song_info_modal = Some(t);
+            }
+            Action::LocalEditAlbumTags { group_label, track_ids } => {
+                let first = track_ids.first().and_then(|id| crate::local::meta_for(id));
+                self.rechord.local_album_edit_modal = Some(super::rechord_ui::LocalAlbumEditForm {
+                    track_ids,
+                    album: first
+                        .as_ref()
+                        .and_then(|m| m.track.album.as_ref().map(|a| a.name.clone()))
+                        .unwrap_or(group_label),
+                    artist: first.as_ref().map(|m| m.track.artist_line()).unwrap_or_default(),
+                    album_artist: first.as_ref().map(|m| m.album_artist.clone()).unwrap_or_default(),
+                    genre: first
+                        .as_ref()
+                        .map(|m| if m.genre == "Unknown Genre" { String::new() } else { m.genre.clone() })
+                        .unwrap_or_default(),
+                    year: first.as_ref().map(|m| m.year.clone()).unwrap_or_default(),
+                    disc_nr: first.as_ref().and_then(|m| m.disc_nr).map(|d| d.to_string()).unwrap_or_default(),
+                });
             }
         }
     }

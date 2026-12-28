@@ -45,6 +45,16 @@ pub struct LocalMeta {
     pub added_epoch: u64,
     pub play_count: u64,
     pub last_played_epoch: u64,
+    #[serde(default)]
+    pub disc_nr: Option<u16>,
+    #[serde(default)]
+    pub liked: bool,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct LocalPlaylist {
+    pub name: String,
+    pub track_ids: Vec<String>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -74,6 +84,10 @@ struct Entry {
     play_count: u64,
     #[serde(default)]
     last_played_epoch: u64,
+    #[serde(default)]
+    disc_nr: Option<u16>,
+    #[serde(default)]
+    liked: bool,
 }
 
 struct State {
@@ -83,8 +97,12 @@ struct State {
     folders: Vec<PathBuf>,
     /// Where the index is saved (the data dir's local.json).
     file: PathBuf,
+    /// User-created local playlists saved in local-playlists.json.
+    playlists: Vec<LocalPlaylist>,
     /// Where watched folders are saved (local-folders.json).
     folders_file: PathBuf,
+    /// Where local playlists are saved (local-playlists.json).
+    playlists_file: PathBuf,
     /// Where the covers found are kept (the data dir's local-covers).
     covers: PathBuf,
     /// O(1) track-ID -> format sticker index so row rendering never scans `index`.
@@ -144,8 +162,10 @@ static STATE: LazyLock<RwLock<State>> = LazyLock::new(|| {
     RwLock::new(State {
         index: Vec::new(),
         folders: Vec::new(),
+        playlists: Vec::new(),
         file: PathBuf::new(),
         folders_file: PathBuf::new(),
+        playlists_file: PathBuf::new(),
         covers: PathBuf::new(),
         stickers: HashMap::new(),
         dsd_cutoff: crate::audio::dsd::DsdLowPassCutoff::Hz30k,
@@ -269,6 +289,8 @@ pub fn entries_meta() -> Vec<LocalMeta> {
             added_epoch: e.added_epoch,
             play_count: e.play_count,
             last_played_epoch: e.last_played_epoch,
+            disc_nr: e.disc_nr,
+            liked: e.liked,
         })
         .collect()
 }
@@ -284,6 +306,7 @@ pub fn format_sticker(id: &str) -> Option<crate::rechord_phase1::AudioFormatStic
 
 /// Returns the cached `LocalMeta` for a single local track ID (for Now Playing specs & stickers).
 /// Updates editable display metadata for a local track and persists `local.json`.
+#[allow(clippy::too_many_arguments)]
 pub fn update_metadata(
     id: &str,
     title: String,
@@ -292,6 +315,8 @@ pub fn update_metadata(
     album_artist: String,
     genre: String,
     year: String,
+    track_nr: Option<u16>,
+    disc_nr: Option<u16>,
 ) -> bool {
     let mut updated = false;
     {
@@ -312,6 +337,8 @@ pub fn update_metadata(
             e.album_artist = album_artist.trim().to_owned();
             e.genre = genre.trim().to_owned();
             e.year = year.trim().to_owned();
+            e.track.track_nr = track_nr;
+            e.disc_nr = disc_nr;
             updated = true;
         }
     }
@@ -320,6 +347,141 @@ pub fn update_metadata(
         write_index();
     }
     updated
+}
+
+pub fn is_liked(id: &str) -> bool {
+    if !is_local(id) {
+        return false;
+    }
+    STATE.read().unwrap().index.iter().find(|e| e.track.id == id).is_some_and(|e| e.liked)
+}
+
+pub fn set_liked(id: &str, liked: bool) -> bool {
+    let mut changed = false;
+    {
+        let mut st = STATE.write().unwrap();
+        if let Some(e) = st.index.iter_mut().find(|e| e.track.id == id)
+            && e.liked != liked
+        {
+            e.liked = liked;
+            changed = true;
+        }
+    }
+    if changed {
+        REVISED.fetch_add(1, Ordering::Relaxed);
+        write_index();
+    }
+    changed
+}
+
+pub fn local_playlists() -> Vec<LocalPlaylist> {
+    STATE.read().unwrap().playlists.clone()
+}
+
+pub fn add_to_local_playlist(playlist_name: &str, ids: &[String]) -> usize {
+    let trimmed = playlist_name.trim();
+    if trimmed.is_empty() || ids.is_empty() {
+        return 0;
+    }
+    let mut added = 0usize;
+    let (bytes, file) = {
+        let mut st = STATE.write().unwrap();
+        let pl = if let Some(existing) = st.playlists.iter_mut().find(|p| p.name.eq_ignore_ascii_case(trimmed)) {
+            existing
+        } else {
+            st.playlists.push(LocalPlaylist { name: trimmed.to_owned(), track_ids: Vec::new() });
+            st.playlists.last_mut().unwrap()
+        };
+        for id in ids {
+            if !pl.track_ids.contains(id) {
+                pl.track_ids.push(id.clone());
+                added += 1;
+            }
+        }
+        (serde_json::to_vec(&st.playlists).ok(), st.playlists_file.clone())
+    };
+    if let Some(b) = bytes
+        && !file.as_os_str().is_empty()
+    {
+        let _ = std::fs::write(file, b);
+    }
+    if added > 0 {
+        REVISED.fetch_add(1, Ordering::Relaxed);
+    }
+    added
+}
+
+pub fn update_group_album_tags(
+    track_ids: &[String],
+    album: String,
+    artist: String,
+    album_artist: String,
+    genre: String,
+    year: String,
+    disc_nr: Option<u16>,
+) -> usize {
+    let id_set: HashSet<&str> = track_ids.iter().map(String::as_str).collect();
+    let mut count = 0usize;
+    {
+        let mut st = STATE.write().unwrap();
+        for e in &mut st.index {
+            if !id_set.contains(e.track.id.as_str()) {
+                continue;
+            }
+            let al = album.trim();
+            e.track.album = (!al.is_empty()).then(|| crate::model::Link { id: None, name: al.to_owned() });
+            let ar = artist.trim();
+            if !ar.is_empty() {
+                e.track.artists = vec![crate::model::Link { id: None, name: ar.to_owned() }];
+            }
+            e.album_artist = album_artist.trim().to_owned();
+            e.genre = genre.trim().to_owned();
+            e.year = year.trim().to_owned();
+            if disc_nr.is_some() {
+                e.disc_nr = disc_nr;
+            }
+            count += 1;
+        }
+    }
+    if count > 0 {
+        REVISED.fetch_add(1, Ordering::Relaxed);
+        write_index();
+    }
+    count
+}
+
+pub fn set_artwork_for_tracks(track_ids: &[String], image_file: &Path) -> Result<Thumb, String> {
+    let bytes = std::fs::read(image_file).map_err(|e| format!("Could not read image: {e}"))?;
+    let pic = picture(&bytes).ok_or_else(|| "Unsupported image format (use PNG, JPG, or WebP).".to_owned())?;
+    let covers = STATE.read().unwrap().covers.clone();
+    let name = save_cover(&covers, &pic.bytes).ok_or_else(|| "Could not save cover art.".to_owned())?;
+    let thumb = Thumb { url: format!("{COVER}{name}"), width: pic.width, height: pic.height };
+    let id_set: HashSet<&str> = track_ids.iter().map(String::as_str).collect();
+    let mut changed = false;
+    {
+        let mut st = STATE.write().unwrap();
+        for e in &mut st.index {
+            if id_set.contains(e.track.id.as_str()) {
+                e.track.thumbs = vec![thumb.clone()];
+                e.no_cover = false;
+                changed = true;
+            }
+        }
+    }
+    if changed {
+        REVISED.fetch_add(1, Ordering::Relaxed);
+        write_index();
+    }
+    Ok(thumb)
+}
+
+pub fn delete_from_device(id: &str) -> Result<PathBuf, String> {
+    let file_path = path(id).ok_or_else(|| "Track file path not found.".to_owned())?;
+    if file_path.is_file() {
+        std::fs::remove_file(&file_path).map_err(|e| format!("Could not delete file: {e}"))?;
+    }
+    remove(id);
+    Ok(file_path)
 }
 
 pub fn meta_for(id: &str) -> Option<LocalMeta> {
@@ -344,6 +506,8 @@ pub fn meta_for(id: &str) -> Option<LocalMeta> {
         added_epoch: e.added_epoch,
         play_count: e.play_count,
         last_played_epoch: e.last_played_epoch,
+        disc_nr: e.disc_nr,
+        liked: e.liked,
     })
 }
 
@@ -385,16 +549,20 @@ pub fn revision() -> u64 {
 pub fn init(data_dir: &Path) {
     let file = data_dir.join("local.json");
     let folders_file = data_dir.join("local-folders.json");
+    let playlists_file = data_dir.join("local-playlists.json");
     let index: Vec<Entry> = std::fs::read(&file).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
     let folders: Vec<PathBuf> = std::fs::read(&folders_file).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+    let playlists: Vec<LocalPlaylist> = std::fs::read(&playlists_file).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
     let stickers: HashMap<String, crate::rechord_phase1::AudioFormatSticker> =
         index.iter().map(|e| (e.track.id.clone(), entry_sticker(e))).collect();
     let mut st = STATE.write().unwrap();
     st.index = index;
     st.stickers = stickers;
     st.folders = folders;
+    st.playlists = playlists;
     st.file = file;
     st.folders_file = folders_file;
+    st.playlists_file = playlists_file;
     st.covers = data_dir.join("local-covers");
     // Backfill covers AND missing audio format metadata (`sample_rate`, `bit_depth`, `format_ext`)
     // for songs imported by older builds so Hi-Res / Lossless / DSD stickers appear immediately!
@@ -718,6 +886,8 @@ pub fn add_with_progress(label: &str, paths: Vec<PathBuf>, ctx: Option<egui::Con
             added_epoch: now_epoch,
             play_count: 0,
             last_played_epoch: 0,
+            disc_nr: extra.disc_nr,
+            liked: false,
         });
         if batch.len() >= 32 {
             added += flush_batch(&mut batch);
@@ -775,6 +945,7 @@ struct ExtraTags {
     album_artist: String,
     genre: String,
     year: String,
+    disc_nr: Option<u16>,
     sample_rate: u32,
     bit_depth: Option<u8>,
 }
@@ -837,6 +1008,7 @@ fn read_tags(path: &Path, ext: &str) -> (Track, Option<u32>, Option<Picture>, Ex
                             let tag = |key: symphonia::core::meta::StandardTagKey| {
                                 tags.iter().find_map(|t| match (t.std_key == Some(key), &t.value) {
                                     (true, symphonia::core::meta::Value::String(v)) => Some(v.trim_matches(|c: char| c.is_whitespace() || c == '\0')).filter(|v| !v.is_empty()).map(str::to_owned),
+                                    (true, symphonia::core::meta::Value::UnsignedInt(n)) => Some(n.to_string()),
                                     _ => None,
                                 })
                             };
@@ -850,6 +1022,10 @@ fn read_tags(path: &Path, ext: &str) -> (Track, Option<u32>, Option<Picture>, Ex
                             extra.year = tag(symphonia::core::meta::StandardTagKey::Date)
                                 .map(|d| d.chars().take(4).collect())
                                 .unwrap_or_default();
+                            track.track_nr = tag(symphonia::core::meta::StandardTagKey::TrackNumber)
+                                .and_then(|s| s.split('/').next()?.trim().parse::<u16>().ok());
+                            extra.disc_nr = tag(symphonia::core::meta::StandardTagKey::DiscNumber)
+                                .and_then(|s| s.split('/').next()?.trim().parse::<u16>().ok());
                         }
                     }
                     Err(e) => log::warn!("local {}: couldn't read the header: {e}", path.display()),

@@ -417,7 +417,13 @@ mod tests {
     fn every_languages_files_read_as_written() {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("locales");
         for lang in std::fs::read_dir(&root).unwrap().flatten() {
+            if !lang.path().is_dir() {
+                continue;
+            }
             for file in std::fs::read_dir(lang.path()).unwrap().flatten() {
+                if file.path().extension().and_then(|s| s.to_str()) != Some("ftl") {
+                    continue;
+                }
                 let src = std::fs::read_to_string(file.path()).unwrap();
                 if let Err((_, errors)) = fluent_templates::fluent_bundle::FluentResource::try_new(src) {
                     panic!("{}: {errors:?}", file.path().display());

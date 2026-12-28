@@ -251,17 +251,11 @@ fn cover_play_rect(cover: Rect) -> Rect {
 
 /// A sidebar playlist row's right-click menu: pin or unpin it, or hide it from the
 /// sidebar. The cover's play button has it too, so a right-click there is the same.
-fn playlist_row_menu(resp: &egui::Response, id: &str, pinned: bool, actions: &mut Vec<Action>, hide: &mut Option<String>) {
+fn playlist_row_menu(resp: &egui::Response, id: &str, _pinned: bool, actions: &mut Vec<Action>, hide: &mut Option<String>) {
+    let _ = hide;
+    let target = crate::model::Target::Playlist(id.to_owned());
     glass::popup(egui::Popup::context_menu(resp), |ui| {
-        ui.set_min_width(190.0);
-        if ui.button(if pinned { tr!("widget-unpin-playlist") } else { tr!("widget-pin-playlist") }).clicked() {
-            actions.push(Action::Pin(id.to_owned(), !pinned));
-            ui.close();
-        }
-        if ui.button(tr!("widget-hide-from-sidebar")).clicked() {
-            *hide = Some(id.to_owned());
-            ui.close();
-        }
+        super::widgets::streaming_collection_short_menu(ui, &target, actions);
     });
 }
 

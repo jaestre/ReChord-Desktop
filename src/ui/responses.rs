@@ -764,6 +764,9 @@ impl App {
                 } else if let Some(i) = self.queue_pending.iter().position(|(_, _, a)| *a == ask) {
                     let (_, next, _) = self.queue_pending.remove(i);
                     self.queue_tracks(tracks, next);
+                } else if let Some(i) = self.rechord.playlist_add_pending.iter().position(|a| *a == ask) {
+                    self.rechord.playlist_add_pending.remove(i);
+                    self.apply(Action::AddToPlaylist(tracks));
                 }
             }
             Resp::PlayAskFailed { ask } => {
@@ -771,6 +774,7 @@ impl App {
                 // intent would otherwise answer a later ask for the same collection.
                 self.play_pending = self.play_pending.take_if(|(_, _, a)| *a != ask);
                 self.queue_pending.retain(|(_, _, a)| *a != ask);
+                self.rechord.playlist_add_pending.retain(|a| *a != ask);
             }
             Resp::Liked { video_id, like } => {
                 self.ratings.finish_write(&video_id, like, true);

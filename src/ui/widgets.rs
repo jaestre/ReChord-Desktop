@@ -1017,49 +1017,10 @@ fn go_to_album(t: &Track, card: Option<&str>) -> Option<String> {
 }
 
 /// A card's menu. `pin`: whether the playlist is pinned, where pinning it is offered.
-pub(crate) fn card_menu_contents(ui: &mut Ui, c: &Card, liked: bool, pin: Option<bool>, acts: &mut Vec<Action>) {
+pub(crate) fn card_menu_contents(ui: &mut Ui, c: &Card, liked: bool, _pin: Option<bool>, acts: &mut Vec<Action>) {
     match &c.target {
         Target::Song(t) => song_menu(ui, t, c.album.as_deref(), liked, None, None, acts),
-        t => {
-            menu_body(ui, 226.0);
-            ui.add_space(3.0);
-            if menu_action(ui, Some(icon::PLAY), tr!("ui-play")) {
-                acts.push(Action::PlayCollection(t.clone(), false));
-            }
-            if menu_action(ui, Some(icon::SHUFFLE), tr!("ui-shuffle-play")) {
-                acts.push(Action::PlayCollection(t.clone(), true));
-            }
-            if matches!(t, Target::Album(_) | Target::Playlist(_)) {
-                if menu_action(ui, Some(icon::SKIP_FORWARD), tr!("player-play-next")) {
-                    acts.push(Action::QueueCollection(t.clone(), true));
-                }
-                if menu_action(ui, Some(icon::LIST_MUSIC), tr!("ui-add-queue")) {
-                    acts.push(Action::QueueCollection(t.clone(), false));
-                }
-            }
-            if menu_action(ui, None, tr!("settings-open")) {
-                acts.push(Action::Open(t.clone()));
-            }
-            if let Target::Album(id) = t
-                && let Some(saved) = super::saved::album(id).filter(|_| !crate::ytm::uploaded(id))
-                && menu_action(ui, Some(icon::LIBRARY), if saved { tr!("ui-remove-library") } else { tr!("ui-save-library") })
-            {
-                acts.push(Action::SaveToLibrary(t.clone(), !saved));
-            }
-            if matches!(t, Target::Album(_) | Target::Playlist(_)) && menu_action(ui, Some(icon::DOWNLOAD), tr!("settings-download")) {
-                acts.push(Action::DownloadMany(Some(t.clone()), c.title.clone(), None));
-            }
-            if let (Some(pinned), Target::Playlist(id)) = (pin, t)
-                && menu_action(ui, Some(if pinned { icon::PIN_OFF } else { icon::PIN }), if pinned { tr!("widget-unpin-playlist") } else { tr!("widget-pin-playlist") })
-            {
-                acts.push(Action::Pin(id.clone(), !pinned));
-            }
-            ui.separator();
-            if menu_action(ui, None, tr!("ui-copy-link")) {
-                acts.push(Action::Share(t.clone()));
-            }
-            ui.add_space(3.0);
-        }
+        t => streaming_collection_short_menu(ui, t, acts),
     }
 }
 
@@ -1159,12 +1120,210 @@ pub fn menu_choice(ui: &mut Ui, label: &str, on: bool) -> bool {
     })
 }
 
-/// A menu row marked with the app's own star, filled once the song is liked.
-fn menu_action_star(ui: &mut Ui, liked: bool, label: &str) -> bool {
-    menu_row(ui, label, |ui, at, color| {
-        let glyph = if liked { super::glyphs::STAR_FILLED } else { super::glyphs::STAR };
-        super::glyphs::draw(ui, at, 16.0, glyph, color);
-    })
+#[derive(Clone, Copy)]
+pub enum CtxIcon {
+    PlayOutline,
+    Shuffle,
+    AddToPlaylist,
+    Radio,
+    PlayNext,
+    AddToQueue,
+    EditPencil,
+    Artwork,
+    SaveLyrics,
+    Trash,
+    OpenAlbumSleeve,
+    OpenArtistMic,
+    OpenFolder,
+    SongInfo,
+    ChevronRight,
+}
+
+pub fn draw_ctx_icon(ui: &Ui, at: Pos2, kind: CtxIcon, color: Color32) {
+    let p = ui.painter();
+    let s = egui::Stroke::new(1.65, color);
+    match kind {
+        CtxIcon::PlayOutline => {
+            let pts = vec![at + vec2(-4.5, -6.0), at + vec2(5.8, 0.0), at + vec2(-4.5, 6.0)];
+            p.add(egui::Shape::closed_line(pts, s));
+        }
+        CtxIcon::Shuffle => icon_at(ui, at, icon::SHUFFLE, 17.0, color),
+        CtxIcon::Radio => icon_at(ui, at, icon::RADIO, 17.0, color),
+        CtxIcon::Trash => icon_at(ui, at, icon::TRASH_2, 16.5, color),
+        CtxIcon::EditPencil => super::vector::pencil(ui, at, 16.5, color),
+        CtxIcon::ChevronRight => icon_at(ui, at, icon::CHEVRON_RIGHT, 18.0, color),
+        CtxIcon::AddToPlaylist => {
+            let c = at + vec2(-4.2, -3.2);
+            p.circle_filled(c, 3.8, color);
+            let cut = egui::Stroke::new(1.3, Color32::from_rgb(24, 25, 30));
+            p.line_segment([c + vec2(-1.9, 0.0), c + vec2(1.9, 0.0)], cut);
+            p.line_segment([c + vec2(0.0, -1.9), c + vec2(0.0, 1.9)], cut);
+            p.line_segment([at + vec2(1.2, -3.5), at + vec2(7.2, -3.5)], s);
+            p.line_segment([at + vec2(-6.8, 1.0), at + vec2(7.2, 1.0)], s);
+            p.line_segment([at + vec2(-6.8, 5.0), at + vec2(7.2, 5.0)], s);
+        }
+        CtxIcon::PlayNext => {
+            p.add(egui::Shape::convex_polygon(
+                vec![at + vec2(-7.2, -6.2), at + vec2(-3.2, -4.0), at + vec2(-7.2, -1.8)],
+                color,
+                egui::Stroke::NONE,
+            ));
+            p.line_segment([at + vec2(-1.4, -4.5), at + vec2(6.8, -4.5)], s);
+            for y in [-1.3, 1.9, 5.1] {
+                p.line_segment([at + vec2(-5.4, y), at + vec2(6.8, y)], s);
+            }
+        }
+        CtxIcon::AddToQueue => {
+            for y in [-5.1, -1.9, 1.3] {
+                p.line_segment([at + vec2(-5.4, y), at + vec2(6.8, y)], s);
+            }
+            p.line_segment([at + vec2(-1.4, 4.5), at + vec2(6.8, 4.5)], s);
+            p.add(egui::Shape::convex_polygon(
+                vec![at + vec2(-7.2, 2.2), at + vec2(-3.2, 4.5), at + vec2(-7.2, 6.8)],
+                color,
+                egui::Stroke::NONE,
+            ));
+        }
+        CtxIcon::Artwork => {
+            let r = Rect::from_center_size(at, Vec2::splat(15.0));
+            p.rect_filled(r, CornerRadius::same(2), color);
+            let dark = Color32::from_rgb(24, 25, 30);
+            p.circle_filled(at + vec2(-3.4, -3.2), 1.4, dark);
+            p.add(egui::Shape::convex_polygon(
+                vec![
+                    pos2(r.left() + 1.5, r.bottom() - 2.0),
+                    at + vec2(-2.2, 0.8),
+                    at + vec2(0.8, 3.6),
+                    at + vec2(3.2, 0.2),
+                    pos2(r.right() - 1.5, r.bottom() - 2.0),
+                ],
+                dark,
+                egui::Stroke::NONE,
+            ));
+        }
+        CtxIcon::SaveLyrics => {
+            p.line_segment([at + vec2(-6.2, -4.4), at + vec2(6.2, -4.4)], s);
+            p.line_segment([at + vec2(-6.2, 0.0), at + vec2(6.2, 0.0)], s);
+            p.line_segment([at + vec2(-6.2, 4.4), at + vec2(0.8, 4.4)], s);
+        }
+        CtxIcon::OpenAlbumSleeve => {
+            let body = Rect::from_center_size(at + vec2(0.0, 2.0), vec2(11.6, 10.6));
+            p.rect_stroke(body, CornerRadius::same(2), s, egui::StrokeKind::Inside);
+            p.line_segment([at + vec2(-4.2, -5.4), at + vec2(4.2, -5.4)], s);
+            p.line_segment([at + vec2(-2.8, -7.6), at + vec2(2.8, -7.6)], s);
+        }
+        CtxIcon::OpenArtistMic => {
+            p.circle_filled(at + vec2(3.2, -3.2), 3.1, color);
+            p.line_segment([at + vec2(1.1, -1.1), at + vec2(-5.6, 5.6)], egui::Stroke::new(2.2, color));
+        }
+        CtxIcon::OpenFolder => {
+            let tab = Rect::from_min_size(at + vec2(-7.5, -6.0), vec2(6.2, 3.0));
+            let body = Rect::from_min_size(at + vec2(-7.5, -4.0), vec2(15.0, 10.2));
+            p.rect_filled(tab, CornerRadius::same(1), color);
+            p.rect_filled(body, CornerRadius::same(2), color);
+        }
+        CtxIcon::SongInfo => {
+            p.circle_stroke(at, 7.4, s);
+            p.circle_filled(at + vec2(0.0, -3.3), 1.0, color);
+            p.line_segment([at + vec2(0.0, -0.7), at + vec2(0.0, 4.2)], s);
+        }
+    }
+}
+
+fn remember_menu_need(ui: &Ui, need: f32) {
+    let (id, pass) = (widest_id(ui), ui.ctx().cumulative_pass_nr());
+    ui.ctx().data_mut(|d| {
+        let widest = d.get_temp_mut_or_default::<(u64, f32)>(id);
+        *widest = (pass, if widest.0 == pass { widest.1.max(need) } else { need });
+    });
+}
+
+pub fn ctx_menu_row(ui: &mut Ui, glyph: CtxIcon, label: &str) -> bool {
+    let text = ui.painter().layout_no_wrap(label.to_owned(), theme::regular(14.5), theme::text());
+    let need = 48.0 + text.size().x + 18.0;
+    remember_menu_need(ui, need);
+    let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width().max(need), 38.0), Sense::click());
+    let response = named(response, label).on_hover_cursor(egui::CursorIcon::PointingHand);
+    if response.hovered() {
+        ui.painter().rect_filled(rect, theme::menu_row_radius(), theme::glass(0.12));
+    }
+    let icon_col = if response.hovered() { Color32::WHITE } else { theme::with_alpha(theme::text(), 0.90) };
+    draw_ctx_icon(ui, pos2(rect.left() + 21.0, rect.center().y), glyph, icon_col);
+    ui.painter().galley(pos2(rect.left() + 46.0, rect.center().y - text.size().y / 2.0), text, theme::text());
+    if response.clicked() {
+        ui.close();
+    }
+    response.clicked()
+}
+
+pub fn ctx_menu_two_line(ui: &mut Ui, glyph: CtxIcon, label: &str, subtitle: &str) -> bool {
+    let title = ui.painter().layout_no_wrap(label.to_owned(), theme::regular(14.5), theme::text());
+    let sub = galley(ui, subtitle, theme::regular(12.5), theme::text_dim(), 190.0);
+    let need = 48.0 + title.size().x.max(sub.size().x) + 18.0;
+    remember_menu_need(ui, need);
+    let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width().max(need), 50.0), Sense::click());
+    let response = named(response, label).on_hover_cursor(egui::CursorIcon::PointingHand);
+    if response.hovered() {
+        ui.painter().rect_filled(rect, theme::menu_row_radius(), theme::glass(0.12));
+    }
+    let icon_col = if response.hovered() { Color32::WHITE } else { theme::with_alpha(theme::text(), 0.90) };
+    draw_ctx_icon(ui, pos2(rect.left() + 21.0, rect.center().y), glyph, icon_col);
+    ui.painter().galley(pos2(rect.left() + 46.0, rect.top() + 7.0), title, theme::text());
+    ui.painter().galley(pos2(rect.left() + 46.0, rect.top() + 27.0), sub, theme::text_dim());
+    if response.clicked() {
+        ui.close();
+    }
+    response.clicked()
+}
+
+pub fn ctx_menu_sep(ui: &mut Ui) {
+    ui.add_space(4.0);
+    let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 1.0), Sense::hover());
+    ui.painter().hline(r.x_range(), r.center().y, egui::Stroke::new(1.0, theme::glass(0.14)));
+    ui.add_space(4.0);
+}
+
+fn ctx_like_header(ui: &mut Ui, liked: bool) -> bool {
+    let lbl = if liked { "Liked" } else { "Like" };
+    remember_menu_need(ui, 236.0);
+    let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width().max(220.0), 58.0), Sense::click());
+    let response = named(response, lbl).on_hover_cursor(egui::CursorIcon::PointingHand);
+    if response.hovered() {
+        ui.painter().rect_filled(rect, theme::menu_row_radius(), theme::glass(0.12));
+    }
+    let accent = ui.ctx().data(|d| d.get_temp::<Color32>(egui::Id::unique("accent"))).unwrap_or(theme::RED);
+    let heart_col = if liked { accent } else { Color32::WHITE };
+    icon_at(ui, pos2(rect.center().x, rect.top() + 20.0), icon::HEART, 21.0, heart_col);
+    ui.painter().text(pos2(rect.center().x, rect.top() + 44.0), Align2::CENTER_CENTER, lbl, theme::regular(12.5), theme::text());
+    if response.clicked() {
+        ui.close();
+    }
+    response.clicked()
+}
+
+pub fn streaming_collection_short_menu(ui: &mut Ui, t: &Target, acts: &mut Vec<Action>) {
+    menu_body(ui, 244.0);
+    ui.spacing_mut().item_spacing.y = 2.0;
+    ui.add_space(4.0);
+    if ctx_menu_row(ui, CtxIcon::PlayOutline, "Play") {
+        acts.push(Action::PlayCollection(t.clone(), false));
+    }
+    if ctx_menu_row(ui, CtxIcon::Shuffle, "Shuffle") {
+        acts.push(Action::PlayCollection(t.clone(), true));
+    }
+    if ctx_menu_row(ui, CtxIcon::AddToPlaylist, "Add to playlist") {
+        acts.push(Action::AddCollectionToPlaylist(t.clone()));
+    }
+    if ctx_menu_row(ui, CtxIcon::PlayNext, "Play next") {
+        acts.push(Action::QueueCollection(t.clone(), true));
+    }
+    if ctx_menu_row(ui, CtxIcon::AddToQueue, "Add to queue") {
+        acts.push(Action::QueueCollection(t.clone(), false));
+    }
+    if ctx_menu_row(ui, CtxIcon::ChevronRight, "Open album") {
+        acts.push(Action::Open(t.clone()));
+    }
+    ui.add_space(4.0);
 }
 
 /// Where `Remove from playlist` in a song menu takes the song out from.
@@ -1179,126 +1338,145 @@ pub enum PlaylistRemove {
 /// `remove`: the song's row in your own playlist, when it's yours and the song can come out.
 /// `album`: a song card's album, from its menu, where the card's own text doesn't name it.
 /// `queued`: where the song is in the queue, for a row of the queue's own.
-pub fn song_menu(ui: &mut Ui, t: &Track, album: Option<&str>, liked: bool, remove: Option<&PlaylistRemove>, queued: Option<usize>, acts: &mut Vec<Action>) {
-    menu_body(ui, 226.0);
-    ui.add_space(3.0);
-    song_actions(ui, t, liked, remove, acts, true);
-    ui.separator();
-    if menu_action(ui, Some(icon::SKIP_FORWARD), tr!("player-play-next")) {
+pub fn song_menu(
+    ui: &mut Ui,
+    t: &Track,
+    album: Option<&str>,
+    liked: bool,
+    remove: Option<&PlaylistRemove>,
+    queued: Option<usize>,
+    acts: &mut Vec<Action>,
+) {
+    let is_local = crate::local::is_local(&t.id);
+    let is_liked = if is_local { crate::local::is_liked(&t.id) } else { liked };
+
+    menu_body(ui, 256.0);
+    ui.spacing_mut().item_spacing.y = 2.0;
+    ui.add_space(4.0);
+
+    if ctx_like_header(ui, is_liked) {
+        acts.push(Action::Like(t.clone(), !is_liked));
+    }
+    ctx_menu_sep(ui);
+
+    if ctx_menu_row(ui, CtxIcon::AddToPlaylist, "Add to playlist") {
+        acts.push(Action::AddToPlaylist(vec![t.clone()]));
+    }
+    ctx_menu_sep(ui);
+
+    if ctx_menu_row(ui, CtxIcon::Radio, "Start radio") {
+        acts.push(Action::Radio(t.clone()));
+    }
+    if ctx_menu_row(ui, CtxIcon::PlayNext, "Play next") {
         acts.push(match queued {
             Some(i) => Action::QueueNext(i),
             None => Action::PlayNext(t.clone()),
         });
     }
-    match queued {
-        // A song in the queue comes out, rather than going in again.
-        Some(i) => {
-            if menu_action(ui, Some(icon::LIST_MINUS), tr!("ui-remove-queue")) {
-                acts.push(Action::QueueRemove(i));
-            }
-        }
-        None => {
-            if menu_action(ui, Some(icon::LIST_MUSIC), tr!("ui-add-queue")) {
-                acts.push(Action::Enqueue(t.clone()));
-            }
-        }
+    if ctx_menu_row(ui, CtxIcon::AddToQueue, "Add to queue") {
+        acts.push(Action::Enqueue(t.clone()));
     }
-    if menu_action(ui, Some(icon::LIST_MUSIC), "View queue") {
-        acts.push(Action::ViewQueue);
-    }
-    if let Some(id) = go_to_album(t, album)
-        && menu_action(ui, Some(icon::DISC_3), tr!("player-go-to-album"))
+    if let Some(i) = queued
+        && ctx_menu_row(ui, CtxIcon::Trash, "Remove from queue")
     {
-        acts.push(Action::Open(Target::Album(id)));
+        acts.push(Action::QueueRemove(i));
     }
-    // A radio needs a YouTube song to seed from; a local file isn't one.
-    if !crate::local::is_local(&t.id)
-        && menu_action(ui, Some(icon::RADIO), tr!("player-start-radio"))
-    {
-        acts.push(Action::Radio(t.clone()));
-    }
-    // Neither a like nor a dislike: keep it out of what Home grows from what you play.
-    if !crate::local::is_local(&t.id)
-        && menu_action(ui, Some(icon::LIST_MINUS), "Not recommended")
-    {
-        acts.push(Action::NotRecommended(t.clone()));
-    }
-    // Mochy's other ruling: the main artist's songs stay out of recommendations too,
-    // taken back from the toast while it shows.
-    if !crate::local::is_local(&t.id)
-        && let Some(artist) = t.artists.first()
-        && menu_action(ui, Some(icon::USER), &tr!("ui-block-artist", artist = artist.name.clone()))
-    {
-        acts.push(Action::BlockArtist(artist.name.clone()));
-    }
-    ui.add_space(3.0);
-}
 
-/// The song menu's items, for menus that add their own (now playing's options).
-/// `like`: the Like row — off in now playing's ⋯ menu, where the star already sits
-/// under the cover and a rating doesn't belong. The Dislike button is gone: the
-/// app's loop and queue tools are the right way to steer what plays next.
-pub fn song_actions(ui: &mut Ui, t: &Track, liked: bool, remove: Option<&PlaylistRemove>, acts: &mut Vec<Action>, like: bool) {
-    // A local song has no YouTube side: its file is the song. Where the file lives, and
-    // taking it out of the list, are what's to do with it here; the likes, playlists,
-    // links and downloads of the catalog don't apply to it.
-    if crate::local::is_local(&t.id) {
-        if menu_action(ui, Some(icon::FOLDER_OPEN), tr!("widget-show-in-folder"))
-            && let Some(path) = crate::local::path(&t.id)
+    if is_local {
+        if ctx_menu_row(ui, CtxIcon::EditPencil, "Edit tags") {
+            acts.push(Action::LocalEditTags(t.clone()));
+        }
+        if ctx_menu_row(ui, CtxIcon::Artwork, "Change artwork") {
+            acts.push(Action::LocalChangeArtwork(vec![t.id.clone()]));
+        }
+        if ctx_menu_row(ui, CtxIcon::SaveLyrics, "Save lyrics") {
+            acts.push(Action::LocalSaveLyrics(t.clone()));
+        }
+        if ctx_menu_row(ui, CtxIcon::Trash, "Remove from library") {
+            acts.push(Action::LocalRemoveFromLibrary(t.id.clone()));
+        }
+        if ctx_menu_row(ui, CtxIcon::Trash, "Delete from device") {
+            acts.push(Action::LocalConfirmDeleteDevice(t.clone()));
+        }
+    } else if let Some(rem) = remove {
+        if ctx_menu_row(ui, CtxIcon::Trash, "Remove from library") {
+            acts.push(match rem {
+                PlaylistRemove::PageRow(i) => Action::RemoveFromPlaylist(vec![*i]),
+                PlaylistRemove::Queued(row) => Action::RemoveQueuedFromPlaylist(row.clone()),
+            });
+        }
+    } else if let Some(saved) = crate::ytm::in_library(&t.id)
+        && saved
+        && ctx_menu_row(ui, CtxIcon::Trash, "Remove from library")
+    {
+        acts.push(Action::SaveToLibrary(Target::Song(t.clone()), false));
+    }
+
+    ctx_menu_sep(ui);
+
+    if is_local {
+        let alb_name = t
+            .album
+            .as_ref()
+            .map(|a| a.name.clone())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "Unknown Album".to_owned());
+        if ctx_menu_two_line(ui, CtxIcon::OpenAlbumSleeve, "Open album", &alb_name) {
+            acts.push(Action::LocalOpenGroup {
+                section: crate::rechord_phase1::LocalLibrarySection::Albums,
+                group: alb_name,
+            });
+        }
+        let art_name = {
+            let s = t.artist_line();
+            if s.is_empty() { "Unknown Artist".to_owned() } else { s }
+        };
+        if ctx_menu_two_line(ui, CtxIcon::OpenArtistMic, "Open artist", &art_name) {
+            acts.push(Action::LocalOpenGroup {
+                section: crate::rechord_phase1::LocalLibrarySection::Artists,
+                group: art_name,
+            });
+        }
+        if let Some(file_path) = crate::local::path(&t.id) {
+            let folder_sub = file_path
+                .parent()
+                .and_then(|p| p.file_name())
+                .and_then(|s| s.to_str())
+                .unwrap_or("Folder");
+            if ctx_menu_two_line(ui, CtxIcon::OpenFolder, "Open folder", folder_sub) {
+                crate::downloads::show_file(&file_path);
+            }
+        }
+    } else {
+        if let Some(alb_id) = go_to_album(t, album) {
+            let alb_sub = t.album.as_ref().map(|a| a.name.as_str()).unwrap_or("");
+            let clicked = if alb_sub.is_empty() {
+                ctx_menu_row(ui, CtxIcon::OpenAlbumSleeve, "Open album")
+            } else {
+                ctx_menu_two_line(ui, CtxIcon::OpenAlbumSleeve, "Open album", alb_sub)
+            };
+            if clicked {
+                acts.push(Action::Open(Target::Album(alb_id)));
+            }
+        }
+        if let Some(first_artist) = t.artists.first()
+            && ctx_menu_two_line(ui, CtxIcon::OpenArtistMic, "Open artist", &first_artist.name)
         {
-            crate::downloads::show_file(&path);
-        }
-        if menu_action(ui, Some(icon::TRASH_2), "Remove from Local music") {
-            crate::local::remove(&t.id);
-        }
-        return;
-    }
-    if like {
-        if menu_action_star(ui, liked, if liked { tr!("ui-unlike") } else { tr!("ui-like-song") }) {
-            acts.push(Action::Like(t.clone(), !liked));
-        }
-        ui.separator();
-    }
-    if menu_action(ui, Some(icon::LIST_PLUS), tr!("ui-add-playlist")) {
-        acts.push(Action::AddToPlaylist(vec![t.clone()]));
-    }
-    if let Some(remove) = remove
-        && menu_action(ui, Some(icon::LIST_MINUS), tr!("ui-remove-playlist"))
-    {
-        acts.push(match remove {
-            PlaylistRemove::PageRow(i) => Action::RemoveFromPlaylist(vec![*i]),
-            PlaylistRemove::Queued(row) => Action::RemoveQueuedFromPlaylist(row.clone()),
-        });
-    }
-    match crate::downloads::file_for(t) {
-        Some(path) => {
-            if menu_action(ui, Some(icon::FOLDER_OPEN), tr!("widget-show-in-folder")) {
-                crate::downloads::show_file(&path);
-            }
-            // A music video's row finds its song version's file, which is kept under the song's id.
-            if crate::downloads::path(&t.id).is_some() && menu_action(ui, Some(icon::TRASH_2), tr!("widget-delete-download")) {
-                acts.push(Action::DeleteDownload(t.clone()));
-            }
-        }
-        None => {
-            if menu_action(ui, Some(icon::DOWNLOAD), tr!("settings-download")) {
-                acts.push(Action::Download(t.clone()));
+            if let Some(aid) = &first_artist.id {
+                acts.push(Action::Open(Target::Artist(aid.clone())));
+            } else {
+                acts.push(Action::Go(super::Page::Search(first_artist.name.clone())));
             }
         }
     }
-    // Only a song whose own row, signed in, carried YouTube Music's Save to library toggle:
-    // an upload's, an episode's and a signed-out one's don't.
-    if let Some(saved) = crate::ytm::in_library(&t.id)
-        && menu_action(ui, Some(icon::LIBRARY), if saved { tr!("ui-remove-library") } else { tr!("ui-save-library") })
-    {
-        acts.push(Action::SaveToLibrary(Target::Song(t.clone()), !saved));
+
+    if ctx_menu_row(ui, CtxIcon::SongInfo, "Song Info") {
+        acts.push(Action::ShowSongInfo(t.clone()));
     }
-    if menu_action(ui, Some(icon::LINK), tr!("ui-copy-link")) {
-        acts.push(Action::Share(Target::Song(t.clone())));
-    }
+    ui.add_space(4.0);
 }
 
-/// [`song_actions`]' rows as a row of icons, each named on hover, for a menu that has
+/// [`song_menu`]'s quick actions as a row of icons, each named on hover, for a menu that has
 /// to stay short: add to playlist, download or show it in its folder, and copy link.
 /// (No like or dislike: the star under the sleeve does the liking, and the fork has no
 /// dislikes. Local songs can be shown in their folder or removed from Local music.)
@@ -1736,6 +1914,7 @@ pub fn playlist_row(ui: &mut Ui, c: &Card, acts: &mut Vec<Action>) -> Response {
     galley_tipped(ui, pos2(x + 54.0, cy - 18.0), title, theme::text(), &c.title);
     let sub = if c.subtitle.is_empty() { "Playlist".to_owned() } else { format!("Playlist \u{2022} {}", c.subtitle) };
     ui.painter().text(pos2(x + 54.0, cy + 4.0), Align2::LEFT_CENTER, sub, theme::regular(13.0), theme::text_dim());
+    glass::popup(egui::Popup::context_menu(&resp), |ui| card_menu_contents(ui, c, false, None, acts));
     if resp.clicked() {
         acts.push(Action::Open(c.target.clone()));
     }

@@ -258,6 +258,16 @@ pub enum Action {
     /// Keep the artist (by name) out of what Home grows and what lines up around
     /// a song — Mochy's BlockedArtists, undone from the toast while it shows.
     BlockArtist(String),
+    AddCollectionToPlaylist(Target),
+    OpenLocalPlaylistPicker(Vec<Track>),
+    LocalEditTags(Track),
+    LocalChangeArtwork(Vec<String>),
+    LocalSaveLyrics(Track),
+    LocalRemoveFromLibrary(String),
+    LocalConfirmDeleteDevice(Track),
+    LocalOpenGroup { section: crate::rechord_phase1::LocalLibrarySection, group: String },
+    ShowSongInfo(Track),
+    LocalEditAlbumTags { group_label: String, track_ids: Vec<String> },
 }
 
 /// Edit playlist's picture, changed.

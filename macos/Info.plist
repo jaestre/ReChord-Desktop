@@ -5,17 +5,17 @@
 	<key>CFBundleDevelopmentRegion</key>
 	<string>en</string>
 	<key>CFBundleDisplayName</key>
-	<string>BitChord</string>
+	<string>ReChord</string>
 	<key>CFBundleExecutable</key>
-	<string>bitchord</string>
+	<string>ReChord</string>
 	<key>CFBundleIconFile</key>
-	<string>bitchord</string>
+	<string>ReChord</string>
 	<key>CFBundleIdentifier</key>
-	<string>io.github.loserdenji.bitchord</string>
+	<string>io.github.loserdenji.rechord</string>
 	<key>CFBundleInfoDictionaryVersion</key>
 	<string>6.0</string>
 	<key>CFBundleName</key>
-	<string>BitChord</string>
+	<string>ReChord</string>
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>

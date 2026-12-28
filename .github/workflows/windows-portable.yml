@@ -48,7 +48,10 @@ jobs:
           $stageDir  = Join-Path "out" $stageName
           $zipPath   = Join-Path "out" "$stageName.zip"
 
+          if (Test-Path $stageDir) { Remove-Item -Recurse -Force $stageDir }
+          if (Test-Path $zipPath)  { Remove-Item -Force $zipPath }
           New-Item -ItemType Directory -Force -Path $stageDir | Out-Null
+
           Copy-Item "target\release\bitchord.exe" (Join-Path $stageDir "ReChord.exe") -Force
           Copy-Item "installer\portable.txt"      (Join-Path $stageDir "portable.txt") -Force
           Copy-Item "README.md"                   (Join-Path $stageDir "README.md") -Force

@@ -447,6 +447,9 @@ pub(super) fn row(ui: &Ui, track: &Track, liked: bool, hovered: bool) -> (Option
 
 impl App {
     pub(super) fn song_is_liked(&self, id: &str) -> bool {
+        if crate::local::is_local(id) {
+            return crate::local::is_liked(id);
+        }
         !self.unliking_soon(id)
             && self.ratings.get(id).map_or_else(|| self.liked.contains(id), |rating| rating == SongRating::Like)
     }

@@ -59,6 +59,19 @@ pub struct LocalEditForm {
     pub album_artist: String,
     pub genre: String,
     pub year: String,
+    pub track_nr: String,
+    pub disc_nr: String,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct LocalAlbumEditForm {
+    pub track_ids: Vec<String>,
+    pub album: String,
+    pub artist: String,
+    pub album_artist: String,
+    pub genre: String,
+    pub year: String,
+    pub disc_nr: String,
 }
 
 pub const ALPHA_BUCKETS: [&str; 31] = [
@@ -214,6 +227,13 @@ pub struct ReChordState {
     pub local_bucket_locked: bool,
     pub local_last_row_start: usize,
     pub diag_export_rx: Arc<Mutex<Option<Result<PathBuf, String>>>>,
+    pub playlist_add_pending: Vec<u64>,
+    pub local_album_edit_modal: Option<LocalAlbumEditForm>,
+    pub song_info_modal: Option<Track>,
+    pub local_delete_confirm_modal: Option<Track>,
+    pub local_playlist_picker_modal: Option<(Vec<Track>, String)>,
+    pub artwork_rx: Arc<Mutex<Option<Result<(Vec<String>, crate::model::Thumb), String>>>>,
+    pub lyrics_save_rx: Arc<Mutex<Option<Result<PathBuf, String>>>>,
 }
 
 impl Default for ReChordState {
@@ -310,6 +330,13 @@ impl Default for ReChordState {
             local_bucket_locked: false,
             local_last_row_start: 0,
             diag_export_rx: Arc::new(Mutex::new(None)),
+            playlist_add_pending: Vec::new(),
+            local_album_edit_modal: None,
+            song_info_modal: None,
+            local_delete_confirm_modal: None,
+            local_playlist_picker_modal: None,
+            artwork_rx: Arc::new(Mutex::new(None)),
+            lyrics_save_rx: Arc::new(Mutex::new(None)),
         }
     }
 }
@@ -742,6 +769,13 @@ pub fn local_music_body(app: &mut App, ui: &mut Ui) {
                 };
                 groups.entry(key).or_default().push(*e);
             }
+            if sec == LocalLibrarySection::Playlists {
+                let by_id: HashMap<&str, &crate::local::LocalMeta> = filtered.iter().map(|e| (e.track.id.as_str(), *e)).collect();
+                for pl in crate::local::local_playlists() {
+                    let pl_items: Vec<&crate::local::LocalMeta> = pl.track_ids.iter().filter_map(|id| by_id.get(id.as_str()).copied()).collect();
+                    groups.insert(pl.name, pl_items);
+                }
+            }
 
             if let Some(selected) = app.rechord.local_selected_group.clone()
                 && let Some(items) = groups.get(&selected)
@@ -790,6 +824,10 @@ pub fn local_music_body(app: &mut App, ui: &mut Ui) {
                                 theme::regular(11.5),
                                 theme::text_dim(),
                             );
+                            let grp_tracks: Vec<Track> = tracks.iter().map(|m| m.track.clone()).collect();
+                            glass::popup(widgets::right_click_menu(&resp).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside), |ui| {
+                                local_group_short_menu(ui, sec, album_name, &grp_tracks, &mut app.actions);
+                            });
                             if resp.clicked() {
                                 app.rechord.local_selected_group = Some(album_name.clone());
                             }
@@ -816,6 +854,11 @@ pub fn local_music_body(app: &mut App, ui: &mut Ui) {
                         theme::regular(12.5),
                         theme::text_dim(),
                     );
+                    let grp_tracks: Vec<Track> = items.iter().map(|m| m.track.clone()).collect();
+                    let grp_name = name.clone();
+                    glass::popup(widgets::right_click_menu(&resp).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside), |ui| {
+                        local_group_short_menu(ui, sec, &grp_name, &grp_tracks, &mut app.actions);
+                    });
                     if resp.clicked() {
                         app.rechord.local_selected_group = Some(name);
                     }
@@ -982,47 +1025,118 @@ fn render_local_track_rows(app: &mut App, ui: &mut Ui, list: &[&crate::local::Lo
                 app.actions.push(Action::Play(tracks_all, idx));
             }
 
-            // Full v1.18 right-click file context menu (`Edit information`, `Properties`, `See Artist`, `Go to file`)!
             glass::popup(widgets::right_click_menu(&resp).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside), |ui| {
-                ui.set_min_width(196.0);
-                if widgets::menu_action(ui, Some(theme::icon::SPARKLES), "Edit information") {
-                    app.rechord.local_edit_modal = Some(LocalEditForm {
-                        id: meta.track.id.clone(),
-                        path: meta.path.clone(),
-                        title: meta.track.title.clone(),
-                        artist: meta.track.artist_line(),
-                        album: meta.track.album.as_ref().map(|a| a.name.clone()).unwrap_or_default(),
-                        album_artist: meta.album_artist.clone(),
-                        genre: meta.genre.clone(),
-                        year: meta.year.clone(),
-                    });
-                    ui.close();
-                }
-                if widgets::menu_action(ui, Some(theme::icon::MUSIC), "Properties") {
-                    app.rechord.local_props_modal = Some(meta.clone());
-                    ui.close();
-                }
-                if widgets::menu_action(ui, Some(theme::icon::CIRCLE_USER), "See Artist") {
-                    let artist = meta.track.artist_line();
-                    app.rechord.local_section = LocalLibrarySection::Artists;
-                    app.rechord.local_selected_group = Some(if artist.is_empty() { "Unknown Artist".into() } else { artist });
-                    ui.close();
-                }
-                if widgets::menu_action(ui, Some(theme::icon::FOLDER_OPEN), "Go to file") {
-                    crate::downloads::show_file(&meta.path);
-                    ui.close();
-                }
-                ui.separator();
-                if widgets::menu_action(ui, Some(theme::icon::SKIP_FORWARD), "Play next") {
-                    app.actions.push(Action::PlayNext(meta.track.clone()));
-                    ui.close();
-                }
-                if widgets::menu_action(ui, Some(theme::icon::LIST_PLUS), "Add to queue") {
-                    app.actions.push(Action::Enqueue(meta.track.clone()));
-                    ui.close();
-                }
+                widgets::song_menu(ui, &meta.track, None, meta.liked, None, None, &mut app.actions);
             });
         }
+    });
+}
+
+/// Short 8-item right-click menu for Local Music Albums, Artists, Album Artists, and Playlists.
+pub fn local_group_short_menu(
+    ui: &mut Ui,
+    section: LocalLibrarySection,
+    group_name: &str,
+    group_tracks: &[Track],
+    acts: &mut Vec<Action>,
+) {
+    widgets::menu_body(ui, 248.0);
+    ui.spacing_mut().item_spacing.y = 2.0;
+    ui.add_space(4.0);
+    if widgets::ctx_menu_row(ui, widgets::CtxIcon::PlayOutline, "Play") && !group_tracks.is_empty() {
+        acts.push(Action::Play(group_tracks.to_vec(), 0));
+    }
+    if widgets::ctx_menu_row(ui, widgets::CtxIcon::Shuffle, "Shuffle") && !group_tracks.is_empty() {
+        let mut shuf = group_tracks.to_vec();
+        super::shuffle(&mut shuf);
+        acts.push(Action::Play(shuf, 0));
+    }
+    if widgets::ctx_menu_row(ui, widgets::CtxIcon::AddToPlaylist, "Add to playlist") {
+        acts.push(Action::OpenLocalPlaylistPicker(group_tracks.to_vec()));
+    }
+    if widgets::ctx_menu_row(ui, widgets::CtxIcon::PlayNext, "Play next") {
+        for tr in group_tracks.iter().rev() {
+            acts.push(Action::PlayNext(tr.clone()));
+        }
+    }
+    if widgets::ctx_menu_row(ui, widgets::CtxIcon::AddToQueue, "Add to queue") {
+        for tr in group_tracks {
+            acts.push(Action::Enqueue(tr.clone()));
+        }
+    }
+    if widgets::ctx_menu_row(ui, widgets::CtxIcon::ChevronRight, "Open album") {
+        acts.push(Action::LocalOpenGroup { section, group: group_name.to_owned() });
+    }
+    if widgets::ctx_menu_row(ui, widgets::CtxIcon::Artwork, "Change album art") {
+        let ids: Vec<String> = group_tracks.iter().map(|t| t.id.clone()).collect();
+        acts.push(Action::LocalChangeArtwork(ids));
+    }
+    if widgets::ctx_menu_row(ui, widgets::CtxIcon::EditPencil, "Edit album tags") {
+        let ids: Vec<String> = group_tracks.iter().map(|t| t.id.clone()).collect();
+        acts.push(Action::LocalEditAlbumTags { group_label: group_name.to_owned(), track_ids: ids });
+    }
+    ui.add_space(4.0);
+}
+
+/// Saves synced `.lrc` (or plain `.txt`) lyrics next to a local audio file.
+pub fn save_local_track_lyrics(app: &mut App, track: Track) {
+    let Some(audio_path) = crate::local::path(&track.id) else {
+        app.toast("Local file path not found.");
+        return;
+    };
+    if let Some((lid, set)) = &app.lyrics
+        && lid == &track.id
+        && let Some(lyr) = app.lyric_prefs.choose(lid, set).and_then(|p| set.get(p)).or_else(|| set.sources.first())
+    {
+        let mut out = String::new();
+        let synced = !matches!(lyr.sync, crate::lyrics::Sync::None);
+        for line in lyr.lines.iter().filter(|l| !l.instrumental) {
+            let words = crate::lyrics::line_words(line);
+            if synced {
+                let total_cs = (line.start / 10) as u64;
+                let mins = total_cs / 6000;
+                let secs = (total_cs % 6000) / 100;
+                let cs = total_cs % 100;
+                out.push_str(&format!("[{mins:02}:{secs:02}.{cs:02}]{words}\n"));
+            } else {
+                out.push_str(&format!("{words}\n"));
+            }
+        }
+        let dest = audio_path.with_extension(if synced { "lrc" } else { "txt" });
+        match std::fs::write(&dest, out) {
+            Ok(()) => app.toast(format!("Saved lyrics: {}", dest.file_name().and_then(|s| s.to_str()).unwrap_or("lyrics.lrc"))),
+            Err(e) => app.toast(format!("Could not save lyrics: {e}")),
+        }
+        return;
+    }
+
+    let http = app.backend.http();
+    let slot = app.rechord.lyrics_save_rx.clone();
+    app.toast(format!("Fetching & saving lyrics for \"{}\"…", track.title));
+    app.backend.spawn(async move {
+        let url = format!(
+            "https://lrclib.net/api/search?track_name={}&artist_name={}",
+            url::form_urlencoded::byte_serialize(track.title.as_bytes()).collect::<String>(),
+            url::form_urlencoded::byte_serialize(track.artist_line().as_bytes()).collect::<String>(),
+        );
+        let res: Result<PathBuf, String> = async {
+            let resp = http.get(&url).timeout(std::time::Duration::from_secs(12)).send().await.map_err(|e| e.to_string())?;
+            let arr: serde_json::Value = resp.json().await.map_err(|e| e.to_string())?;
+            let items = arr.as_array().ok_or_else(|| "No lyrics found.".to_owned())?;
+            if let Some(synced) = items.iter().find_map(|x| x.get("syncedLyrics").and_then(|v| v.as_str()).filter(|s| !s.trim().is_empty())) {
+                let dest = audio_path.with_extension("lrc");
+                std::fs::write(&dest, synced).map_err(|e| e.to_string())?;
+                Ok(dest)
+            } else if let Some(plain) = items.iter().find_map(|x| x.get("plainLyrics").and_then(|v| v.as_str()).filter(|s| !s.trim().is_empty())) {
+                let dest = audio_path.with_extension("txt");
+                std::fs::write(&dest, plain).map_err(|e| e.to_string())?;
+                Ok(dest)
+            } else {
+                Err("No lyrics found for this track.".to_owned())
+            }
+        }
+        .await;
+        *slot.lock().unwrap() = Some(res);
     });
 }
 
@@ -1398,7 +1512,7 @@ pub fn modals(app: &mut App, ctx: &egui::Context) {
                 .constrain(false)
                 .show(ctx, |ui| {
                     let screen = ctx.viewport_rect();
-                    let card_rect = Rect::from_center_size(screen.center(), vec2(440.0_f32.min(screen.width() - 32.0), 360.0));
+                    let card_rect = Rect::from_center_size(screen.center(), vec2(440.0_f32.min(screen.width() - 32.0), 424.0));
                     let scrim = ui.allocate_rect(screen, Sense::click());
                     ui.painter().rect_filled(screen, 0.0, Color32::from_black_alpha(150));
                     if scrim.clicked() && scrim.interact_pointer_pos().is_none_or(|p| !card_rect.contains(p)) {
@@ -1409,7 +1523,7 @@ pub fn modals(app: &mut App, ctx: &egui::Context) {
                     ui.painter().rect_stroke(card_rect, CornerRadius::same(16), Stroke::new(1.0, Color32::from_white_alpha(44)), egui::StrokeKind::Inside);
                     let inner = card_rect.shrink(18.0);
                     let mut cui = ui.new_child(egui::UiBuilder::new().max_rect(inner).layout(egui::Layout::top_down(egui::Align::Min)));
-                    cui.label(RichText::new("Edit information").font(theme::semibold(18.0)).color(Color32::WHITE));
+                    cui.label(RichText::new("Edit tags").font(theme::semibold(18.0)).color(Color32::WHITE));
                     cui.add_space(10.0);
                     if let Some(form) = &mut app.rechord.local_edit_modal {
                         for (lbl, val) in [
@@ -1419,6 +1533,8 @@ pub fn modals(app: &mut App, ctx: &egui::Context) {
                             ("Album Artist", &mut form.album_artist),
                             ("Genre", &mut form.genre),
                             ("Year", &mut form.year),
+                            ("Track #", &mut form.track_nr),
+                            ("Disc #", &mut form.disc_nr),
                         ] {
                             cui.horizontal(|ui| {
                                 ui.add_sized(vec2(96.0, 24.0), egui::Label::new(RichText::new(lbl).color(theme::text_dim())));
@@ -1440,7 +1556,9 @@ pub fn modals(app: &mut App, ctx: &egui::Context) {
             if save
                 && let Some(f) = app.rechord.local_edit_modal.take()
             {
-                crate::local::update_metadata(&f.id, f.title.clone(), f.artist.clone(), f.album.clone(), f.album_artist, f.genre, f.year);
+                let t_nr = f.track_nr.trim().parse::<u16>().ok();
+                let d_nr = f.disc_nr.trim().parse::<u16>().ok();
+                crate::local::update_metadata(&f.id, f.title.clone(), f.artist.clone(), f.album.clone(), f.album_artist, f.genre, f.year, t_nr, d_nr);
                 let new_title = f.title.trim().to_owned();
                 let new_artist = f.artist.trim().to_owned();
                 let new_album = f.album.trim().to_owned();
@@ -1455,10 +1573,11 @@ pub fn modals(app: &mut App, ctx: &egui::Context) {
                             vec![crate::model::Link { id: None, name: new_artist.clone() }]
                         };
                         tr.album = (!new_album.is_empty()).then(|| crate::model::Link { id: None, name: new_album.clone() });
+                        tr.track_nr = t_nr;
                     }
                 }
                 app.read_local();
-                app.toast("Track information updated.".to_owned());
+                app.toast("Tags updated.".to_owned());
             } else if close {
                 app.rechord.local_edit_modal = None;
             }
@@ -1529,6 +1648,314 @@ pub fn modals(app: &mut App, ctx: &egui::Context) {
                 });
             if close {
                 app.rechord.local_props_modal = None;
+            }
+        }
+    }
+
+    if let Some(res) = app.rechord.artwork_rx.lock().unwrap().take() {
+        match res {
+            Ok((ids, thumb)) => {
+                ctx.forget_image(&thumb.url);
+                for qtr in &mut app.queue.tracks {
+                    if ids.contains(&qtr.id) {
+                        qtr.thumbs = vec![thumb.clone()];
+                    }
+                }
+                app.read_local();
+                app.toast("Artwork updated.".to_owned());
+            }
+            Err(e) => app.toast(e),
+        }
+    }
+    if let Some(res) = app.rechord.lyrics_save_rx.lock().unwrap().take() {
+        match res {
+            Ok(dest) => app.toast(format!("Saved lyrics: {}", dest.file_name().and_then(|s| s.to_str()).unwrap_or("lyrics.lrc"))),
+            Err(e) => app.toast(format!("Save lyrics failed: {e}")),
+        }
+    }
+
+    // Modal: Edit album tags (Album name, Artist, Album Artist, Genre, Year, Disc #)
+    if app.rechord.local_album_edit_modal.is_some() {
+        if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+            app.rechord.local_album_edit_modal = None;
+        } else {
+            let area_id = egui::Id::new("rechord_local_album_edit_fg");
+            ctx.move_to_top(egui::LayerId::new(egui::Order::Foreground, area_id));
+            let mut close = false;
+            let mut save = false;
+            egui::Area::new(area_id)
+                .order(egui::Order::Foreground)
+                .fixed_pos(Pos2::ZERO)
+                .constrain(false)
+                .show(ctx, |ui| {
+                    let screen = ctx.viewport_rect();
+                    let card_rect = Rect::from_center_size(screen.center(), vec2(448.0_f32.min(screen.width() - 32.0), 366.0));
+                    let scrim = ui.allocate_rect(screen, Sense::click());
+                    ui.painter().rect_filled(screen, 0.0, Color32::from_black_alpha(150));
+                    if scrim.clicked() && scrim.interact_pointer_pos().is_none_or(|p| !card_rect.contains(p)) {
+                        close = true;
+                        return;
+                    }
+                    ui.painter().rect_filled(card_rect, CornerRadius::same(16), Color32::from_rgba_unmultiplied(22, 25, 34, 252));
+                    ui.painter().rect_stroke(card_rect, CornerRadius::same(16), Stroke::new(1.0, Color32::from_white_alpha(44)), egui::StrokeKind::Inside);
+                    let mut cui = ui.new_child(egui::UiBuilder::new().max_rect(card_rect.shrink(18.0)).layout(egui::Layout::top_down(egui::Align::Min)));
+                    cui.label(RichText::new("Edit album tags").font(theme::semibold(18.0)).color(Color32::WHITE));
+                    cui.add_space(10.0);
+                    if let Some(form) = &mut app.rechord.local_album_edit_modal {
+                        for (lbl, val) in [
+                            ("Album name", &mut form.album),
+                            ("Artist", &mut form.artist),
+                            ("Album Artist", &mut form.album_artist),
+                            ("Genre", &mut form.genre),
+                            ("Year", &mut form.year),
+                            ("Disc #", &mut form.disc_nr),
+                        ] {
+                            cui.horizontal(|ui| {
+                                ui.add_sized(vec2(104.0, 24.0), egui::Label::new(RichText::new(lbl).color(theme::text_dim())));
+                                ui.add(egui::TextEdit::singleline(val).desired_width(286.0));
+                            });
+                            cui.add_space(6.0);
+                        }
+                    }
+                    cui.add_space(10.0);
+                    cui.horizontal(|ui| {
+                        if widgets::pill(ui, "Save", None, true).clicked() {
+                            save = true;
+                        }
+                        if widgets::pill(ui, "Cancel", None, false).clicked() {
+                            close = true;
+                        }
+                    });
+                });
+            if save
+                && let Some(f) = app.rechord.local_album_edit_modal.take()
+            {
+                let disc = f.disc_nr.trim().parse::<u16>().ok();
+                let n = crate::local::update_group_album_tags(&f.track_ids, f.album.clone(), f.artist.clone(), f.album_artist, f.genre, f.year, disc);
+                app.read_local();
+                app.toast(format!("Updated album tags across {n} track{}.", if n == 1 { "" } else { "s" }));
+            } else if close {
+                app.rechord.local_album_edit_modal = None;
+            }
+        }
+    }
+
+    // Modal: Song Info (both Local and Streaming tracks)
+    if let Some(track) = app.rechord.song_info_modal.clone() {
+        if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+            app.rechord.song_info_modal = None;
+        } else {
+            let area_id = egui::Id::new("rechord_song_info_fg");
+            ctx.move_to_top(egui::LayerId::new(egui::Order::Foreground, area_id));
+            let mut close = false;
+            egui::Area::new(area_id)
+                .order(egui::Order::Foreground)
+                .fixed_pos(Pos2::ZERO)
+                .constrain(false)
+                .show(ctx, |ui| {
+                    let screen = ctx.viewport_rect();
+                    let card_rect = Rect::from_center_size(screen.center(), vec2(488.0_f32.min(screen.width() - 32.0), 388.0));
+                    let scrim = ui.allocate_rect(screen, Sense::click());
+                    ui.painter().rect_filled(screen, 0.0, Color32::from_black_alpha(150));
+                    if scrim.clicked() && scrim.interact_pointer_pos().is_none_or(|p| !card_rect.contains(p)) {
+                        close = true;
+                        return;
+                    }
+                    ui.painter().rect_filled(card_rect, CornerRadius::same(16), Color32::from_rgba_unmultiplied(22, 25, 34, 252));
+                    ui.painter().rect_stroke(card_rect, CornerRadius::same(16), Stroke::new(1.0, Color32::from_white_alpha(44)), egui::StrokeKind::Inside);
+                    let mut cui = ui.new_child(egui::UiBuilder::new().max_rect(card_rect.shrink(18.0)).layout(egui::Layout::top_down(egui::Align::Min)));
+                    cui.horizontal(|ui| {
+                        ui.label(RichText::new("Song Info").font(theme::semibold(18.0)).color(Color32::WHITE));
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if widgets::pill(ui, "Close", None, false).clicked() {
+                                close = true;
+                            }
+                        });
+                    });
+                    cui.add_space(10.0);
+                    let dur_str = track.duration.map(|d| format!("{}:{:02}", d / 60, d % 60)).unwrap_or_else(|| "—".into());
+                    if let Some(meta) = crate::local::meta_for(&track.id) {
+                        let size_str = std::fs::metadata(&meta.path)
+                            .map(|m| format!("{:.2} MB ({} bytes)", m.len() as f64 / (1024.0 * 1024.0), m.len()))
+                            .unwrap_or_else(|_| "Unavailable".into());
+                        let rate_str = if meta.sample_rate > 0 { format!("{:.1} kHz", meta.sample_rate as f64 / 1000.0) } else { "—".into() };
+                        let depth_str = meta.bit_depth.map(|b| format!("{b}-bit")).unwrap_or_else(|| "—".into());
+                        for (k, v) in [
+                            ("Title", meta.track.title.clone()),
+                            ("Artist", meta.track.artist_line()),
+                            ("Album", meta.track.album.as_ref().map(|a| a.name.clone()).unwrap_or_else(|| "—".into())),
+                            ("Album Artist", meta.album_artist.clone()),
+                            ("Genre / Year", format!("{} · {}", meta.genre, if meta.year.is_empty() { "—" } else { &meta.year })),
+                            ("Disc / Track", format!("Disc {} · Track {}", meta.disc_nr.map(|n| n.to_string()).unwrap_or_else(|| "—".into()), meta.track.track_nr.map(|n| n.to_string()).unwrap_or_else(|| "—".into()))),
+                            ("Format", format!("{} · {} / {}", meta.format_ext, rate_str, depth_str)),
+                            ("Duration / Size", format!("{dur_str} · {size_str}")),
+                            ("Location", meta.path.display().to_string()),
+                        ] {
+                            cui.horizontal(|ui| {
+                                ui.add_sized(vec2(104.0, 20.0), egui::Label::new(RichText::new(k).color(theme::text_dim())));
+                                ui.add(egui::Label::new(RichText::new(v).color(Color32::WHITE)).wrap());
+                            });
+                            cui.add_space(3.0);
+                        }
+                        cui.add_space(8.0);
+                        if widgets::pill(&mut cui, "Open folder", Some(theme::icon::FOLDER_OPEN), false).clicked() {
+                            crate::downloads::show_file(&meta.path);
+                        }
+                    } else {
+                        let src = if track.id.starts_with("addon:qobuz:") {
+                            "Qobuz"
+                        } else if track.id.starts_with("addon:tidal:") {
+                            "TIDAL"
+                        } else if track.id.starts_with("addon:deezer:") {
+                            "Deezer"
+                        } else if track.id.starts_with(crate::rechord_servers::JELLYFIN_PREFIX) {
+                            "Jellyfin"
+                        } else if track.id.starts_with(crate::rechord_servers::PLEX_PREFIX) {
+                            "Plex"
+                        } else {
+                            "YouTube Music"
+                        };
+                        for (k, v) in [
+                            ("Title", track.title.clone()),
+                            ("Artist", track.artist_line()),
+                            ("Album", track.album.as_ref().map(|a| a.name.clone()).unwrap_or_else(|| "—".into())),
+                            ("Duration", dur_str),
+                            ("Source", src.to_owned()),
+                            ("Track ID", track.id.clone()),
+                        ] {
+                            cui.horizontal(|ui| {
+                                ui.add_sized(vec2(104.0, 20.0), egui::Label::new(RichText::new(k).color(theme::text_dim())));
+                                ui.add(egui::Label::new(RichText::new(v).color(Color32::WHITE)).wrap());
+                            });
+                            cui.add_space(4.0);
+                        }
+                        cui.add_space(8.0);
+                        if widgets::pill(&mut cui, "Copy link", Some(theme::icon::LINK), false).clicked() {
+                            app.actions.push(Action::Share(crate::model::Target::Song(track)));
+                            close = true;
+                        }
+                    }
+                });
+            if close {
+                app.rechord.song_info_modal = None;
+            }
+        }
+    }
+
+    // Modal: Confirm Delete from device
+    if let Some(track) = app.rechord.local_delete_confirm_modal.clone() {
+        if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+            app.rechord.local_delete_confirm_modal = None;
+        } else {
+            let area_id = egui::Id::new("rechord_delete_device_fg");
+            ctx.move_to_top(egui::LayerId::new(egui::Order::Foreground, area_id));
+            let mut cancel = false;
+            let mut confirm = false;
+            egui::Area::new(area_id)
+                .order(egui::Order::Foreground)
+                .fixed_pos(Pos2::ZERO)
+                .constrain(false)
+                .show(ctx, |ui| {
+                    let screen = ctx.viewport_rect();
+                    let card_rect = Rect::from_center_size(screen.center(), vec2(436.0_f32.min(screen.width() - 32.0), 196.0));
+                    let scrim = ui.allocate_rect(screen, Sense::click());
+                    ui.painter().rect_filled(screen, 0.0, Color32::from_black_alpha(150));
+                    if scrim.clicked() && scrim.interact_pointer_pos().is_none_or(|p| !card_rect.contains(p)) {
+                        cancel = true;
+                        return;
+                    }
+                    ui.painter().rect_filled(card_rect, CornerRadius::same(16), Color32::from_rgba_unmultiplied(22, 25, 34, 252));
+                    ui.painter().rect_stroke(card_rect, CornerRadius::same(16), Stroke::new(1.0, Color32::from_white_alpha(44)), egui::StrokeKind::Inside);
+                    let mut cui = ui.new_child(egui::UiBuilder::new().max_rect(card_rect.shrink(18.0)).layout(egui::Layout::top_down(egui::Align::Min)));
+                    cui.label(RichText::new("Delete from device?").font(theme::semibold(18.0)).color(Color32::WHITE));
+                    cui.add_space(8.0);
+                    let p_str = crate::local::path(&track.id).map(|p| p.display().to_string()).unwrap_or_else(|| track.title.clone());
+                    cui.add(egui::Label::new(RichText::new(format!("Permanently delete \"{}\" from disk?\n{}", track.title, p_str)).color(theme::text_dim())).wrap());
+                    cui.add_space(14.0);
+                    cui.horizontal(|ui| {
+                        if widgets::pill(ui, "Delete from device", Some(theme::icon::TRASH_2), true).clicked() {
+                            confirm = true;
+                        }
+                        if widgets::pill(ui, "Cancel", None, false).clicked() {
+                            cancel = true;
+                        }
+                    });
+                });
+            if confirm {
+                app.rechord.local_delete_confirm_modal = None;
+                match crate::local::delete_from_device(&track.id) {
+                    Ok(_) => {
+                        app.read_local();
+                        app.toast("Deleted file from device.".to_owned());
+                    }
+                    Err(e) => app.toast(e),
+                }
+            } else if cancel {
+                app.rechord.local_delete_confirm_modal = None;
+            }
+        }
+    }
+
+    // Modal: Local Add to playlist picker
+    if app.rechord.local_playlist_picker_modal.is_some() {
+        if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+            app.rechord.local_playlist_picker_modal = None;
+        } else {
+            let area_id = egui::Id::new("rechord_local_pl_picker_fg");
+            ctx.move_to_top(egui::LayerId::new(egui::Order::Foreground, area_id));
+            let mut close = false;
+            let mut chosen_pl: Option<String> = None;
+            let playlists = crate::local::local_playlists();
+            egui::Area::new(area_id)
+                .order(egui::Order::Foreground)
+                .fixed_pos(Pos2::ZERO)
+                .constrain(false)
+                .show(ctx, |ui| {
+                    let screen = ctx.viewport_rect();
+                    let card_rect = Rect::from_center_size(screen.center(), vec2(404.0_f32.min(screen.width() - 32.0), 310.0));
+                    let scrim = ui.allocate_rect(screen, Sense::click());
+                    ui.painter().rect_filled(screen, 0.0, Color32::from_black_alpha(150));
+                    if scrim.clicked() && scrim.interact_pointer_pos().is_none_or(|p| !card_rect.contains(p)) {
+                        close = true;
+                        return;
+                    }
+                    ui.painter().rect_filled(card_rect, CornerRadius::same(16), Color32::from_rgba_unmultiplied(22, 25, 34, 252));
+                    ui.painter().rect_stroke(card_rect, CornerRadius::same(16), Stroke::new(1.0, Color32::from_white_alpha(44)), egui::StrokeKind::Inside);
+                    let mut cui = ui.new_child(egui::UiBuilder::new().max_rect(card_rect.shrink(18.0)).layout(egui::Layout::top_down(egui::Align::Min)));
+                    cui.horizontal(|ui| {
+                        ui.label(RichText::new("Add to playlist").font(theme::semibold(18.0)).color(Color32::WHITE));
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if widgets::pill(ui, "Close", None, false).clicked() {
+                                close = true;
+                            }
+                        });
+                    });
+                    cui.add_space(10.0);
+                    if let Some((_, new_name)) = &mut app.rechord.local_playlist_picker_modal {
+                        cui.horizontal(|ui| {
+                            ui.add(egui::TextEdit::singleline(new_name).hint_text("New local playlist name…").desired_width(240.0));
+                            if widgets::pill(ui, "Create & Add", None, true).clicked() && !new_name.trim().is_empty() {
+                                chosen_pl = Some(new_name.trim().to_owned());
+                            }
+                        });
+                    }
+                    cui.add_space(10.0);
+                    egui::ScrollArea::vertical().max_height(180.0).show(&mut cui, |ui| {
+                        for pl in &playlists {
+                            if ui.button(format!("{} ({} tracks)", pl.name, pl.track_ids.len())).clicked() {
+                                chosen_pl = Some(pl.name.clone());
+                            }
+                        }
+                    });
+                });
+            if let Some(pl_name) = chosen_pl
+                && let Some((tracks, _)) = app.rechord.local_playlist_picker_modal.take()
+            {
+                let ids: Vec<String> = tracks.iter().map(|t| t.id.clone()).collect();
+                let n = crate::local::add_to_local_playlist(&pl_name, &ids);
+                app.toast(format!("Added {n} track{} to \"{pl_name}\".", if n == 1 { "" } else { "s" }));
+            } else if close {
+                app.rechord.local_playlist_picker_modal = None;
             }
         }
     }
@@ -2018,6 +2445,9 @@ fn render_server_track_rows(app: &mut App, ui: &mut Ui, list: &[crate::rechord_s
             if let Some(d) = st.track.duration {
                 ui.painter().text(pos2(rect.right() - 14.0, rect.center().y), Align2::RIGHT_CENTER, format!("{}:{:02}", d / 60, d % 60), theme::regular(12.0), theme::text_dim());
             }
+            glass::popup(widgets::right_click_menu(&resp).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside), |ui| {
+                widgets::song_menu(ui, &st.track, None, false, None, None, &mut app.actions);
+            });
             if resp.clicked() {
                 let all_tracks: Vec<Track> = list.iter().map(|s| s.track.clone()).collect();
                 app.actions.push(Action::Play(all_tracks, idx));
