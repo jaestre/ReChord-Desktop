@@ -603,4 +603,15 @@ Built on top of your latest `ReChord-Desktop-main.zip` (`45,379,285` bytes), ado
 5. **Docs (`README.md`):** updated latest-version pointers to `v1.20.17`, removed TIDAL download mention, and limited BitChord references to the Bitchord Desktop Revived credit (4.0.0 update).
 
 **Build / result (end task):** `cargo build --release --locked` succeeded (9m 18s, `bitchord v1.20.19`). Produced `ReChord-PC-v1.20.19.exe` (72,557,056 B, SHA-256 `5c2b94c803b370dca3faf11dd66be4dab6544ca38b46111e6578dcfa3c18e146`), byte-identical to `target/release/bitchord.exe`. `target/debug`/`target/tmp` absent (no prune needed); `target/release` kept. No EXEs staged. `.gitignore` extended with `ReChord-Portable-*` so untracked portable staging/ZIP artifacts are not committed.
+
+### v1.20.20 merge - Version Bump (1.20.20)
+
+*Source: `ReChord-Desktop-main` delta (no separate wave/drop notes file); merged by copying the sub's changed files and deleting the subfolder.*
+
+1. **Version bump to `1.20.20` (`Cargo.toml`, `Cargo.lock`, `installer/bitchord.iss`, `macos/bundle.sh`):**
+   - `Cargo.toml` and root `Cargo.lock` package version -> `1.20.20`.
+   - Inno Setup `AppVersion` -> `1.20.20`; macOS bundle usage comment header -> `1.20.20`.
+   - All other files in the sub were content-identical to the repo (differing only in line endings), so no source/feature changes were needed; the `AGENT_PROMPT.txt` / `AGENT_TASK_v1.20.20.md` task-spec files left in the repo root are kept local and ignored by `.gitignore`.
+
+**Build / result (end task):** `cargo build --release --locked` succeeded (9m 01s, `bitchord v1.20.20`). Produced `ReChord-PC-v1.20.20.exe` (72,557,056 B, SHA-256 `98eaea94956435b66fa5dc8fbe631670d77113b84021ad8068e1185ee9d64d47`), byte-identical to `target/release/bitchord.exe`. `target/debug`/`target/tmp` absent (no prune needed); `target/release` kept. No EXEs staged.
 <!-- DOCDEV:WAVE_NOTES_INDEX_END -->

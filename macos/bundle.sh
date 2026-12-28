@@ -1,6 +1,6 @@
 #!/bin/sh
 # Build ReChord.app from a compiled binary:
-#   macos/bundle.sh target/aarch64-apple-darwin/release/bitchord 1.20.19 out [portable]
+#   macos/bundle.sh target/aarch64-apple-darwin/release/bitchord 1.20.20 out [portable]
 set -e
 
 bin=$1

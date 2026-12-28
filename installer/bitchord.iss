@@ -12,7 +12,7 @@
 
 #define AppName "ReChord"
 #ifndef AppVersion
-#define AppVersion "1.20.19"
+#define AppVersion "1.20.20"
 #endif
 #define AppExe "bitchord.exe"
 #ifdef Arm64
