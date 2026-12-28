@@ -591,4 +591,16 @@ Built on top of your latest `ReChord-Desktop-main.zip` (`45,379,285` bytes), ado
    - Updated Settings -> About blurb to mention "Real Audio-Driven Speaker Share Clips with Physically Flexing Rubber Surround (Simple + Photo 1:1)".
 
 **Build / result (end task):** `cargo build --release --locked` succeeded (9m 02s, `bitchord v1.20.18`). Produced `ReChord-PC-v1.20.18.exe` (72,252,416 B, SHA-256 `7e3da52776a7f40ace916c4532fbc5eb4dcc604722f1e68cfa8703fdc3cdca2b`), byte-identical to `target/release/bitchord.exe`. `target/debug`/`target/tmp` absent (no prune needed); `target/release` kept. No EXEs staged.
+
+### v1.20.19 build - Portability, Local Playlists & Bundled Tools
+
+*Source: project update commits after v1.20.18 (`5323b3e` "Update project files to 1.20.19", `478123f` fixes, `c3db6b5` Windows portable workflow, `204fe8a`/`2549da0` Linux portable workflow, `b1a1471` README); no wave-notes file.*
+
+1. **Version (`Cargo.toml`, `Cargo.lock`, `installer/bitchord.iss`):** bumped to `1.20.19`.
+2. **Local library (`src/local.rs`, `src/ui/actions.rs`, `src/ui/rechord_ui.rs`):** added persisted local playlists (`local-playlists.json`, `local_playlists`, `add_to_local_playlist`), liked-track state (`is_liked`, `set_liked`), batch album tag editing (`update_group_album_tags`), batch artwork assignment (`set_artwork_for_tracks`), and delete-from-device (`delete_from_device`).
+3. **Portable / bundled tools (`src/rechord_phase1.rs`, `src/ytdlp.rs`, `src/update.rs`):** `resolve_bundled_tool` prefers `yt-dlp` beside the exe; update/install code handles `ReChord.app` / `ReChord` binary names alongside `bitchord`; Windows `installer/portable.txt` rewritten for ReChord and bundled tools. Added GitHub Actions portable build workflows (`.github/workflows/windows-portable.yml`, `linux-portable.yml`) and macOS portable bundle scripts/README (`macos/build_portable.sh`, `macos/README_PORTABLE.txt`, `macos/bundle.sh`, `macos/Info.plist`, `macos/portable.txt`).
+4. **UI & fixes (`src/ui/widgets.rs`, `src/ui/shell.rs`, `src/ui/mod.rs`, `src/ui/ratings.rs`, `src/ui/rechord_replay.rs`, `src/ui/responses.rs`, `src/i18n.rs`):** refreshed local/playlist widgets and streaming collection menus; i18n test now skips non-directories and non-`.ftl` files; fixed borrow errors in local tag edit (`Action::LocalEditTags`) and modal result handling (`artwork_rx` / `lyrics_save_rx`) in `478123f`; Windows portable workflow zip listing split into folder + zip.
+5. **Docs (`README.md`):** updated latest-version pointers to `v1.20.17`, removed TIDAL download mention, and limited BitChord references to the Bitchord Desktop Revived credit (4.0.0 update).
+
+**Build / result (end task):** `cargo build --release --locked` succeeded (9m 18s, `bitchord v1.20.19`). Produced `ReChord-PC-v1.20.19.exe` (72,557,056 B, SHA-256 `5c2b94c803b370dca3faf11dd66be4dab6544ca38b46111e6578dcfa3c18e146`), byte-identical to `target/release/bitchord.exe`. `target/debug`/`target/tmp` absent (no prune needed); `target/release` kept. No EXEs staged. `.gitignore` extended with `ReChord-Portable-*` so untracked portable staging/ZIP artifacts are not committed.
 <!-- DOCDEV:WAVE_NOTES_INDEX_END -->
