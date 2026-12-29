@@ -215,7 +215,7 @@ pub async fn plex_start_pin(http: &reqwest::Client) -> Result<PlexPin, String> {
         .header("X-Plex-Product", "ReChord")
         .header("X-Plex-Version", env!("CARGO_PKG_VERSION"))
         .header("X-Plex-Client-Identifier", PLEX_CLIENT_ID)
-        .header("X-Plex-Platform", "Windows")
+        .header("X-Plex-Platform", if cfg!(target_os = "macos") { "macOS" } else if cfg!(target_os = "linux") { "Linux" } else { "Windows" })
         .header("X-Plex-Device", "PC")
         .header("X-Plex-Device-Name", "ReChord Desktop")
         .send()
@@ -405,7 +405,7 @@ pub async fn plex_discover_and_bind(
         .header("X-Plex-Client-Identifier", "rechord-desktop-v4")
         .header("X-Plex-Product", "ReChord")
         .header("X-Plex-Version", env!("CARGO_PKG_VERSION"))
-        .header("X-Plex-Platform", "Windows")
+        .header("X-Plex-Platform", if cfg!(target_os = "macos") { "macOS" } else if cfg!(target_os = "linux") { "Linux" } else { "Windows" })
         .header("X-Plex-Device-Name", "ReChord Desktop")
         .send()
         .await

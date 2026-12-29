@@ -1,0 +1,13 @@
+{
+  "category": "DSD",
+  "default": true,
+  "always_use_for_dsd_tests": true,
+  "filename": "2.Gone With The Wind Piano Arrange ver.dff",
+  "canonical_path": "tests/fixtures/dsd/2.Gone With The Wind Piano Arrange ver.dff",
+  "env_var": "RECHORD_TEST_DSD",
+  "format": "DFF (DSDIFF)",
+  "source_url": "https://drive.google.com/file/d/1I-T19WjjfafeaQzQGQpFFoLh9PvRYbwi/view?usp=drive_link",
+  "drive_file_id": "1I-T19WjjfafeaQzQGQpFFoLh9PvRYbwi",
+  "binary_present_in_archive": false,
+  "note": "Place the .dff binary at canonical_path (use Git LFS if >= 100 MB) or set RECHORD_TEST_DSD."
+}

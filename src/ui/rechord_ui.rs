@@ -234,6 +234,8 @@ pub struct ReChordState {
     pub local_playlist_picker_modal: Option<(Vec<Track>, String)>,
     pub artwork_rx: Arc<Mutex<Option<Result<(Vec<String>, crate::model::Thumb), String>>>>,
     pub lyrics_save_rx: Arc<Mutex<Option<Result<PathBuf, String>>>>,
+    pub dsd_unsupported_modal: Option<Track>,
+    pub dsd_prompt_from_advance: bool,
 }
 
 impl Default for ReChordState {
@@ -270,7 +272,7 @@ impl Default for ReChordState {
             cached_local_meta: Vec::new(),
             recap_period: RecapPeriod::AllTime,
             queue_autofill: QueueAutofillSource::Streaming,
-            dsd_mode: DsdPlaybackMode::PcmFir,
+            dsd_mode: DsdPlaybackMode::NativeDoP,
             dsd_lpf_khz: 30,
             dsd_gain_db: 6,
             wasapi_auto_shared_idle: false,
@@ -337,6 +339,8 @@ impl Default for ReChordState {
             local_playlist_picker_modal: None,
             artwork_rx: Arc::new(Mutex::new(None)),
             lyrics_save_rx: Arc::new(Mutex::new(None)),
+            dsd_unsupported_modal: None,
+            dsd_prompt_from_advance: false,
         }
     }
 }
@@ -408,8 +412,8 @@ impl ReChordState {
         if let Some(v) = get("rechord_peq_cfg").and_then(|raw| crate::rechord_phase3::decode_peq_config(&raw)) {
             s.peq_cfg = v;
         }
-        if let Some(v) = get("rechord_dsd_mode") {
-            s.dsd_mode = if v == "dop" { DsdPlaybackMode::NativeDoP } else { DsdPlaybackMode::PcmFir };
+        if let Some(v) = get("rechord_dsd_mode_v2") {
+            s.dsd_mode = if v == "pcm" { DsdPlaybackMode::PcmFir } else { DsdPlaybackMode::NativeDoP };
         }
         if let Some(v) = get("rechord_dsd_lpf_khz").and_then(|x| x.parse::<u32>().ok())
             && matches!(v, 24 | 30 | 40 | 50)
@@ -422,9 +426,10 @@ impl ReChordState {
             s.dsd_gain_db = v;
         }
         {
-            let cutoff = if s.dsd_lpf_khz >= 40 { crate::audio::dsd::DsdLowPassCutoff::Hz50k } else { crate::audio::dsd::DsdLowPassCutoff::Hz30k };
+            let cutoff = crate::audio::dsd::DsdLowPassCutoff::from_khz(s.dsd_lpf_khz);
             let gain = match s.dsd_gain_db { 0 => crate::audio::dsd::DsdGainDb::Db0, 3 => crate::audio::dsd::DsdGainDb::Db3, _ => crate::audio::dsd::DsdGainDb::Db6 };
             crate::local::set_dsd_prefs(cutoff, gain);
+            crate::local::set_dsd_mode_pref(s.dsd_mode, 0);
         }
         if let Some(rgb) = get("rechord_vinyl_custom_rgb").and_then(|r| {
             let mut it = r.split(',').filter_map(|p| p.parse::<u8>().ok());
@@ -487,7 +492,7 @@ impl ReChordState {
         storage.set_string("rechord_strict_lossless", b(self.strict_lossless));
         storage.set_string("rechord_peq_mode", b(self.peq_mode));
         storage.set_string("rechord_peq_cfg", crate::rechord_phase3::encode_peq_config(&self.peq_cfg));
-        storage.set_string("rechord_dsd_mode", if self.dsd_mode == DsdPlaybackMode::NativeDoP { "dop" } else { "pcm" }.to_owned());
+        storage.set_string("rechord_dsd_mode_v2", if self.dsd_mode == DsdPlaybackMode::NativeDoP { "dop" } else { "pcm" }.to_owned());
         storage.set_string("rechord_dsd_lpf_khz", self.dsd_lpf_khz.to_string());
         storage.set_string("rechord_dsd_gain_db", self.dsd_gain_db.to_string());
         storage.set_string("rechord_vinyl_custom_rgb", format!("{},{},{}", self.vinyl_custom_rgb[0], self.vinyl_custom_rgb[1], self.vinyl_custom_rgb[2]));
@@ -824,6 +829,10 @@ pub fn local_music_body(app: &mut App, ui: &mut Ui) {
                                 theme::regular(11.5),
                                 theme::text_dim(),
                             );
+                            let all_declined = !tracks.is_empty() && tracks.iter().all(|m| crate::local::is_dsd_declined(&m.track.id));
+                            if all_declined {
+                                ui.painter().rect_filled(rect, CornerRadius::same(10), theme::shade(0.55));
+                            }
                             let grp_tracks: Vec<Track> = tracks.iter().map(|m| m.track.clone()).collect();
                             glass::popup(widgets::right_click_menu(&resp).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside), |ui| {
                                 local_group_short_menu(ui, sec, album_name, &grp_tracks, &mut app.actions);
@@ -854,6 +863,10 @@ pub fn local_music_body(app: &mut App, ui: &mut Ui) {
                         theme::regular(12.5),
                         theme::text_dim(),
                     );
+                    let all_declined = !items.is_empty() && items.iter().all(|m| crate::local::is_dsd_declined(&m.track.id));
+                    if all_declined {
+                        ui.painter().rect_filled(rect, CornerRadius::same(8), theme::shade(0.55));
+                    }
                     let grp_tracks: Vec<Track> = items.iter().map(|m| m.track.clone()).collect();
                     let grp_name = name.clone();
                     glass::popup(widgets::right_click_menu(&resp).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside), |ui| {
@@ -975,9 +988,16 @@ fn render_local_track_rows(app: &mut App, ui: &mut Ui, list: &[&crate::local::Lo
         }
         for idx in row_range {
             let meta = list[idx];
+            let dsd_declined = crate::local::is_dsd_declined(&meta.track.id);
             let (outer, resp) = ui.allocate_exact_size(vec2(ui.available_width(), row_h), Sense::click());
+            let resp = if dsd_declined {
+                resp.on_hover_cursor(egui::CursorIcon::NotAllowed)
+                    .on_hover_text("DSD playback is unsupported by the active DAC (PCM fallback declined).")
+            } else {
+                resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+            };
             let rect = Rect::from_min_size(outer.min, vec2(outer.width(), row_h - 3.0));
-            let bg = if resp.hovered() { theme::glass(0.11) } else { theme::glass(0.03) };
+            let bg = if !dsd_declined && resp.hovered() { theme::glass(0.11) } else { theme::glass(0.03) };
             ui.painter().rect_filled(rect, CornerRadius::same(8), bg);
             let art = Rect::from_min_size(pos2(rect.left() + 8.0, rect.top() + 6.0), vec2(40.0, 40.0));
             widgets::paint_cover(ui, art, &meta.track.thumbs, 6.0, 1.0);
@@ -1020,7 +1040,9 @@ fn render_local_track_rows(app: &mut App, ui: &mut Ui, list: &[&crate::local::Lo
                 );
             }
 
-            if resp.clicked() {
+            if dsd_declined {
+                ui.painter().rect_filled(rect, CornerRadius::same(8), theme::shade(0.58));
+            } else if resp.clicked() {
                 let tracks_all: Vec<Track> = list.iter().map(|e| e.track.clone()).collect();
                 app.actions.push(Action::Play(tracks_all, idx));
             }
@@ -1055,14 +1077,10 @@ pub fn local_group_short_menu(
         acts.push(Action::OpenLocalPlaylistPicker(group_tracks.to_vec()));
     }
     if widgets::ctx_menu_row(ui, widgets::CtxIcon::PlayNext, "Play next") {
-        for tr in group_tracks.iter().rev() {
-            acts.push(Action::PlayNext(tr.clone()));
-        }
+        acts.push(Action::PlayNextMany(group_tracks.to_vec()));
     }
     if widgets::ctx_menu_row(ui, widgets::CtxIcon::AddToQueue, "Add to queue") {
-        for tr in group_tracks {
-            acts.push(Action::Enqueue(tr.clone()));
-        }
+        acts.push(Action::EnqueueMany(group_tracks.to_vec()));
     }
     if widgets::ctx_menu_row(ui, widgets::CtxIcon::ChevronRight, "Open album") {
         acts.push(Action::LocalOpenGroup { section, group: group_name.to_owned() });
@@ -1961,6 +1979,65 @@ pub fn modals(app: &mut App, ctx: &egui::Context) {
             }
         }
     }
+
+    // Modal: Unsupported-DAC DSD Prompt (Yes -> streaming PCM fallback; No -> close & grey out across every view)
+    if let Some(track) = app.rechord.dsd_unsupported_modal.clone() {
+        let mut pick_yes = false;
+        let mut pick_no = ctx.input(|i| i.key_pressed(egui::Key::Escape));
+        if !pick_no {
+            let area_id = egui::Id::new("rechord_dsd_unsupported_fg");
+            ctx.move_to_top(egui::LayerId::new(egui::Order::Foreground, area_id));
+            egui::Area::new(area_id)
+                .order(egui::Order::Foreground)
+                .fixed_pos(Pos2::ZERO)
+                .constrain(false)
+                .show(ctx, |ui| {
+                    let screen = ctx.viewport_rect();
+                    let card_rect = Rect::from_center_size(screen.center(), vec2(468.0_f32.min(screen.width() - 32.0), 192.0));
+                    let _scrim = ui.allocate_rect(screen, Sense::click());
+                    ui.painter().rect_filled(screen, 0.0, Color32::from_black_alpha(165));
+                    ui.painter().rect_filled(card_rect, CornerRadius::same(16), Color32::from_rgba_unmultiplied(22, 25, 34, 252));
+                    ui.painter().rect_stroke(card_rect, CornerRadius::same(16), Stroke::new(1.0, Color32::from_white_alpha(48)), egui::StrokeKind::Inside);
+                    let mut cui = ui.new_child(egui::UiBuilder::new().max_rect(card_rect.shrink(20.0)).layout(egui::Layout::top_down(egui::Align::Min)));
+                    cui.label(RichText::new("Unsupported DSD Output").font(theme::semibold(18.0)).color(Color32::WHITE));
+                    cui.add_space(10.0);
+                    cui.add(
+                        egui::Label::new(
+                            RichText::new("DSD playback is unsupported by the active DAC. Would you like to use PCM decoding for this file instead?")
+                                .font(theme::regular(14.0))
+                                .color(Color32::from_white_alpha(232)),
+                        )
+                        .wrap(),
+                    );
+                    cui.add_space(18.0);
+                    cui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 10.0;
+                        if widgets::pill(ui, "Yes", None, true).clicked() {
+                            pick_yes = true;
+                        }
+                        if widgets::pill(ui, "No", None, false).clicked() {
+                            pick_no = true;
+                        }
+                    });
+                });
+        }
+        if pick_yes {
+            app.rechord.dsd_unsupported_modal = None;
+            crate::local::approve_dsd_pcm_for_active_device(&track.id);
+            app.read_local();
+            app.play_current();
+        } else if pick_no {
+            let from_advance = app.rechord.dsd_prompt_from_advance;
+            app.rechord.dsd_unsupported_modal = None;
+            crate::local::decline_dsd_for_active_device(&track.id);
+            app.read_local();
+            app.audio.send(crate::audio::AudioCmd::Stop);
+            app.buffering = false;
+            if from_advance && app.queue.tracks.iter().any(|t| !crate::local::is_dsd_declined(&t.id)) {
+                app.next();
+            }
+        }
+    }
 }
 
 /// Native Qobuz, TIDAL (PKCE), and Deezer sign-in rows rendered inside Settings › Music sources (#6).
@@ -2450,7 +2527,10 @@ fn render_server_track_rows(app: &mut App, ui: &mut Ui, list: &[crate::rechord_s
             glass::popup(widgets::right_click_menu(&resp).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside), |ui| {
                 widgets::song_menu(ui, &st.track, None, false, None, None, &mut app.actions);
             });
-            if resp.clicked() {
+            let srv_declined = crate::local::is_dsd_declined(&st.track.id);
+            if srv_declined {
+                ui.painter().rect_filled(rect, CornerRadius::same(8), theme::shade(0.58));
+            } else if resp.clicked() {
                 let all_tracks: Vec<Track> = list.iter().map(|s| s.track.clone()).collect();
                 app.actions.push(Action::Play(all_tracks, idx));
             }
@@ -2582,6 +2662,7 @@ pub fn assess_current_fidelity(app: &App) -> crate::rechord_fidelity::FidelityAs
         output_bits: out_bits,
         is_dsd,
         dsd_mode: app.rechord.dsd_mode,
+        transport: live.transport,
         eq_active,
         peq_active,
         normalize_active: norm_active,
@@ -2688,10 +2769,22 @@ fn show_audio_pipeline_modal(app: &mut App, ctx: &egui::Context) {
         2 => "Stereo".to_owned(),
         n => format!("{n} ch"),
     };
-    let pcm_kbps = if let Some(b) = src_bits
-        && src_rate > 0
+    let is_dsd_track = local_meta.as_ref().is_some_and(|m| matches!(m.format_ext.as_str(), "DSF" | "DFF" | "DSD"))
+        || live.transport.is_raw_dsd()
+        || live.transport == crate::audio::AudioTransport::DsdPcmFir;
+    let true_src_rate = if is_dsd_track && live.source_dsd_bit_rate > 0 {
+        live.source_dsd_bit_rate
+    } else if is_dsd_track && let Some(m) = &local_meta && m.sample_rate > 0 {
+        m.sample_rate
+    } else {
+        src_rate
+    };
+    let true_src_bits = if is_dsd_track { Some(1) } else { src_bits };
+    let data_rate_label = if is_dsd_track { "DSD Bitstream Rate" } else { "PCM Data Rate" };
+    let pcm_kbps = if let Some(b) = true_src_bits
+        && true_src_rate > 0
     {
-        format!("{} kbps", (src_rate as u64 * b as u64 * channels as u64) / 1000)
+        format!("{} kbps", (true_src_rate as u64 * b as u64 * channels as u64) / 1000)
     } else if let Some(br) = stats.as_ref().and_then(|s| s.bitrate_kbps) {
         format!("{br} kbps")
     } else {
@@ -2789,6 +2882,15 @@ fn show_audio_pipeline_modal(app: &mut App, ctx: &egui::Context) {
                         );
                     };
 
+                    let rate_display = if is_dsd_track && true_src_rate >= 1_000_000 {
+                        let mhz = true_src_rate as f64 / 1_000_000.0;
+                        match crate::audio::dsd::DsdRate::from_bit_rate(true_src_rate) {
+                            Some(dr) => format!("{} ({mhz:.4} MHz)", dr.label()),
+                            None => format!("{mhz:.4} MHz"),
+                        }
+                    } else {
+                        crate::rechord_fidelity::format_rate_short(true_src_rate)
+                    };
                     draw_stage(
                         ui,
                         "TRACK INFO",
@@ -2796,25 +2898,43 @@ fn show_audio_pipeline_modal(app: &mut App, ctx: &egui::Context) {
                         &[
                             ("Source", source_name.to_owned()),
                             ("Format", fmt_str.clone()),
-                            ("Bit Depth", src_bits.map(|b| format!("{b}-bit")).unwrap_or_else(|| "—".into())),
-                            ("Sample Rate", crate::rechord_fidelity::format_rate_short(src_rate)),
-                            ("PCM Data Rate", pcm_kbps.clone()),
+                            ("Bit Depth", true_src_bits.map(|b| format!("{b}-bit")).unwrap_or_else(|| "—".into())),
+                            ("Sample Rate", rate_display),
+                            (data_rate_label, pcm_kbps.clone()),
                             ("Channels", ch_label.clone()),
                         ],
                     );
 
-                    let is_dsd = local_meta.as_ref().is_some_and(|m| matches!(m.format_ext.as_str(), "DSF" | "DFF" | "DSD"));
-                    let dec_name = if is_dsd {
-                        "ReChord DSD Polyphase FIR Decimator".to_owned()
-                    } else {
-                        format!("Symphonia ({fmt_str})")
-                    };
-                    let dec_fmt = if is_dsd {
-                        "32-bit Float PCM (64-bit FIR)".to_owned()
-                    } else if let Some(b) = src_bits {
-                        format!("{b}-bit PCM")
-                    } else {
-                        "32-bit Float PCM".to_owned()
+                    let (dec_name, dec_fmt) = match live.transport {
+                        crate::audio::AudioTransport::WasapiDop => (
+                            "Direct Bitstream Pass-Through (Hardware DAC Decoded)".to_owned(),
+                            format!("DoP v1.1 ({}) · Zero PCM Conversion", crate::rechord_fidelity::format_rate_short(live.sample_rate)),
+                        ),
+                        crate::audio::AudioTransport::AsioNativeDsd => (
+                            "Direct Bitstream Pass-Through (Hardware DAC Decoded)".to_owned(),
+                            "Native ASIO 1-bit DSD · Zero PCM Conversion".to_owned(),
+                        ),
+                        crate::audio::AudioTransport::AsioDop => (
+                            "Direct Bitstream Pass-Through (Hardware DAC Decoded)".to_owned(),
+                            format!("ASIO DoP v1.1 ({}) · Zero PCM Conversion", crate::rechord_fidelity::format_rate_short(live.sample_rate)),
+                        ),
+                        crate::audio::AudioTransport::DsdPcmFir => (
+                            "Streaming DSD→PCM Polyphase FIR Decimator (User Approved)".to_owned(),
+                            format!("32-bit Float PCM @ {} ({} kHz LPF)", crate::rechord_fidelity::format_rate_short(live.sample_rate), app.rechord.dsd_lpf_khz),
+                        ),
+                        crate::audio::AudioTransport::Pcm => {
+                            if is_dsd_track {
+                                (
+                                    "Hardware DSD Transport (Awaiting Output)".to_owned(),
+                                    "1-bit DSD".to_owned(),
+                                )
+                            } else {
+                                (
+                                    format!("Symphonia ({fmt_str})"),
+                                    true_src_bits.map(|b| format!("{b}-bit PCM")).unwrap_or_else(|| "32-bit Float PCM".to_owned()),
+                                )
+                            }
+                        }
                     };
                     draw_stage(
                         ui,

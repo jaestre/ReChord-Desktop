@@ -202,6 +202,20 @@ Deliberate divergences a port or a cleanup must not quietly take out
 
 ---
 
+## Default DSD test fixture (all sandboxes)
+
+Whenever building or modifying DSD playback, audio output (WASAPI Exclusive / ASIO / CoreAudio), `src/local.rs`, `src/audio/dsd.rs`, or Audio Pipeline telemetry, **always** test DSD support against the canonical fixture registered under `DSD` in `DEVELOPMENT.md`:
+
+- **File:** `2.Gone With The Wind Piano Arrange ver.dff`
+- **Path:** `tests/fixtures/dsd/2.Gone With The Wind Piano Arrange ver.dff` (override with `RECHORD_TEST_DSD`)
+- **Google Drive source:** https://drive.google.com/file/d/1I-T19WjjfafeaQzQGQpFFoLh9PvRYbwi/view?usp=drive_link
+- **Manifest & instructions:** `tests/fixtures/dsd/README.md` and `tests/fixtures/dsd/manifest.json`
+
+Verify whether the file is uncompressed DSDIFF or DST-compressed, keep plain `cargo test` offline/hermetic (mark the real-file test `#[ignore]`), and run it with:
+`RECHORD_TEST_DSD="tests/fixtures/dsd/2.Gone With The Wind Piano Arrange ver.dff" cargo test --locked -- --ignored dsd_default_fixture --nocapture`
+
+---
+
 ## Fixing PR review comments
 
 - **Commit and push first, then resolve threads.** Resolving review threads

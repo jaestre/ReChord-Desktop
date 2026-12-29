@@ -383,11 +383,11 @@ fn open_client(
         Some(id) => {
             let raw = id.strip_prefix("wasapi:").unwrap_or(id);
             unsafe { enumerator.GetDevice(&HSTRING::from(raw)) }
-                .or_else(|_| unsafe { enumerator.GetDefaultAudioEndpoint(eRender, eConsole) })
+                .map_err(|e| anyhow::anyhow!("selected audio device is unavailable: {e}"))?
         }
-        None => unsafe { enumerator.GetDefaultAudioEndpoint(eRender, eConsole) },
-    }
-    .map_err(|e| anyhow::anyhow!("no active Windows audio device: {e}"))?;
+        None => unsafe { enumerator.GetDefaultAudioEndpoint(eRender, eConsole) }
+            .map_err(|e| anyhow::anyhow!("no active Windows audio device: {e}"))?,
+    };
 
     let raw_id = unsafe { device.GetId() }.map(take_pwstr).unwrap_or_default();
     let device_id = if raw_id.is_empty() {
@@ -668,6 +668,319 @@ fn build_wave_format(rate: u32, channels: u16, spec: FormatSpec) -> WaveFormat {
         dwChannelMask: channel_mask(channels),
         SubFormat: subformat,
     })
+}
+
+#[derive(Debug)]
+pub enum DopOpenError {
+    UnsupportedByDac(String),
+    Fatal(String),
+}
+
+pub fn is_non_dsd_onboard_or_bt(device_name: &str) -> bool {
+    let l = device_name.to_ascii_lowercase();
+    let is_bt = [
+        "bluetooth", "airpods", "buds", "wf-1000", "wh-1000", "bose qc",
+        "hands-free", "headset", "bt ", "tws", "earbuds", "beats studio",
+        "momentum tw", "sennheiser bt", "jabra", "anker soundcore",
+    ]
+    .iter()
+    .any(|k| l.contains(k));
+    if is_bt {
+        return true;
+    }
+    let has_usb_or_dac = [
+        "usb", "dac", "ibasso", "fiio", "chord", "topping", "s.m.s.l", "smsl",
+        "schiit", "ifi", "dragonfly", "qudelix", "shanling", "hiby", "cayin",
+        "astell", "walkman", "denafrips", "eversolo", "mojo", "hugo", "questyle",
+        "rme", "motu", "focusrite", "benchmark", "matrix", "gustard", "holo",
+    ]
+    .iter()
+    .any(|k| l.contains(k));
+    if has_usb_or_dac {
+        return false;
+    }
+    [
+        "realtek",
+        "intel(r) display",
+        "nvidia high definition",
+        "amd high definition",
+        "conexant",
+        "synaptics",
+        "cirrus logic",
+        "high definition audio device",
+    ]
+    .iter()
+    .any(|k| l.contains(k))
+}
+
+pub fn open_dop_direct(
+    preferred: Option<&str>,
+    device_name_hint: &str,
+    path: std::path::PathBuf,
+    start_at: std::time::Duration,
+    dop_carrier_hz: u32,
+    channels: u16,
+    on_lost: impl Fn() + Send + 'static,
+) -> Result<(Stream, Arc<super::dsd::DopSharedControl>), DopOpenError> {
+    if dop_carrier_hz < 176_400 || channels == 0 || is_non_dsd_onboard_or_bt(device_name_hint) {
+        return Err(DopOpenError::UnsupportedByDac(format!(
+            "{device_name_hint} does not support native DoP DSD ({dop_carrier_hz} Hz)"
+        )));
+    }
+
+    let ctrl = super::dsd::DopSharedControl::new(dop_carrier_hz, channels, start_at.as_millis() as u64);
+    let ctrl_ret = ctrl.clone();
+    let (ready_tx, ready_rx) = bounded::<Result<Negotiated, DopOpenError>>(1);
+    let stop = Arc::new(AtomicBool::new(false));
+    let stop_flag = stop.clone();
+    let preferred = preferred.map(str::to_owned);
+
+    let stop_raw = unsafe { CreateEventW(None, true, false, None) }
+        .map_err(|e| DopOpenError::Fatal(format!("CreateEventW: {e}")))?;
+    let stop_event = Arc::new(HandleGuard(stop_raw.0 as isize));
+    let stop_guard = stop_event.clone();
+
+    let rendered = Arc::new(AtomicUsize::new(0));
+    let rendered_w = rendered.clone();
+
+    let join = std::thread::Builder::new()
+        .name("wasapi-dop-dsd".into())
+        .spawn(move || {
+            let _com = ComGuard::init();
+            let enumerator: IMMDeviceEnumerator = match unsafe { CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL) } {
+                Ok(e) => e,
+                Err(e) => {
+                    let _ = ready_tx.send(Err(DopOpenError::Fatal(format!("WASAPI enumerator failed: {e}"))));
+                    return;
+                }
+            };
+            let device: IMMDevice = match preferred.as_deref() {
+                Some(id) => {
+                    let raw = id.strip_prefix("wasapi:").unwrap_or(id);
+                    match unsafe { enumerator.GetDevice(&HSTRING::from(raw)) } {
+                        Ok(d) => d,
+                        Err(e) => {
+                            let _ = ready_tx.send(Err(DopOpenError::Fatal(format!("Selected DAC unavailable: {e}"))));
+                            return;
+                        }
+                    }
+                }
+                None => match unsafe { enumerator.GetDefaultAudioEndpoint(eRender, eConsole) } {
+                    Ok(d) => d,
+                    Err(e) => {
+                        let _ = ready_tx.send(Err(DopOpenError::Fatal(format!("No active audio device: {e}"))));
+                        return;
+                    }
+                },
+            };
+
+            let raw_id = unsafe { device.GetId() }.map(take_pwstr).unwrap_or_default();
+            let device_id = if raw_id.is_empty() || raw_id.starts_with("wasapi:") {
+                raw_id
+            } else {
+                format!("wasapi:{raw_id}")
+            };
+
+            let mut client: IAudioClient = match unsafe { device.Activate(CLSCTX_ALL, None) } {
+                Ok(c) => c,
+                Err(e) => {
+                    let _ = ready_tx.send(Err(DopOpenError::Fatal(format!("Activate failed: {e}"))));
+                    return;
+                }
+            };
+
+            let mut default_period = 0i64;
+            let mut min_period = 0i64;
+            if let Err(e) = unsafe { client.GetDevicePeriod(Some(&mut default_period), Some(&mut min_period)) } {
+                let _ = ready_tx.send(Err(DopOpenError::Fatal(format!("GetDevicePeriod failed: {e}"))));
+                return;
+            }
+            let periods = candidate_periods(default_period, min_period);
+
+            let dop_specs = [
+                FormatSpec { sample: SampleFormat::I24In32, container_bits: 32, valid_bits: 24, float: false, extensible: true },
+                FormatSpec { sample: SampleFormat::I32, container_bits: 32, valid_bits: 32, float: false, extensible: true },
+                FormatSpec { sample: SampleFormat::I24, container_bits: 24, valid_bits: 24, float: false, extensible: true },
+            ];
+
+            let mut opened: Option<(IAudioRenderClient, HANDLE, Negotiated, u32)> = None;
+            let mut fatal_err: Option<String> = None;
+
+            'spec_loop: for spec in dop_specs {
+                let wf = build_wave_format(dop_carrier_hz, channels, spec);
+                let hr = unsafe { client.IsFormatSupported(AUDCLNT_SHAREMODE_EXCLUSIVE, wf.as_ptr(), None) };
+                if hr.0 != 0 {
+                    continue;
+                }
+                for &period in &periods {
+                    match init_exclusive(&device, &mut client, wf.as_ptr(), dop_carrier_hz, period) {
+                        Ok(buffer_frames) if buffer_frames > 0 => {
+                            let Ok(ev) = (unsafe { CreateEventW(None, false, false, None) }) else { continue };
+                            if unsafe { client.SetEventHandle(ev) }.is_err() {
+                                unsafe { let _ = CloseHandle(ev); }
+                                if let Ok(fresh) = unsafe { device.Activate(CLSCTX_ALL, None) } {
+                                    client = fresh;
+                                }
+                                continue;
+                            }
+                            let Ok(render) = (unsafe { client.GetService::<IAudioRenderClient>() }) else {
+                                unsafe { let _ = CloseHandle(ev); }
+                                break 'spec_loop;
+                            };
+                            let buffer_ms = (buffer_frames as u64 * 1000 / dop_carrier_hz as u64) as u32;
+                            let ring_ms = pcm::ring_latency_ms(dop_carrier_hz, buffer_frames as usize);
+                            opened = Some((
+                                render,
+                                ev,
+                                Negotiated {
+                                    device_id: device_id.clone(),
+                                    rate: dop_carrier_hz,
+                                    channels,
+                                    format: spec.sample,
+                                    buffer_ms,
+                                    ring_ms,
+                                },
+                                buffer_frames,
+                            ));
+                            break 'spec_loop;
+                        }
+                        Ok(_) => {}
+                        Err(InitFailure::Fatal(msg)) => {
+                            fatal_err = Some(msg);
+                            break 'spec_loop;
+                        }
+                        Err(InitFailure::Unsupported(_)) => {
+                            if let Ok(fresh) = unsafe { device.Activate(CLSCTX_ALL, None) } {
+                                client = fresh;
+                            }
+                        }
+                    }
+                }
+            }
+
+            let Some((render, audio_handle, negotiated, buffer_frames)) = opened else {
+                let err = match fatal_err {
+                    Some(m) => DopOpenError::Fatal(m),
+                    None => DopOpenError::UnsupportedByDac(format!(
+                        "Active DAC rejected WASAPI Exclusive DoP {dop_carrier_hz} Hz 24-bit"
+                    )),
+                };
+                let _ = ready_tx.send(Err(err));
+                return;
+            };
+            let _audio_guard = HandleGuard(audio_handle.0 as isize);
+
+            let is_24packed = negotiated.format == SampleFormat::I24;
+            let (mut consumer, feeder_join) = match super::dsd::spawn_direct_dsd_feeder(
+                path,
+                start_at,
+                false,
+                is_24packed,
+                ctrl.clone(),
+            ) {
+                Ok(pair) => pair,
+                Err(e) => {
+                    let _ = ready_tx.send(Err(DopOpenError::Fatal(e)));
+                    return;
+                }
+            };
+
+            let ch = channels as usize;
+            let bpf = ch * negotiated.format.bytes_per_sample();
+
+            unsafe {
+                if let Ok(ptr) = render.GetBuffer(buffer_frames) {
+                    let out = std::slice::from_raw_parts_mut(ptr, buffer_frames as usize * bpf);
+                    consumer.fill_dop_silence(out, buffer_frames as usize, ch, is_24packed);
+                    let _ = render.ReleaseBuffer(buffer_frames, 0);
+                }
+                if let Err(e) = client.Start() {
+                    ctrl.signal_stop();
+                    let _ = feeder_join.join();
+                    let _ = ready_tx.send(Err(DopOpenError::Fatal(format!("WASAPI DoP Start failed: {e}"))));
+                    return;
+                }
+                let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL);
+            }
+
+            if ready_tx.send(Ok(negotiated)).is_err() {
+                unsafe { let _ = client.Stop(); }
+                ctrl.signal_stop();
+                let _ = feeder_join.join();
+                return;
+            }
+
+            let handles = [audio_handle, stop_guard.raw()];
+            let mut lost = false;
+            let mut timeouts = 0u32;
+            const WAIT_TIMEOUT_CODE: u32 = 258;
+
+            while !stop_flag.load(Ordering::Acquire) {
+                let wait = unsafe { WaitForMultipleObjectsEx(&handles, false, 200, false) };
+                if stop_flag.load(Ordering::Acquire) || wait.0 == WAIT_OBJECT_0.0 + 1 {
+                    break;
+                }
+                if wait != WAIT_OBJECT_0 {
+                    if wait.0 == WAIT_TIMEOUT_CODE {
+                        timeouts += 1;
+                        if timeouts < 10 {
+                            continue;
+                        }
+                    }
+                    lost = true;
+                    break;
+                }
+                timeouts = 0;
+
+                let ptr = match unsafe { render.GetBuffer(buffer_frames) } {
+                    Ok(p) => p,
+                    Err(e) if e.code().0 as u32 == AUDCLNT_E_BUFFER_TOO_LARGE_CODE => continue,
+                    Err(_) => {
+                        lost = true;
+                        break;
+                    }
+                };
+                let out = unsafe { std::slice::from_raw_parts_mut(ptr, buffer_frames as usize * bpf) };
+                consumer.pop_interleaved_dop(out, buffer_frames as usize, ch, is_24packed, &ctrl);
+                if unsafe { render.ReleaseBuffer(buffer_frames, 0) }.is_err() {
+                    lost = true;
+                    break;
+                }
+                rendered_w.fetch_add(1, Ordering::Relaxed);
+            }
+
+            unsafe {
+                let _ = client.Stop();
+            }
+            ctrl.signal_stop();
+            let _ = feeder_join.join();
+            if lost && !stop_flag.load(Ordering::Acquire) {
+                on_lost();
+            }
+        })
+        .map_err(|e| DopOpenError::Fatal(format!("WASAPI DoP thread spawn failed: {e}")))?;
+
+    match ready_rx.recv() {
+        Ok(Ok(info)) => Ok((
+            Stream {
+                info,
+                stop,
+                stop_event,
+                flusher: None,
+                rendered,
+                join: Some(join),
+            },
+            ctrl_ret,
+        )),
+        Ok(Err(e)) => {
+            let _ = join.join();
+            Err(e)
+        }
+        Err(_) => {
+            let _ = join.join();
+            Err(DopOpenError::Fatal("WASAPI DoP initialization exited unexpectedly".into()))
+        }
+    }
 }
 
 #[cfg(test)]

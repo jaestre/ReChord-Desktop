@@ -47,7 +47,15 @@ impl OutputMode {
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::Shared => "Shared (Windows mixer)",
+            Self::Shared => {
+                if cfg!(target_os = "macos") {
+                    "Shared (CoreAudio)"
+                } else if cfg!(target_os = "linux") {
+                    "Shared (PipeWire / ALSA)"
+                } else {
+                    "Shared (Windows mixer)"
+                }
+            }
             Self::WasapiExclusive => "WASAPI Exclusive",
             Self::Asio => "ASIO",
         }
@@ -92,6 +100,23 @@ pub struct OutputConfig {
     pub lock_volume: bool,
 }
 
+/// Actual negotiated hardware signal domain (authoritative for Audio Pipeline & Fidelity).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum AudioTransport {
+    #[default]
+    Pcm,
+    WasapiDop,
+    AsioNativeDsd,
+    AsioDop,
+    DsdPcmFir,
+}
+
+impl AudioTransport {
+    pub fn is_raw_dsd(self) -> bool {
+        matches!(self, Self::WasapiDop | Self::AsioNativeDsd | Self::AsioDop)
+    }
+}
+
 /// Live hardware output state reported back to Settings and Now playing.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ActiveOutput {
@@ -105,6 +130,8 @@ pub struct ActiveOutput {
     pub bit_perfect_block: Option<String>,
     pub remote: bool,
     pub fallback_reason: Option<String>,
+    pub transport: AudioTransport,
+    pub source_dsd_bit_rate: u32,
 }
 
 /// Records the main window handle for Windows ASIO driver initialization and control panels.
@@ -218,6 +245,9 @@ pub enum AudioEvent {
     /// The song's download failed, so playback stopped at `at` (or a seek to `at`
     /// couldn't be served). Reopening the song there resolves a fresh stream.
     Interrupted { generation: u64, at: Duration, failure: stream::DownloadFailure },
+    /// Active DAC / output mode does not support native DSD or DoP for `generation`;
+    /// UI prompts listener whether to use PCM decoding instead or decline & grey out.
+    DsdUnsupported { generation: u64 },
     Error(String),
 }
 
@@ -1857,6 +1887,9 @@ struct Output {
     active_channels: u16,
     active_format: String,
     fallback_reason: Option<String>,
+    direct_dsd: Option<Arc<dsd::DopSharedControl>>,
+    active_transport: AudioTransport,
+    source_dsd_bit_rate: u32,
     /// Set by the device's error callback.
     lost: Arc<AtomicBool>,
     generation: u64,
@@ -1926,6 +1959,9 @@ impl Output {
             active_channels: 0,
             active_format: String::new(),
             fallback_reason: None,
+            direct_dsd: None,
+            active_transport: AudioTransport::Pcm,
+            source_dsd_bit_rate: 0,
             lost,
             generation: 0,
             checked: Instant::now(),
@@ -1975,6 +2011,9 @@ impl Output {
             active_channels: 0,
             active_format: String::new(),
             fallback_reason: None,
+            direct_dsd: None,
+            active_transport: AudioTransport::Pcm,
+            source_dsd_bit_rate: 0,
             lost: Default::default(),
             generation: 0,
             checked: Instant::now(),
@@ -2048,9 +2087,10 @@ impl Output {
     }
 
     fn sync_mode_flags_live(&self, status: &AudioStatus, has_fading: bool, sleep_vol: f32, settling: bool) -> bool {
+        let raw_dsd = self.direct_dsd.is_some() && self.active_transport.is_raw_dsd();
         let allow = self.exclusive_armed_or_active();
-        let bp = allow && status.bit_perfect_pref.load(Ordering::Relaxed);
-        let locked = allow && status.lock_volume_pref.load(Ordering::Relaxed);
+        let bp = raw_dsd || (allow && status.bit_perfect_pref.load(Ordering::Relaxed));
+        let locked = raw_dsd || (allow && status.lock_volume_pref.load(Ordering::Relaxed));
         status.active_bit_perfect.store(bp, Ordering::Relaxed);
         status.active_volume_locked.store(locked, Ordering::Relaxed);
         status.speed.set_bypass(bp);
@@ -2096,6 +2136,8 @@ impl Output {
                 bit_perfect_block: None,
                 remote: true,
                 fallback_reason: None,
+                transport: AudioTransport::Pcm,
+                source_dsd_bit_rate: 0,
             }
         } else if self.sink.is_some() {
             ActiveOutput {
@@ -2109,41 +2151,54 @@ impl Output {
                 bit_perfect_block: None,
                 remote: false,
                 fallback_reason: self.fallback_reason.clone(),
+                transport: self.active_transport,
+                source_dsd_bit_rate: self.source_dsd_bit_rate,
             }
         } else {
-            // An installed exclusive or ASIO stream reports itself; only a truly idle
-            // output resolves the label, whose ASIO registry walk and default-endpoint
-            // probe have no business running on every status refresh while playing.
             #[allow(unused_mut)]
             let mut active = None;
             #[cfg(windows)]
             if let Some(s) = &self.exclusive {
-                let res = check_hw(s.info.rate, s.info.channels, s.info.format.precision_bits());
+                let (bp_ok, bp_blk, fmt_lbl) = if raw_dsd {
+                    (true, None, self.active_format.clone())
+                } else {
+                    let res = check_hw(s.info.rate, s.info.channels, s.info.format.precision_bits());
+                    (res.is_ok(), res.err().map(str::to_owned), s.info.format.label().to_owned())
+                };
                 active = Some(ActiveOutput {
                     mode: OutputMode::WasapiExclusive,
                     device_name: self.active_device_name.clone(),
                     sample_rate: s.info.rate,
                     channels: s.info.channels,
-                    format_label: s.info.format.label().to_owned(),
+                    format_label: fmt_lbl,
                     buffer_ms: buf_ms,
-                    bit_perfect: res.is_ok(),
-                    bit_perfect_block: res.err().map(str::to_owned),
+                    bit_perfect: bp_ok,
+                    bit_perfect_block: bp_blk,
                     remote: false,
                     fallback_reason: None,
+                    transport: self.active_transport,
+                    source_dsd_bit_rate: self.source_dsd_bit_rate,
                 });
             } else if let Some(s) = &self.asio {
-                let res = check_hw(s.info.rate, s.info.channels, s.info.min_precision_bits);
+                let (bp_ok, bp_blk, fmt_lbl) = if raw_dsd {
+                    (true, None, self.active_format.clone())
+                } else {
+                    let res = check_hw(s.info.rate, s.info.channels, s.info.min_precision_bits);
+                    (res.is_ok(), res.err().map(str::to_owned), s.info.format.label().to_owned())
+                };
                 active = Some(ActiveOutput {
                     mode: OutputMode::Asio,
                     device_name: s.info.device_name.clone(),
                     sample_rate: s.info.rate,
                     channels: s.info.channels,
-                    format_label: s.info.format.label().to_owned(),
+                    format_label: fmt_lbl,
                     buffer_ms: buf_ms,
-                    bit_perfect: res.is_ok(),
-                    bit_perfect_block: res.err().map(str::to_owned),
+                    bit_perfect: bp_ok,
+                    bit_perfect_block: bp_blk,
                     remote: false,
                     fallback_reason: None,
+                    transport: self.active_transport,
+                    source_dsd_bit_rate: self.source_dsd_bit_rate,
                 });
             }
             active.unwrap_or_else(|| ActiveOutput {
@@ -2157,6 +2212,8 @@ impl Output {
                 bit_perfect_block: None,
                 remote: false,
                 fallback_reason: self.fallback_reason.clone(),
+                transport: AudioTransport::Pcm,
+                source_dsd_bit_rate: 0,
             })
         };
         let mut active = status.active_output.lock().unwrap();
@@ -2168,6 +2225,11 @@ impl Output {
     }
 
     fn close_local(&mut self) {
+        if let Some(ctrl) = self.direct_dsd.take() {
+            ctrl.signal_stop();
+        }
+        self.active_transport = AudioTransport::Pcm;
+        self.source_dsd_bit_rate = 0;
         self.sink = None;
         #[cfg(windows)]
         {
@@ -2579,6 +2641,9 @@ impl Output {
     }
 
     fn matches_exclusive_track(&self, spec: TrackSpec) -> bool {
+        if self.direct_dsd.is_some() || self.active_transport.is_raw_dsd() {
+            return false;
+        }
         let rate = spec.rate;
         let channels = spec.channels.max(1);
         if self.want_rate != rate || self.want_channels != channels || self.want_bits != spec.bits {
@@ -2595,6 +2660,96 @@ impl Output {
         #[cfg(not(windows))]
         {
             false
+        }
+    }
+
+    #[cfg(windows)]
+    fn open_direct_dsd(
+        &mut self,
+        tx: Sender<AudioCmd>,
+        status: &AudioStatus,
+        dsd_src: &stream::DsdDirectSource,
+        at: Duration,
+    ) -> Result<(), wasapi::DopOpenError> {
+        if self.remote_target().is_some() || !self.mode.is_exclusive() {
+            return Err(wasapi::DopOpenError::UnsupportedByDac(
+                "Direct DSD requires WASAPI Exclusive or ASIO output mode".into(),
+            ));
+        }
+        self.close();
+        self.device = None;
+        status.remote_gone();
+        let report = self.reporter(tx);
+        let dop_hz = dsd_src.bit_rate_hz / 16;
+
+        match self.mode {
+            OutputMode::WasapiExclusive => {
+                let dev_hint = self.idle_device_label();
+                let (stream, ctrl) = wasapi::open_dop_direct(
+                    card(&self.destination),
+                    &dev_hint,
+                    dsd_src.path.clone(),
+                    at,
+                    dop_hz,
+                    dsd_src.channels,
+                    report,
+                )?;
+                let dev_id = (!stream.info.device_id.is_empty()).then(|| stream.info.device_id.clone());
+                let dev_name = dev_id
+                    .as_deref()
+                    .and_then(|id| target(Some(id)).map(|d| cpal_device_name(&d)))
+                    .or_else(|| target(card(&self.destination)).map(|d| cpal_device_name(&d)))
+                    .unwrap_or(dev_hint);
+                let lat = stream.info.buffer_ms + stream.info.ring_ms;
+                self.active_device_name = dev_name;
+                self.active_rate = stream.info.rate;
+                self.active_channels = stream.info.channels;
+                self.active_format = format!("DoP v1.1 ({})", stream.info.format.label());
+                self.active_transport = AudioTransport::WasapiDop;
+                self.source_dsd_bit_rate = dsd_src.bit_rate_hz;
+                self.fallback_reason = None;
+                self.device = dev_id;
+                self.direct_dsd = Some(ctrl);
+                self.exclusive = Some(stream);
+                status.latency_ms.store(lat, Ordering::Relaxed);
+                self.sync_mode_flags(status);
+                Ok(())
+            }
+            OutputMode::Asio => {
+                let (stream, ctrl, is_native) = asio::open_dsd_direct(
+                    self.asio_device.as_deref(),
+                    dsd_src.path.clone(),
+                    at,
+                    dsd_src.bit_rate_hz,
+                    dsd_src.channels,
+                    report,
+                )?;
+                let lat = stream.info.latency_ms + stream.info.ring_ms;
+                self.active_device_name = stream.info.device_name.clone();
+                self.active_rate = stream.info.rate;
+                self.active_channels = stream.info.channels;
+                self.active_format = if is_native {
+                    "1-bit Native DSD".to_owned()
+                } else {
+                    format!("DoP v1.1 ({})", stream.info.format.label())
+                };
+                self.active_transport = if is_native {
+                    AudioTransport::AsioNativeDsd
+                } else {
+                    AudioTransport::AsioDop
+                };
+                self.source_dsd_bit_rate = dsd_src.bit_rate_hz;
+                self.fallback_reason = None;
+                self.device = Some(stream.info.device_id.clone());
+                self.direct_dsd = Some(ctrl);
+                self.asio = Some(stream);
+                status.latency_ms.store(lat, Ordering::Relaxed);
+                self.sync_mode_flags(status);
+                Ok(())
+            }
+            OutputMode::Shared => Err(wasapi::DopOpenError::UnsupportedByDac(
+                "Shared mixer cannot pass raw DSD".into(),
+            )),
         }
     }
 
@@ -3450,7 +3605,16 @@ fn run(
     let tempo_block_pad = |rate: u32| Duration::from_millis(30).max(Duration::from_secs_f64(1024.0 / rate.max(8_000) as f64));
     'commands: loop {
         // Poll while playing so the position stays fresh and the end is noticed; idle otherwise.
-        let timeout = if sleep_rise.is_some() { Duration::from_millis(10) } else if (current != 0 || !fading.is_empty()) && !player.is_paused() { Duration::from_millis(100) } else { Duration::from_secs(3600) };
+        let dsd_playing = output.direct_dsd.as_ref().is_some_and(|c| !c.paused.load(Ordering::Relaxed));
+        let timeout = if sleep_rise.is_some() {
+            Duration::from_millis(10)
+        } else if dsd_playing {
+            Duration::from_millis(50)
+        } else if (current != 0 || !fading.is_empty()) && !player.is_paused() {
+            Duration::from_millis(100)
+        } else {
+            Duration::from_secs(3600)
+        };
         #[cfg(target_os = "macos")]
         let timeout = if !player.is_paused() && shared.as_ref().is_some_and(|s| s.native.is_some()) {
             timeout.min(Duration::from_millis(25))
@@ -3471,11 +3635,77 @@ fn run(
                 idle_release = None;
                 clear_queued(&mut queued, &mut prepare_sent, true);
                 clear(&mut player, &output);
-                // A song asked for while paused plays. What was fading out under the paused
-                // one goes, rather than come back up.
                 pause_at = None;
                 if status.hushed.swap(false, Ordering::Relaxed) {
                     fading.clear();
+                }
+
+                // Direct Hardware DSD->DSD Path (zero rodio::mixer, zero f32, zero PCM crossing):
+                if let TrackDecoder::DsdDirect(dsd_src) = &decoder {
+                    fading.clear();
+                    #[cfg(windows)]
+                    {
+                        match output.open_direct_dsd(tx.clone(), &status, dsd_src, at) {
+                            Ok(()) => {
+                                if s.duration_ms > 0 {
+                                    status.duration_ms.store(s.duration_ms, Ordering::Relaxed);
+                                }
+                                length = status.duration();
+                                quiet_from = None;
+                                if let Some(old) = shared.replace(s.clone())
+                                    && !Arc::ptr_eq(&old, &s)
+                                {
+                                    old.cancel();
+                                }
+                                current = generation;
+                                output.seek_hold(false);
+                                seekable = true;
+                                ending_sent = false;
+                                prepare_sent = false;
+                                rewind = None;
+                                resume_after_seek = false;
+                                held_position = None;
+                                status.stream_ms.store(s.duration_ms, Ordering::Relaxed);
+                                status.started_gen.store(generation, Ordering::Release);
+                                status.set_position(at.as_millis() as u64);
+                                status.playing.store(true, Ordering::Relaxed);
+                                wake();
+                                continue 'commands;
+                            }
+                            Err(wasapi::DopOpenError::UnsupportedByDac(why)) => {
+                                log::info!("audio: DSD unsupported by active DAC ({why}); prompting user");
+                                output.close_local();
+                                output.sync_mode_flags(&status);
+                                current = 0;
+                                status.playing.store(false, Ordering::Relaxed);
+                                status.set_position(0);
+                                let _ = events.send(AudioEvent::DsdUnsupported { generation });
+                                wake();
+                                continue 'commands;
+                            }
+                            Err(wasapi::DopOpenError::Fatal(err)) => {
+                                output.close_local();
+                                output.sync_mode_flags(&status);
+                                current = 0;
+                                status.playing.store(false, Ordering::Relaxed);
+                                let _ = events.send(AudioEvent::Error(err));
+                                wake();
+                                continue 'commands;
+                            }
+                        }
+                    }
+                    #[cfg(not(windows))]
+                    {
+                        let _ = dsd_src;
+                        output.close_local();
+                        output.sync_mode_flags(&status);
+                        current = 0;
+                        status.playing.store(false, Ordering::Relaxed);
+                        status.set_position(0);
+                        let _ = events.send(AudioEvent::DsdUnsupported { generation });
+                        wake();
+                        continue 'commands;
+                    }
                 }
                 // Starting up again after being let go is the listener's doing, not the next
                 // song coming along: a speaker that failed gets another go.
@@ -3501,11 +3731,22 @@ fn run(
                         }
                     }
                 }
-                let prev_stream = output.has_local_stream();
+                let prev_stream = output.has_local_stream() && output.direct_dsd.is_none();
                 if !output.open_for_track(tx.clone(), &status, &mut player, &mut fading, track) {
                     let _ = events.send(AudioEvent::Error(tr!("audio-no-device").into()));
                     wake();
                 }
+                match &s.format {
+                    stream::Format::DsdPcm { bit_rate_hz, .. } => {
+                        output.active_transport = AudioTransport::DsdPcmFir;
+                        output.source_dsd_bit_rate = *bit_rate_hz;
+                    }
+                    _ => {
+                        output.active_transport = AudioTransport::Pcm;
+                        output.source_dsd_bit_rate = 0;
+                    }
+                }
+                output.sync_mode_flags(&status);
                 // Drop an interrupted track's buffered tail immediately when reusing the same stream.
                 if had_active_song && prev_stream && fading.iter().all(|f| f.player.empty()) {
                     output.flush();
@@ -3912,14 +4153,21 @@ fn run(
                 wake();
             }
             Ok(AudioCmd::Pause | AudioCmd::SleepExpired(_)) => {
+                if let Some(ctrl) = &output.direct_dsd {
+                    clear_queued(&mut queued, &mut prepare_sent, false);
+                    resume_after_seek = false;
+                    status.hushed.store(true, Ordering::Relaxed);
+                    ctrl.paused.store(true, Ordering::Release);
+                    pause_at = None;
+                    held_position = Some(Duration::from_millis(ctrl.position_ms.load(Ordering::Acquire)));
+                    status.playing.store(false, Ordering::Relaxed);
+                    output.sync_mode_flags(&status);
+                    wake();
+                    continue 'commands;
+                }
                 log::debug!("audio: pause at {:?}", song_pos(&song_ms));
-                // Cancel any unstarted or in-flight gapless track so pausing near the end
-                // can't start the next song; resuming re-stages it if still near the end.
                 clear_queued(&mut queued, &mut prepare_sent, false);
                 resume_after_seek = false;
-                // Fade out first; the players pause once it's done (below). Another pause
-                // meanwhile (the media controls' and the window's) doesn't put that off.
-                // With the fade off, it's over in a few ms.
                 status.hushed.store(true, Ordering::Relaxed);
                 if !player.is_paused() && pause_at.is_none() {
                     pause_fade_ms = if status.instant_pause.load(Ordering::Relaxed) {
@@ -3937,6 +4185,7 @@ fn run(
             // of piling a third song on. The upcoming boundary's crossfade is unrelated.
             Ok(AudioCmd::Handoff { natural })
                 if !status.bit_perfect()
+                    && output.direct_dsd.is_none()
                     && let Some(blend) = natural.or_else(|| {
                     let ms = status.skip_fade_ms.load(Ordering::Relaxed);
                     (ms > 0).then(|| Blend { ms, automix: status.automix.load(Ordering::Relaxed) })
@@ -3981,7 +4230,7 @@ fn run(
                 resume_after_seek = false;
                 held_position = None;
                 output.seek_hold(false);
-                if !status.bit_perfect() && matches!(cmd, AudioCmd::Handoff { .. }) {
+                if !status.bit_perfect() && output.direct_dsd.is_none() && matches!(cmd, AudioCmd::Handoff { .. }) {
                     // Skipping again mid-crossfade: everything playing goes, quickly enough
                     // to sound like a cut but without a click, and the next song comes in
                     // at full volume.
@@ -4038,6 +4287,20 @@ fn run(
                         log::debug!("audio: resume (generation {current})");
                         if current == 0 {
                             continue 'commands;
+                        }
+                        if let Some(ctrl) = &output.direct_dsd {
+                            if sleep_hush && sleep.is_none() {
+                                sleep_vol = 1.0;
+                            }
+                            sleep_hush = false;
+                            held_position = None;
+                            pause_at = None;
+                            status.hushed.store(false, Ordering::Relaxed);
+                            ctrl.paused.store(false, Ordering::Release);
+                            status.playing.store(true, Ordering::Relaxed);
+                            output.sync_mode_flags(&status);
+                            wake();
+                            break 'seek;
                         }
                         output.remote_retry = true;
                         // Headphones may have come back (or gone) while paused.
@@ -4130,6 +4393,21 @@ fn run(
                 // file's seek reads may hit blocks already dropped behind the reader, which
                 // waits the same way. A speaker can stop pulling while doing network I/O.
                 // Those seeks rebuild off-thread too.
+                if let Some(ctrl) = &output.direct_dsd {
+                    ctrl.request_seek(pos);
+                    rewind = None;
+                    pure_from = None;
+                    if std::mem::take(&mut resume_after_seek) && !status.hushed.load(Ordering::Relaxed) {
+                        ctrl.paused.store(false, Ordering::Release);
+                    }
+                    held_position = status.hushed.load(Ordering::Relaxed).then_some(pos);
+                    status.set_position(pos.as_millis() as u64);
+                    status.seek_revision.fetch_add(1, Ordering::Release);
+                    let _ = events.send(AudioEvent::Seeked { generation: current, at: pos });
+                    output.sync_mode_flags(&status);
+                    wake();
+                    continue 'commands;
+                }
                 let in_place = seekable && shared.as_ref().is_none_or(|s| (!s.feed && !s.windowed()) || s.is_complete());
                 if in_place && output.has_local_stream() && !output.seeking && player.try_seek(pos).is_ok() {
                     output.flush();
@@ -4511,16 +4789,20 @@ fn run(
             }
         }
         if current != 0 {
-            let pos = song_pos(&song_ms);
-            let reported = if player.is_paused() { held_position.or(rewind).unwrap_or(pos) } else { pos };
+            let (pos, is_paused_now) = match &output.direct_dsd {
+                Some(ctrl) => (
+                    Duration::from_millis(ctrl.position_ms.load(Ordering::Acquire)),
+                    ctrl.paused.load(Ordering::Relaxed),
+                ),
+                None => (song_pos(&song_ms), player.is_paused()),
+            };
+            let reported = if is_paused_now { held_position.or(rewind).unwrap_or(pos) } else { pos };
             status.set_position(reported.as_millis() as u64);
-            // Start the next song early, to crossfade into it. Not for songs barely
-            // longer than the fade, nor while a pause fades out (it'd start the next one
-            // playing). (The fade's in real time: more of the song when faster.)
             let automix = status.automix.load(Ordering::Relaxed);
             let blend = Blend { ms: mix_ms(&status, length, automix), automix };
             let crossfade = Duration::from_millis(blend.ms as u64).mul_f32(status.speed());
-            if !ending_sent
+            if output.direct_dsd.is_none()
+                && !ending_sent
                 && !crossfade.is_zero()
                 && !status.chain_next.load(Ordering::Relaxed)
                 && !status.hushed.load(Ordering::Relaxed)
@@ -4542,7 +4824,8 @@ fn run(
             // Stage the next song's decoder ahead of the end so it chains sample-accurately.
             // Not a podcast feed's file, for the same reason `Ending` isn't.
             let stage_before = GAPLESS_STAGE_BEFORE.mul_f32(status.speed());
-            if !prepare_sent
+            if output.direct_dsd.is_none()
+                && !prepare_sent
                 && queued.is_none()
                 && (crossfade.is_zero() || status.chain_next.load(Ordering::Relaxed))
                 && status.gapless.load(Ordering::Relaxed)
@@ -4560,7 +4843,7 @@ fn run(
             // Not once the next song chained behind it has started (the level and position
             // are still catching up to it), nor while a seek is on its way.
             let next_started = queued.as_ref().is_some_and(|q| q.phase.load(Ordering::Acquire) == STARTED);
-            if !status.skip_silence.load(Ordering::Relaxed) {
+            if !status.skip_silence.load(Ordering::Relaxed) || output.direct_dsd.is_some() {
                 quiet_from = None;
             } else if !status.hushed.load(Ordering::Relaxed)
                 && !next_started
@@ -4581,7 +4864,11 @@ fn run(
             }
             // Paused just before the end, the song's over only once it's played again:
             // the next one mustn't start playing.
-            if player.empty() && !status.hushed.load(Ordering::Relaxed) {
+            let track_finished = match &output.direct_dsd {
+                Some(ctrl) => ctrl.finished.load(Ordering::Acquire),
+                None => player.empty(),
+            };
+            if track_finished && !status.hushed.load(Ordering::Relaxed) {
                 clear_queued(&mut queued, &mut prepare_sent, true);
                 // A failed download ends the decoder early: that's not the song ending.
                 let event = match shared.as_ref().and_then(|s| s.failure()) {

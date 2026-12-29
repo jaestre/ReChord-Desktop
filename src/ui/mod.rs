@@ -268,6 +268,8 @@ pub enum Action {
     LocalOpenGroup { section: crate::rechord_phase1::LocalLibrarySection, group: String },
     ShowSongInfo(Track),
     LocalEditAlbumTags { group_label: String, track_ids: Vec<String> },
+    PlayNextMany(Vec<Track>),
+    EnqueueMany(Vec<Track>),
 }
 
 /// Edit playlist's picture, changed.
@@ -3186,6 +3188,18 @@ impl eframe::App for App {
         // opening over it closes it.
         if self.np_open {
             self.settings_open = false;
+        }
+        {
+            let live_out = self.audio.active_output();
+            let dac_key = format!(
+                "{}:{}:{}:{}",
+                self.output_mode.key(),
+                self.destination.key(),
+                self.asio_device.as_deref().unwrap_or(""),
+                live_out.device_name
+            );
+            crate::local::set_active_dac_key(&dac_key);
+            crate::local::set_dsd_mode_pref(self.rechord.dsd_mode, live_out.sample_rate);
         }
         // Immediately release WASAPI Exclusive -> WASAPI Shared when idle / paused if enabled in Settings!
         if self.output_mode == crate::audio::OutputMode::WasapiExclusive && self.rechord.wasapi_auto_shared_idle {

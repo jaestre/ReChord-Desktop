@@ -54,6 +54,7 @@ pub struct FidelityInputs {
     pub output_bits: Option<u32>,
     pub is_dsd: bool,
     pub dsd_mode: DsdPlaybackMode,
+    pub transport: crate::audio::AudioTransport,
     pub eq_active: bool,
     pub peq_active: bool,
     pub normalize_active: bool,
@@ -124,11 +125,11 @@ pub fn assess(inputs: &FidelityInputs) -> FidelityAssessment {
     let mut deductions: Vec<FidelityDeduction> = Vec::new();
     let mut active_effects: Vec<String> = Vec::new();
 
-    let exclusive_path = inputs.output_mode.is_exclusive() && !inputs.remote && inputs.fallback_reason.is_none();
-    let dsp_bypassed = exclusive_path && inputs.bit_perfect_active;
+    let raw_dsd_active = inputs.transport.is_raw_dsd();
+    let exclusive_path = (inputs.output_mode.is_exclusive() || raw_dsd_active) && !inputs.remote && inputs.fallback_reason.is_none();
+    let dsp_bypassed = raw_dsd_active || (exclusive_path && inputs.bit_perfect_active);
     let is_bt = !exclusive_path && is_bluetooth_device(&inputs.device_name);
     let is_usb_dac = is_usb_or_hires_dac(&inputs.device_name);
-    let raw_dsd_active = inputs.is_dsd && exclusive_path && dsp_bypassed && inputs.dsd_mode == DsdPlaybackMode::NativeDoP;
 
     if is_bt {
         deductions.push(FidelityDeduction {
@@ -202,16 +203,20 @@ pub fn assess(inputs: &FidelityInputs) -> FidelityAssessment {
     let score = 100u32.saturating_sub(total_deduct);
 
     let verified_bit_perfect = exclusive_path
-        && inputs.bit_perfect_requested
-        && inputs.bit_perfect_active
+        && (raw_dsd_active || inputs.bit_perfect_requested)
+        && (raw_dsd_active || inputs.bit_perfect_active)
         && inputs.bit_perfect_block.is_none()
         && deductions.is_empty();
 
     let bt_only = is_bt && deductions.len() == 1;
 
     let (tier, grade, badge, detail) = if verified_bit_perfect {
-        let b = if raw_dsd_active {
-            "USB DoP".to_owned()
+        let b = if inputs.transport == crate::audio::AudioTransport::AsioNativeDsd {
+            "ASIO Native DSD".to_owned()
+        } else if inputs.transport == crate::audio::AudioTransport::AsioDop {
+            "ASIO DoP v1.1".to_owned()
+        } else if raw_dsd_active {
+            "WASAPI DoP v1.1".to_owned()
         } else if inputs.output_mode == OutputMode::Asio {
             "ASIO Direct".to_owned()
         } else if is_usb_dac {
@@ -267,10 +272,17 @@ pub fn assess(inputs: &FidelityInputs) -> FidelityAssessment {
         };
         (FidelityRingTier::Blue, "Direct Output", b, d)
     } else {
-        let d = if inputs.device_name.is_empty() {
-            "Handled by Windows · Matched format".to_owned()
+        let os_mixer = if cfg!(target_os = "macos") {
+            "CoreAudio"
+        } else if cfg!(target_os = "linux") {
+            "System Audio"
         } else {
-            format!("Handled by Windows · {}", inputs.device_name)
+            "Windows"
+        };
+        let d = if inputs.device_name.is_empty() {
+            format!("Handled by {os_mixer} · Matched format")
+        } else {
+            format!("Handled by {os_mixer} · {}", inputs.device_name)
         };
         (FidelityRingTier::White, "Original Quality", "Standard Output".to_owned(), d)
     };
@@ -307,7 +319,8 @@ mod tests {
             source_bits: Some(24),
             output_bits: Some(24),
             is_dsd: false,
-            dsd_mode: DsdPlaybackMode::PcmFir,
+            dsd_mode: DsdPlaybackMode::NativeDoP,
+            transport: crate::audio::AudioTransport::Pcm,
             eq_active: false,
             peq_active: false,
             normalize_active: false,
@@ -362,5 +375,23 @@ mod tests {
         assert_eq!(a.score, 100);
         assert_eq!(a.tier, FidelityRingTier::White);
         assert_eq!(a.grade, "Original Quality");
+    }
+
+    #[test]
+    fn dsd_ui_toggle_alone_never_fakes_bit_perfect_when_converted_to_pcm() {
+        let mut inp = base_inputs();
+        inp.is_dsd = true;
+        inp.dsd_mode = DsdPlaybackMode::NativeDoP;
+        inp.transport = crate::audio::AudioTransport::DsdPcmFir;
+        let a = assess(&inp);
+        assert_eq!(a.score, 94);
+        assert_eq!(a.tier, FidelityRingTier::Amber);
+        assert_eq!(a.badge, "Converted");
+
+        inp.transport = crate::audio::AudioTransport::WasapiDop;
+        let dop = assess(&inp);
+        assert_eq!(dop.score, 100);
+        assert_eq!(dop.tier, FidelityRingTier::Mint);
+        assert_eq!(dop.badge, "WASAPI DoP v1.1");
     }
 }

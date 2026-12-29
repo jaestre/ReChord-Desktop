@@ -6000,21 +6000,23 @@ fn settings_player_faces(app: &mut App, ui: &mut Ui) {
 
 fn settings_dsd_playback(app: &mut App, ui: &mut Ui) {
     settings_section(ui, "DSD Playback", None, Some("Native DSD64–DSD1024 (.dsf / .dff) playback through ReChord's Shared, WASAPI Exclusive, and ASIO Bit-Perfect pipeline."), |ui| {
-            setting_row_wide(ui, "DSD mode", Some("Native DoP v1.1 on bit-perfect Exclusive/ASIO USB DACs or high-precision FIR DSD→PCM decimation."), 280.0, |ui| {
+            setting_row_wide(ui, "DSD mode", Some("Direct DSD→DSD (WASAPI Exclusive DoP v1.1 / ASIO Native DSD) prompts before converting if a DAC lacks DSD support."), 280.0, |ui| {
                 if pill(ui, "Native DoP", None, app.rechord.dsd_mode == crate::rechord_phase3::DsdPlaybackMode::NativeDoP).clicked() {
                     app.rechord.dsd_mode = crate::rechord_phase3::DsdPlaybackMode::NativeDoP;
+                    crate::local::set_dsd_mode_pref(app.rechord.dsd_mode, 0);
                 }
                 ui.add_space(4.0);
                 if pill(ui, "DSD→PCM (FIR)", None, app.rechord.dsd_mode == crate::rechord_phase3::DsdPlaybackMode::PcmFir).clicked() {
                     app.rechord.dsd_mode = crate::rechord_phase3::DsdPlaybackMode::PcmFir;
+                    crate::local::set_dsd_mode_pref(app.rechord.dsd_mode, 0);
                 }
             });
             divider(ui);
-            setting_row_wide(ui, "DSD→PCM Low-Pass Filter", Some("Ultrasonic noise cutoff (30 kHz recommended for most DACs)."), 370.0, |ui| {
+            setting_row_wide(ui, "DSD→PCM Low-Pass Filter", Some("Ultrasonic noise cutoff used only when PCM fallback decoding is active."), 370.0, |ui| {
                 for khz in [50u32, 40, 30, 24] {
                     if pill(ui, &format!("{khz} kHz"), None, app.rechord.dsd_lpf_khz == khz).clicked() {
                         app.rechord.dsd_lpf_khz = khz;
-                        let cutoff = if khz >= 40 { crate::audio::dsd::DsdLowPassCutoff::Hz50k } else { crate::audio::dsd::DsdLowPassCutoff::Hz30k };
+                        let cutoff = crate::audio::dsd::DsdLowPassCutoff::from_khz(khz);
                         let gain = match app.rechord.dsd_gain_db { 0 => crate::audio::dsd::DsdGainDb::Db0, 3 => crate::audio::dsd::DsdGainDb::Db3, _ => crate::audio::dsd::DsdGainDb::Db6 };
                         crate::local::set_dsd_prefs(cutoff, gain);
                     }
@@ -6022,11 +6024,11 @@ fn settings_dsd_playback(app: &mut App, ui: &mut Ui) {
                 }
             });
             divider(ui);
-            setting_row_wide(ui, "DSD→PCM Gain", Some("Headroom boost for DSD tracks (SACD is typically recorded 6 dB lower than PCM)."), 270.0, |ui| {
+            setting_row_wide(ui, "DSD→PCM Gain", Some("Headroom boost used only when PCM fallback decoding is active."), 270.0, |ui| {
                 for db in [6i32, 3, 0] {
                     if pill(ui, &format!("+{db} dB"), None, app.rechord.dsd_gain_db == db).clicked() {
                         app.rechord.dsd_gain_db = db;
-                        let cutoff = if app.rechord.dsd_lpf_khz >= 40 { crate::audio::dsd::DsdLowPassCutoff::Hz50k } else { crate::audio::dsd::DsdLowPassCutoff::Hz30k };
+                        let cutoff = crate::audio::dsd::DsdLowPassCutoff::from_khz(app.rechord.dsd_lpf_khz);
                         let gain = match db { 0 => crate::audio::dsd::DsdGainDb::Db0, 3 => crate::audio::dsd::DsdGainDb::Db3, _ => crate::audio::dsd::DsdGainDb::Db6 };
                         crate::local::set_dsd_prefs(cutoff, gain);
                     }
@@ -6059,13 +6061,13 @@ fn settings_queue_autofill(app: &mut App, ui: &mut Ui) {
 }
 
 fn settings_bundled_tools(app: &mut App, ui: &mut Ui) {
-    settings_section(ui, "Bundled Tools", None, Some("Portable ZIP and Windows Installer ship FFmpeg & FFprobe in bin\\ for 24-bit FLAC downloads and 15-second Share Clips — no manual PATH setup required."), |ui| {
+    settings_section(ui, "Bundled Tools", None, Some("Portable builds detect FFmpeg, FFprobe, and yt-dlp placed directly beside ReChord (or in bin/ or PATH) for 24-bit FLAC downloads and 15-second Share Clips."), |ui| {
             for (name, bin) in [("FFmpeg", "ffmpeg"), ("FFprobe", "ffprobe"), ("yt-dlp", "yt-dlp")] {
                 let found = crate::rechord_phase1::resolve_bundled_tool(bin, app.backend.data_dir());
                 let desc = found
                     .as_ref()
                     .map(|p| format!("Ready · {}", p.display()))
-                    .unwrap_or_else(|| "Not found in bin\\ or PATH".to_owned());
+                    .unwrap_or_else(|| "Not found beside app, in bin/, or PATH".to_owned());
                 setting_row(ui, name, Some(&desc), |ui| {
                     let lbl = if found.is_some() { "Ready" } else { "Missing" };
                     ui.label(RichText::new(lbl).color(if found.is_some() { Color32::from_rgb(76, 214, 134) } else { Color32::from_rgb(245, 178, 72) }));

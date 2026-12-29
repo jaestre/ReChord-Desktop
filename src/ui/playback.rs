@@ -745,6 +745,15 @@ impl App {
         // Noted again once it's playing: one that fails to start has got nowhere.
         self.left_from = None;
         let Some(track) = self.current().cloned() else { return };
+        if crate::local::is_dsd_declined(&track.id) {
+            return;
+        }
+        self.rechord.dsd_prompt_from_advance = !picked;
+        // Restore WASAPI Exclusive synchronously BEFORE dispatching playback so track start never races in Shared mode!
+        if self.output_mode == crate::audio::OutputMode::WasapiExclusive && self.rechord.wasapi_idle_released {
+            self.audio.set_output_mode(crate::audio::OutputMode::WasapiExclusive, None);
+            self.rechord.wasapi_idle_released = false;
+        }
         if report && crate::local::is_local(&track.id) {
             crate::local::record_play(&track.id);
         }
@@ -872,8 +881,16 @@ impl App {
         // While a phone shows, its own autoplay — a setting that follows to it
         // — keeps its queue going, and the one here is its mirror, not one to grow.
         if self.autoplay && !self.radio_pending && !self.jam.follows() && self.steered().is_none() && self.queue.fill.is_none() && self.queue.at_end() {
-            if matches!(self.rechord.queue_autofill, crate::rechord_phase3::QueueAutofillSource::LocalLibrary) {
-                let local_tracks = crate::local::tracks();
+            let use_local_pick = match self.rechord.queue_autofill {
+                crate::rechord_phase3::QueueAutofillSource::LocalLibrary => true,
+                crate::rechord_phase3::QueueAutofillSource::Mixed => self.queue.tracks.len().is_multiple_of(2),
+                crate::rechord_phase3::QueueAutofillSource::Streaming => false,
+            };
+            if use_local_pick {
+                let local_tracks: Vec<Track> = crate::local::tracks()
+                    .into_iter()
+                    .filter(|t| !crate::local::is_dsd_declined(&t.id))
+                    .collect();
                 if !local_tracks.is_empty() {
                     let ids: Vec<String> = local_tracks.iter().map(|t| t.id.clone()).collect();
                     let recent: Vec<String> = self.queue.tracks.iter().map(|t| t.id.clone()).collect();
@@ -1351,7 +1368,20 @@ impl App {
         if self.jam.locked() {
             return self.toast("Only the host can change the party");
         }
-        if !self.queue.advance() {
+        let max_tries = self.queue.tracks.len().max(1);
+        let mut found_playable = false;
+        for _ in 0..max_tries {
+            if !self.queue.advance() {
+                return;
+            }
+            if !self.current().is_some_and(|t| crate::local::is_dsd_declined(&t.id)) {
+                found_playable = true;
+                break;
+            }
+        }
+        if !found_playable {
+            self.audio.send(AudioCmd::Stop);
+            self.buffering = false;
             return;
         }
         self.play_current();

@@ -3243,6 +3243,9 @@ impl Backend {
         if let Some(shared) = tokio::task::spawn_blocking(move || crate::downloads::open(&id).or_else(|| crate::local::open(&id))).await? {
             return Ok((Found::Saved(shared), None));
         }
+        if crate::local::is_local(video_id) {
+            anyhow::bail!("Local audio file could not be opened or decoded");
+        }
         if crate::rechord_addons::is_addon_id(video_id) {
             let strict = crate::rechord_addons::is_strict_lossless();
             if let Some(shared) = crate::rechord_addons::open_addon_stream(&self.http(), &self.data_dir, video_id, track, strict).await? {

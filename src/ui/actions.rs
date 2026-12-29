@@ -85,6 +85,15 @@ impl App {
                 }
             }
             Action::Play(tracks, i) => {
+                if tracks.get(i).is_some_and(|t| crate::local::is_dsd_declined(&t.id)) {
+                    if let Some(next_ok) = (i + 1..tracks.len())
+                        .chain(0..i)
+                        .find(|&k| !crate::local::is_dsd_declined(&tracks[k].id))
+                    {
+                        self.apply(Action::Play(tracks, next_ok));
+                    }
+                    return;
+                }
                 // All of a playlist that's still coming in, in order or shuffled:
                 // the rest follows — here, or onto the phone as it lands.
                 let fill = self.page_list().filter(|id| self.receiving(id)).and_then(|id| {
@@ -626,6 +635,50 @@ impl App {
             }
             Action::ShowSongInfo(t) => {
                 self.rechord.song_info_modal = Some(t);
+            }
+            Action::PlayNextMany(tracks) => {
+                let valid: Vec<Track> = tracks
+                    .into_iter()
+                    .filter(|t| !self.explicit_hidden(t) && !crate::local::is_dsd_declined(&t.id))
+                    .collect();
+                if valid.is_empty() {
+                    return;
+                }
+                let n = valid.len();
+                let mut started = false;
+                for tr in valid.into_iter().rev() {
+                    if self.queue.play_next(tr) {
+                        started = true;
+                    }
+                }
+                self.toast(if n == 1 { tr!("status-playing-next").to_owned() } else { format!("Playing {n} tracks next.") });
+                if started {
+                    self.play_current();
+                } else {
+                    self.prefetch_next();
+                }
+            }
+            Action::EnqueueMany(tracks) => {
+                let valid: Vec<Track> = tracks
+                    .into_iter()
+                    .filter(|t| !self.explicit_hidden(t) && !crate::local::is_dsd_declined(&t.id))
+                    .collect();
+                if valid.is_empty() {
+                    return;
+                }
+                let n = valid.len();
+                let mut started = false;
+                for tr in valid {
+                    if self.queue.enqueue(tr) {
+                        started = true;
+                    }
+                }
+                self.toast(if n == 1 { tr!("status-added-queue").to_owned() } else { format!("Added {n} tracks to queue.") });
+                if started {
+                    self.play_current();
+                } else {
+                    self.prefetch_next();
+                }
             }
             Action::LocalEditAlbumTags { group_label, track_ids } => {
                 let first = track_ids.first().and_then(|id| crate::local::meta_for(id));

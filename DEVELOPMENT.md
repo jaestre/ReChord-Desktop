@@ -167,6 +167,7 @@ elease, .rustc_info.json, CACHEDIR.TAG.
 | 14 | `RECHORD_WAVE15_NOTES.md` | ReChord Desktop v4.0.0 — Wave 15 Verified Release |
 | 15 | `RECHORD_WAVE16_NOTES.md` | ReChord Desktop v4.0.0 — Wave 16 Verified Release |
 | 16 | `RECHORD_v1.20.17_NOTES.md` | ReChord Desktop v1.20.17 Verified Release |
+| DSD | `tests/fixtures/dsd/README.md` | Default DSD test file: `2.Gone With The Wind Piano Arrange ver.dff` (Drive ID `1I-T19WjjfafeaQzQGQpFFoLh9PvRYbwi`) |
 
 ### Drop 1 — ReChord Desktop v4.0.0 — Drop 1 (Compile-Clean Core, Local Library, DSD & Recap)
 
@@ -604,14 +605,24 @@ Built on top of your latest `ReChord-Desktop-main.zip` (`45,379,285` bytes), ado
 
 **Build / result (end task):** `cargo build --release --locked` succeeded (9m 18s, `bitchord v1.20.19`). Produced `ReChord-PC-v1.20.19.exe` (72,557,056 B, SHA-256 `5c2b94c803b370dca3faf11dd66be4dab6544ca38b46111e6578dcfa3c18e146`), byte-identical to `target/release/bitchord.exe`. `target/debug`/`target/tmp` absent (no prune needed); `target/release` kept. No EXEs staged. `.gitignore` extended with `ReChord-Portable-*` so untracked portable staging/ZIP artifacts are not committed.
 
-### v1.20.20 merge - Version Bump (1.20.20)
+### DSD — Default Test Fixture (Permanent Index Entry)
 
-*Source: `ReChord-Desktop-main` delta (no separate wave/drop notes file); merged by copying the sub's changed files and deleting the subfolder.*
+- **File:** `2.Gone With The Wind Piano Arrange ver.dff`
+- **Canonical repo path:** `tests/fixtures/dsd/2.Gone With The Wind Piano Arrange ver.dff` (`tests/fixtures/dsd/README.md`, `tests/fixtures/dsd/manifest.json`)
+- **Google Drive source:** https://drive.google.com/file/d/1I-T19WjjfafeaQzQGQpFFoLh9PvRYbwi/view?usp=drive_link
+- **Policy:** Always use this file as the default DSD test fixture across all sandboxes and app updates (`RECHORD_TEST_DSD="tests/fixtures/dsd/2.Gone With The Wind Piano Arrange ver.dff" cargo test --locked -- --ignored dsd_default_fixture --nocapture`).
 
-1. **Version bump to `1.20.20` (`Cargo.toml`, `Cargo.lock`, `installer/bitchord.iss`, `macos/bundle.sh`):**
-   - `Cargo.toml` and root `Cargo.lock` package version -> `1.20.20`.
-   - Inno Setup `AppVersion` -> `1.20.20`; macOS bundle usage comment header -> `1.20.20`.
-   - All other files in the sub were content-identical to the repo (differing only in line endings), so no source/feature changes were needed; the `AGENT_PROMPT.txt` / `AGENT_TASK_v1.20.20.md` task-spec files left in the repo root are kept local and ignored by `.gitignore`.
+### v1.20.20 Re-Cut — True Hardware DSD→DSD (WASAPI DoP v1.1 & ASIO DSD), Unsupported-DAC Prompt & Audit Sweep
 
-**Build / result (end task):** `cargo build --release --locked` succeeded (9m 01s, `bitchord v1.20.20`). Produced `ReChord-PC-v1.20.20.exe` (72,557,056 B, SHA-256 `98eaea94956435b66fa5dc8fbe631670d77113b84021ad8068e1185ee9d64d47`), byte-identical to `target/release/bitchord.exe`. `target/debug`/`target/tmp` absent (no prune needed); `target/release` kept. No EXEs staged.
+1. **Direct Hardware DSD→DSD & Strict PCM→PCM (`src/audio/wasapi.rs`, `src/audio/asio.rs`, `src/audio/dsd.rs`, `src/audio.rs`):**
+   - Added lock-free `DopByteRing` + `wasapi::open_dop_direct` streaming raw DoP v1.1 (`0x05`/`0xFA` markers + `0x69` silence guard) in exact 24-bit integer containers (`I24In32`/`I32`/`I24`) straight to `IAudioRenderClient`, bypassing `rodio::mixer`, `f32`, volume scaling, EQ/DSP, and sample-rate fallback.
+   - Added `asio::open_dsd_direct` (`kASIODSDFormat` + `ASIOSTDSDInt8LSB1/MSB1/NER8` and 24-bit ASIO DoP fallback) and explicit `K_ASIO_PCM_FORMAT` reset on all PCM opens.
+   - Removed silent default-speaker hijacking in `wasapi::open_client` when a specific USB DAC/DAP is picked.
+2. **Unsupported-DAC Modal & Universal Per-DAC Grey-Out (`src/local.rs`, `src/ui/*`):**
+   - Prompts `"DSD playback is unsupported by the active DAC. Would you like to use PCM decoding for this file instead?"` before any PCM decimation runs.
+   - `Yes` approves the track on the active DAC and streams on-demand via `DsdPcmSource` (~64 KB RAM, all four `24/30/40/50 kHz` FIR cutoffs). `No` closes the prompt, greys out the track across all views, and auto-skips it in queue progression (automatically un-greying when switching DACs).
+3. **DSF/DFF Parser, Backend & Telemetry Fixes (`src/audio/dsd.rs`, `src/backend.rs`, `src/rechord_fidelity.rs`, `src/ui/rechord_ui.rs`):**
+   - Fixed Sony DSF 4-byte `fmt_body` offset bug (`sample_count` `[24..32]`, `block_size` `[32..36]`, `bits_per_sample` `[20..24]`), DSDIFF `frm_end` + post-`FRM8` ID3v2 tags, failed `local:` YouTube fallthrough, `wasapi_auto_shared_idle` startup race, `QueueAutofillSource::Mixed`, batch group queue toasts, and honest `AudioTransport` fidelity telemetry.
+
+**Merge / build / result (document development + end task):** Adopted the `ReChord-Desktop-main` v1.20.20 re-cut wholesale (29 changed files + `tests/fixtures/dsd/README.md` and `manifest.json`), deleted the subfolder, and integrated its `DEVELOPMENT.md` notes (DSD default test fixture index + v1.20.20 re-cut summary) as the canonical indexed record. `cargo build --release --locked` succeeded (9m 26s, `bitchord v1.20.20`). Produced `ReChord-PC-v1.20.20.exe` (72,755,200 B, SHA-256 `c9bebbfdb423d7913f9748abe57b7bfa9d47099655c0200956fa3d9989f5c8fb`), byte-identical to `target/release/bitchord.exe`, replacing the earlier version-bump-only v1.20.20 build. `target/debug`/`target/tmp` absent (no prune needed); `target/release` kept. No EXEs or binary `.dff` fixture staged.
 <!-- DOCDEV:WAVE_NOTES_INDEX_END -->

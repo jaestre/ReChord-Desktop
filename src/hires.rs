@@ -1465,6 +1465,7 @@ fn codec_name(codec: &str, format: &Format) -> String {
         Format::Pcm { .. } => "PCM",
         Format::PcmF32 { .. } => "PCM",
         Format::DashFlac { .. } => "FLAC",
+        Format::DsdDirect { container, .. } | Format::DsdPcm { container, .. } => container.label(),
         Format::File { hint, .. } => match *hint {
             "flac" => "FLAC",
             "wav" => "WAV",

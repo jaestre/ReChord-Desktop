@@ -1721,10 +1721,18 @@ pub fn track_row(ui: &mut Ui, t: &Track, o: &RowOpts, acts: &mut Vec<Action>) ->
     if !ui.is_rect_visible(rect) {
         return base;
     }
+    let dsd_declined = crate::local::is_dsd_declined(&t.id);
     // Picking: the cover (left 54 px) plays, the rest of the row picks.
     let hit_left = if o.pick && o.number.is_none() { rect.left() + 54.0 } else { rect.left() };
     let hit_rect = Rect::from_min_max(pos2(hit_left, rect.top()), pos2(rect.right() - 42.0, rect.bottom()));
-    let resp = named(ui.interact(hit_rect, base.id.with("play"), Sense::click()), &song_name(&t.title, t.explicit)).on_hover_cursor(egui::CursorIcon::PointingHand);
+    let resp = if dsd_declined {
+        named(ui.interact(hit_rect, base.id.with("play-declined"), Sense::hover()), &song_name(&t.title, t.explicit))
+            .on_hover_cursor(egui::CursorIcon::NotAllowed)
+            .on_hover_text("DSD playback is unsupported by the active DAC (PCM fallback declined).")
+    } else {
+        named(ui.interact(hit_rect, base.id.with("play"), Sense::click()), &song_name(&t.title, t.explicit))
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
+    };
     // Not while something's being dragged over it: only the drop place should show.
     let h = theme::anim_bool(ui.ctx(), base.id.with("h"), pointer_on(&base) && ui.ctx().dragged_id().is_none(), 0.15);
     if h > 0.0 || o.current {
@@ -1878,6 +1886,11 @@ pub fn track_row(ui: &mut Ui, t: &Track, o: &RowOpts, acts: &mut Vec<Action>) ->
         && !(o.hide_duration_hover && pointer_on(&base))
     {
         ui.painter().text(pos2(right, cy), Align2::RIGHT_CENTER, super::fmt_time(d), theme::regular(13.0), theme::text_dim());
+    }
+    if dsd_declined {
+        // Dim the row body cleanly while leaving the options menu reachable.
+        let dim_rect = Rect::from_min_max(rect.min, pos2(rect.right() - 36.0, rect.bottom()));
+        ui.painter().rect_filled(dim_rect, 8.0, theme::shade(0.55));
     }
     let more_rect = Rect::from_center_size(pos2(rect.right() - 20.0, cy), Vec2::splat(30.0));
     let more = more_button(ui, more_rect, base.id.with("more"), "Song options");

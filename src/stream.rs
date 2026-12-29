@@ -111,6 +111,21 @@ pub enum Format {
     /// 24-bit source samples to 16 bits.
     PcmF32 { rate: u32, channels: u16 },
     DashFlac { init: Bytes, rate: u32 },
+    DsdDirect {
+        path: std::path::PathBuf,
+        bit_rate_hz: u32,
+        channels: u16,
+        container: crate::audio::dsd::DsdContainer,
+    },
+    DsdPcm {
+        path: std::path::PathBuf,
+        bit_rate_hz: u32,
+        preferred_pcm_hz: u32,
+        channels: u16,
+        container: crate::audio::dsd::DsdContainer,
+        cutoff: crate::audio::dsd::DsdLowPassCutoff,
+        gain: crate::audio::dsd::DsdGainDb,
+    },
 }
 
 impl Format {
@@ -1190,6 +1205,23 @@ pub fn decoder(shared: Arc<Shared>, seekable: bool) -> anyhow::Result<TrackDecod
         }
         Format::Pcm { rate, channels } => Ok(TrackDecoder::Pcm(PcmSource::new(shared, rate, channels))),
         Format::PcmF32 { rate, channels } => Ok(TrackDecoder::PcmF32(PcmF32Source::new(shared, rate, channels))),
+        Format::DsdDirect { ref path, bit_rate_hz, channels, container } => {
+            if !path.is_file() {
+                anyhow::bail!("DSD file not found: {}", path.display());
+            }
+            Ok(TrackDecoder::DsdDirect(DsdDirectSource {
+                path: path.clone(),
+                bit_rate_hz,
+                channels,
+                container,
+                duration: (shared.duration_ms > 0).then(|| Duration::from_millis(shared.duration_ms)),
+            }))
+        }
+        Format::DsdPcm { ref path, preferred_pcm_hz, cutoff, gain, .. } => {
+            let src = crate::audio::dsd::DsdPcmSource::open(path, preferred_pcm_hz, cutoff, gain)
+                .map_err(|e| anyhow::anyhow!(e))?;
+            Ok(TrackDecoder::DsdPcm(Box::new(src)))
+        }
         Format::Aac => {
             let mut reader = StreamReader::new(shared.clone());
             // Symphonia's ISO-MP4 demuxer ignores the `elst` edit list, leaving ~36 ms of leading
@@ -1488,8 +1520,26 @@ impl Stats {
                 Format::Pcm { .. } => "PCM".to_owned(),
                 Format::PcmF32 { .. } => "PCM".to_owned(),
                 Format::DashFlac { .. } => "FLAC".to_owned(),
+                Format::DsdDirect { container, bit_rate_hz, .. } | Format::DsdPcm { container, bit_rate_hz, .. } => {
+                    match crate::audio::dsd::DsdRate::from_bit_rate(*bit_rate_hz) {
+                        Some(r) => format!("{} ({})", container.label(), r.label()),
+                        None => container.label().to_owned(),
+                    }
+                }
             },
         };
+        if let Format::DsdDirect { bit_rate_hz, channels: dsd_ch, .. }
+        | Format::DsdPcm { bit_rate_hz, channels: dsd_ch, .. } = format
+        {
+            let kbps = ((*bit_rate_hz as u64) * (*dsd_ch as u64) / 1000) as u32;
+            return Self {
+                codec,
+                bit_depth: Some(1),
+                sample_rate: *bit_rate_hz,
+                channels: *dsd_ch,
+                bitrate_kbps: (kbps > 0).then_some(kbps),
+            };
+        }
         let bit_depth = info.and_then(|i| i.bit_depth);
         let measured_size = info.map_or(size, |i| i.size);
         let measured = (duration_ms > 0 && measured_size != crate::hires::UNKNOWN_SIZE)
@@ -1520,6 +1570,17 @@ pub enum TrackDecoder {
     Hls(Box<crate::hls::HlsSource>),
     /// AAC in an MP4 (YouTube's, uploads, downloads, JioSaavn's), trimmed to its edit list.
     Aac(Mp4Trim<rodio::Decoder<StreamReader>>),
+    DsdDirect(DsdDirectSource),
+    DsdPcm(Box<crate::audio::dsd::DsdPcmSource>),
+}
+
+#[derive(Clone, Debug)]
+pub struct DsdDirectSource {
+    pub path: std::path::PathBuf,
+    pub bit_rate_hz: u32,
+    pub channels: u16,
+    pub container: crate::audio::dsd::DsdContainer,
+    pub duration: Option<Duration>,
 }
 
 impl TrackDecoder {
@@ -1548,6 +1609,18 @@ impl TrackDecoder {
                     bit_depth: info.and_then(|i| i.bit_depth),
                 }
             }
+            Format::DsdDirect { .. } => SourceSpec {
+                lossless: true,
+                atmos: false,
+                downmixed: false,
+                bit_depth: Some(24),
+            },
+            Format::DsdPcm { .. } => SourceSpec {
+                lossless: true,
+                atmos: false,
+                downmixed: true,
+                bit_depth: Some(24),
+            },
             Format::DashFlac { .. } => {
                 // The manifest's sample rate is often a guessed fallback, and the decoded
                 // frames carry the true rate anyway, so only a channel conversion says
@@ -1617,6 +1690,8 @@ impl Iterator for TrackDecoder {
             Self::DashFlac(d) => d.next(),
             Self::Hls(d) => d.next(),
             Self::Aac(d) => d.next(),
+            Self::DsdDirect(_) => None,
+            Self::DsdPcm(d) => d.next(),
         }
     }
 }
@@ -1631,6 +1706,8 @@ impl rodio::Source for TrackDecoder {
             Self::DashFlac(d) => d.current_span_len(),
             Self::Hls(d) => d.current_span_len(),
             Self::Aac(d) => d.current_span_len(),
+            Self::DsdDirect(_) => None,
+            Self::DsdPcm(d) => d.current_span_len(),
         }
     }
     fn channels(&self) -> rodio::ChannelCount {
@@ -1642,6 +1719,8 @@ impl rodio::Source for TrackDecoder {
             Self::DashFlac(d) => d.channels(),
             Self::Hls(d) => d.channels(),
             Self::Aac(d) => d.channels(),
+            Self::DsdDirect(d) => std::num::NonZeroU16::new(d.channels.max(1)).unwrap_or(std::num::NonZeroU16::MIN),
+            Self::DsdPcm(d) => d.channels(),
         }
     }
     fn sample_rate(&self) -> rodio::SampleRate {
@@ -1653,6 +1732,8 @@ impl rodio::Source for TrackDecoder {
             Self::DashFlac(d) => d.sample_rate(),
             Self::Hls(d) => d.sample_rate(),
             Self::Aac(d) => d.sample_rate(),
+            Self::DsdDirect(d) => std::num::NonZeroU32::new((d.bit_rate_hz / 16).max(1)).unwrap_or(std::num::NonZeroU32::MIN),
+            Self::DsdPcm(d) => d.sample_rate(),
         }
     }
     fn total_duration(&self) -> Option<Duration> {
@@ -1664,6 +1745,8 @@ impl rodio::Source for TrackDecoder {
             Self::DashFlac(d) => d.total_duration(),
             Self::Hls(d) => d.total_duration(),
             Self::Aac(d) => d.total_duration(),
+            Self::DsdDirect(d) => d.duration,
+            Self::DsdPcm(d) => d.total_duration(),
         }
     }
     fn try_seek(&mut self, pos: Duration) -> Result<(), rodio::source::SeekError> {
@@ -1675,6 +1758,8 @@ impl rodio::Source for TrackDecoder {
             Self::DashFlac(d) => d.try_seek(pos),
             Self::Hls(d) => d.try_seek(pos),
             Self::Aac(d) => d.try_seek(pos),
+            Self::DsdDirect(_) => Ok(()),
+            Self::DsdPcm(d) => d.try_seek(pos),
         }
     }
 }

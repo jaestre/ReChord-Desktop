@@ -171,6 +171,15 @@ impl App {
                 AudioEvent::GaplessAdvanced { generation, metadata } => self.on_gapless_advanced(generation, *metadata),
                 AudioEvent::Interrupted { generation, at, failure } if generation == self.generation => self.recover(at, failure),
                 AudioEvent::Interrupted { .. } => {}
+                AudioEvent::DsdUnsupported { generation } if generation == self.generation => {
+                    self.buffering = false;
+                    self.resume_at = Some(std::time::Duration::ZERO);
+                    self.audio.status.set_position(0);
+                    if let Some(track) = self.current().cloned() {
+                        self.rechord.dsd_unsupported_modal = Some(track);
+                    }
+                }
+                AudioEvent::DsdUnsupported { .. } => {}
                 AudioEvent::Error(e) => self.toast(e),
             }
         }

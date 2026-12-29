@@ -60,10 +60,10 @@ impl DsdRate {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum DsdPlaybackMode {
-    /// Native DoP v1.1 bit-exact framing over exclusive USB DACs (DSD64–DSD256 typical).
-    NativeDoP,
-    /// Multi-stage FIR low-pass decimation to 24-bit/32-bit PCM (works on all rates up to DSD1024).
+    /// Native DoP v1.1 / ASIO DSD bit-exact framing to external USB DACs & DAPs (default: DSD->DSD).
     #[default]
+    NativeDoP,
+    /// Multi-stage FIR low-pass decimation to 24-bit/32-bit PCM (explicit opt-in fallback).
     PcmFir,
 }
 

@@ -172,6 +172,17 @@ The loader names it: `apt-get download <the package that ships it>`,
 `dpkg-deb -x` it into `~/gtk-local`, re-run the `.so` loop (the bootstrap
 is idempotent — re-running the whole script also works).
 
+## Default DSD test file
+
+All sandboxes validating DSD support must use the canonical fixture indexed under `DSD`:
+
+- **File:** `2.Gone With The Wind Piano Arrange ver.dff`
+- **Path:** `tests/fixtures/dsd/2.Gone With The Wind Piano Arrange ver.dff` (override with `RECHORD_TEST_DSD`)
+- **Drive source:** https://drive.google.com/file/d/1I-T19WjjfafeaQzQGQpFFoLh9PvRYbwi/view?usp=drive_link
+- **Details & test snippet:** `tests/fixtures/dsd/README.md`
+
+---
+
 ## Learned-something rule
 
 Anything new about this sandbox (a missing package, a new workaround, a

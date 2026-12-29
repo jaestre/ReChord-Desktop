@@ -107,9 +107,13 @@ struct State {
     covers: PathBuf,
     /// O(1) track-ID -> format sticker index so row rendering never scans `index`.
     stickers: HashMap<String, crate::rechord_phase1::AudioFormatSticker>,
-    /// Runtime DSD->PCM filter cutoff & gain preferences.
+    dsd_mode: crate::rechord_phase3::DsdPlaybackMode,
     dsd_cutoff: crate::audio::dsd::DsdLowPassCutoff,
     dsd_gain: crate::audio::dsd::DsdGainDb,
+    preferred_pcm_hz: u32,
+    active_dac_key: String,
+    dsd_declined_by_dac: HashMap<String, HashSet<String>>,
+    dsd_pcm_approved_by_dac: HashMap<String, HashSet<String>>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -168,8 +172,13 @@ static STATE: LazyLock<RwLock<State>> = LazyLock::new(|| {
         playlists_file: PathBuf::new(),
         covers: PathBuf::new(),
         stickers: HashMap::new(),
+        dsd_mode: crate::rechord_phase3::DsdPlaybackMode::NativeDoP,
         dsd_cutoff: crate::audio::dsd::DsdLowPassCutoff::Hz30k,
         dsd_gain: crate::audio::dsd::DsdGainDb::Db6,
+        preferred_pcm_hz: 0,
+        active_dac_key: "default".to_owned(),
+        dsd_declined_by_dac: HashMap::new(),
+        dsd_pcm_approved_by_dac: HashMap::new(),
     })
 });
 
@@ -177,6 +186,86 @@ pub fn set_dsd_prefs(cutoff: crate::audio::dsd::DsdLowPassCutoff, gain: crate::a
     let mut st = STATE.write().unwrap();
     st.dsd_cutoff = cutoff;
     st.dsd_gain = gain;
+}
+
+pub fn set_dsd_mode_pref(mode: crate::rechord_phase3::DsdPlaybackMode, preferred_pcm_hz: u32) {
+    let mut st = STATE.write().unwrap();
+    st.dsd_mode = mode;
+    st.preferred_pcm_hz = preferred_pcm_hz;
+}
+
+pub fn set_active_dac_key(dac_key: &str) {
+    let fast_same = STATE.read().unwrap().active_dac_key == dac_key;
+    if fast_same {
+        return;
+    }
+    let mut st = STATE.write().unwrap();
+    if st.active_dac_key != dac_key {
+        st.active_dac_key = dac_key.to_owned();
+        REVISED.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+pub fn decline_dsd_for_dac(dac_key: &str, track_id: &str) {
+    let mut st = STATE.write().unwrap();
+    if let Some(approved) = st.dsd_pcm_approved_by_dac.get_mut(dac_key) {
+        approved.remove(track_id);
+    }
+    st.dsd_declined_by_dac
+        .entry(dac_key.to_owned())
+        .or_default()
+        .insert(track_id.to_owned());
+    REVISED.fetch_add(1, Ordering::Relaxed);
+}
+
+pub fn decline_dsd_for_active_device(track_id: &str) {
+    let key = STATE.read().unwrap().active_dac_key.clone();
+    decline_dsd_for_dac(&key, track_id);
+}
+
+pub fn approve_dsd_pcm_for_dac(dac_key: &str, track_id: &str) {
+    let mut st = STATE.write().unwrap();
+    if let Some(declined) = st.dsd_declined_by_dac.get_mut(dac_key) {
+        declined.remove(track_id);
+    }
+    st.dsd_pcm_approved_by_dac
+        .entry(dac_key.to_owned())
+        .or_default()
+        .insert(track_id.to_owned());
+    REVISED.fetch_add(1, Ordering::Relaxed);
+}
+
+pub fn approve_dsd_pcm_for_active_device(track_id: &str) {
+    let key = STATE.read().unwrap().active_dac_key.clone();
+    approve_dsd_pcm_for_dac(&key, track_id);
+}
+
+pub fn is_dsd_declined_for_dac(dac_key: &str, track_id: &str) -> bool {
+    if !is_local(track_id) {
+        return false;
+    }
+    let st = STATE.read().unwrap();
+    st.dsd_declined_by_dac.get(dac_key).is_some_and(|s| s.contains(track_id))
+}
+
+pub fn is_dsd_declined(track_id: &str) -> bool {
+    if !is_local(track_id) {
+        return false;
+    }
+    let st = STATE.read().unwrap();
+    st.dsd_declined_by_dac
+        .get(&st.active_dac_key)
+        .is_some_and(|s| s.contains(track_id))
+}
+
+pub fn is_dsd_pcm_approved(track_id: &str) -> bool {
+    if !is_local(track_id) {
+        return false;
+    }
+    let st = STATE.read().unwrap();
+    st.dsd_pcm_approved_by_dac
+        .get(&st.active_dac_key)
+        .is_some_and(|s| s.contains(track_id))
 }
 
 /// Recursively collects every supported audio file (including `.dsf`/`.dff` DSD files)
@@ -691,64 +780,51 @@ pub fn path(id: &str) -> Option<PathBuf> {
 /// A song's audio, as a complete stream buffer for playback. Nothing is transcoded:
 /// the bytes go in as they are on disk, and the decoder reads the format from them.
 pub fn open(id: &str) -> Option<Arc<Shared>> {
-    let (entry, dsd_cutoff, dsd_gain) = {
+    let (entry, dsd_mode, dsd_cutoff, dsd_gain, preferred_pcm_hz, pcm_approved) = {
         let st = STATE.read().unwrap();
         let entry = st.index.iter().find(|e| e.track.id == id).cloned()?;
-        (entry, st.dsd_cutoff, st.dsd_gain)
+        let approved = st
+            .dsd_pcm_approved_by_dac
+            .get(&st.active_dac_key)
+            .is_some_and(|s| s.contains(id));
+        (entry, st.dsd_mode, st.dsd_cutoff, st.dsd_gain, st.preferred_pcm_hz, approved)
     };
     let ext = entry.path.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase).unwrap_or_default();
     log::info!("local {}: playing {}", entry.track.title, entry.path.display());
-    // Native DSD64–DSD1024 (.dsf / .dff) decoding via ReChord's Gesemann polyphase FIR decimator!
     if matches!(ext.as_str(), "dsf" | "dff") {
-        match decode_dsd_file_to_pcm_f32(&entry.path, dsd_cutoff, dsd_gain) {
-            Ok((pcm_bytes, rate, channels, dur_ms)) => {
-                return Some(Shared::from_bytes_with_format(
-                    pcm_bytes,
-                    dur_ms,
-                    None,
-                    Format::PcmF32 { rate, channels },
-                    None,
-                ));
-            }
+        let info = match crate::audio::dsd::probe_dsd_file(&entry.path) {
+            Ok(i) => i,
             Err(e) => {
-                log::warn!("DSD decode failed for {}: {e}", entry.path.display());
+                log::warn!("DSD probe failed for {}: {e}", entry.path.display());
                 return None;
             }
-        }
+        };
+        let dur_ms = (info.duration_secs * 1000.0).round().max(0.0) as u64;
+        let channels = info.channels.max(1) as u16;
+        let use_pcm = pcm_approved || dsd_mode == crate::rechord_phase3::DsdPlaybackMode::PcmFir;
+        let fmt = if use_pcm {
+            Format::DsdPcm {
+                path: entry.path.clone(),
+                bit_rate_hz: info.bit_rate_hz,
+                preferred_pcm_hz,
+                channels,
+                container: info.container,
+                cutoff: dsd_cutoff,
+                gain: dsd_gain,
+            }
+        } else {
+            Format::DsdDirect {
+                path: entry.path.clone(),
+                bit_rate_hz: info.bit_rate_hz,
+                channels,
+                container: info.container,
+            }
+        };
+        return Some(Shared::from_bytes_with_format(Vec::new(), dur_ms, None, fmt, None));
     }
     let data = std::fs::read(&entry.path).ok()?;
     let duration_ms = entry.track.duration.map(|s| s as u64 * 1000).unwrap_or(0);
     Some(Shared::from_bytes_with_format(data, duration_ms, None, Format::File { hint: hint(&ext), mime: None }, None))
-}
-
-fn decode_dsd_file_to_pcm_f32(
-    path: &Path,
-    cutoff: crate::audio::dsd::DsdLowPassCutoff,
-    gain: crate::audio::dsd::DsdGainDb,
-) -> anyhow::Result<(Vec<u8>, u32, u16, u64)> {
-    use crate::audio::dsd::{DsdBlockReader, DsdDecimator};
-    let mut reader = DsdBlockReader::open(path).map_err(|e| anyhow::anyhow!("{e}"))?;
-    let info = reader.info.clone();
-    let channels = info.channels.max(1) as u16;
-    let out_rate = info.choose_pcm_target_hz(&[352_800, 176_400, 88_200, 384_000, 192_000, 96_000]);
-    let mut decimator = DsdDecimator::new(info.channels, info.bit_rate_hz, out_rate, cutoff, gain);
-    let step = decimator.step_bytes_per_out_frame();
-    let mut planar: Vec<Vec<u8>> = Vec::new();
-    let mut pcm_f64: Vec<f64> = Vec::new();
-    let mut bytes = Vec::with_capacity(4 * 1024 * 1024);
-    loop {
-        let got = reader.read_next_planar_msb(&mut planar, step).map_err(|e| anyhow::anyhow!("{e}"))?;
-        if got == 0 {
-            break;
-        }
-        decimator.decimate_planar_msb(&planar, got, &mut pcm_f64);
-        for &s in &pcm_f64 {
-            let f = (s as f32).clamp(-1.0, 1.0);
-            bytes.extend_from_slice(&f.to_le_bytes());
-        }
-    }
-    let dur_ms = (info.duration_secs * 1000.0).round().max(0.0) as u64;
-    Ok((bytes, out_rate, channels, dur_ms))
 }
 
 /// Take files in without holding `STATE.write()` during disk I/O (prevents UI freezes on
@@ -957,28 +1033,38 @@ fn read_tags(path: &Path, ext: &str) -> (Track, Option<u32>, Option<Picture>, Ex
     let mut extra = ExtraTags::default();
 
     if matches!(ext, "dsf" | "dff") {
-        if let Ok(info) = crate::audio::dsd::probe_dsd_file(path) {
-            duration = Some(info.duration_secs.round().max(0.0) as u32);
-            extra.sample_rate = info.bit_rate_hz;
-            extra.bit_depth = Some(1);
-            if let Some(t) = info.metadata.title {
-                track.title = t;
+        match crate::audio::dsd::probe_dsd_file(path) {
+            Ok(info) => {
+                duration = Some(info.duration_secs.round().max(0.0) as u32);
+                extra.sample_rate = info.bit_rate_hz;
+                extra.bit_depth = Some(1);
+                if let Some(t) = info.metadata.title {
+                    track.title = t;
+                }
+                if let Some(a) = info.metadata.artist {
+                    track.artists.push(crate::model::Link { id: None, name: a });
+                }
+                if let Some(aa) = info.metadata.album_artist {
+                    extra.album_artist = aa;
+                }
+                if let Some(al) = info.metadata.album {
+                    track.album = Some(crate::model::Link { id: None, name: al });
+                }
+                if let Some(tn) = info.metadata.track_number.and_then(|n| u16::try_from(n).ok()) {
+                    track.track_nr = Some(tn);
+                }
+                extra.disc_nr = info.metadata.disc_number;
+                if let Some(g) = info.metadata.genre {
+                    extra.genre = g;
+                }
+                if let Some(y) = info.metadata.year {
+                    extra.year = y.chars().take(4).collect();
+                }
+                if let Some(cb) = info.metadata.cover_bytes.as_deref() {
+                    embedded = picture(cb);
+                }
             }
-            if let Some(a) = info.metadata.artist {
-                track.artists.push(crate::model::Link { id: None, name: a });
-            }
-            if let Some(al) = info.metadata.album {
-                track.album = Some(crate::model::Link { id: None, name: al });
-            }
-            if let Some(g) = info.metadata.genre {
-                extra.genre = g;
-            }
-            if let Some(y) = info.metadata.year {
-                extra.year = y.chars().take(4).collect();
-            }
-            if let Some(cb) = info.metadata.cover_bytes.as_deref() {
-                embedded = picture(cb);
-            }
+            Err(e) => log::warn!("local {}: couldn't probe DSD header: {e}", path.display()),
         }
     } else {
         match std::fs::File::open(path) {
@@ -1245,5 +1331,16 @@ mod tests {
         let found = collect_audio_files_recursive(&dir);
         assert_eq!(found.len(), 3, "must find top-level + nested subfolder audio + dsf");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn declined_dsd_state_is_isolated_per_dac_and_ungreys_on_dac_switch() {
+        let track_id = "local:dsd_test_track";
+        decline_dsd_for_dac("exclusive:local:Realtek", track_id);
+        assert!(is_dsd_declined_for_dac("exclusive:local:Realtek", track_id));
+        assert!(!is_dsd_declined_for_dac("exclusive:local:iBasso_USB_DAC", track_id));
+
+        approve_dsd_pcm_for_dac("exclusive:local:Realtek", track_id);
+        assert!(!is_dsd_declined_for_dac("exclusive:local:Realtek", track_id));
     }
 }

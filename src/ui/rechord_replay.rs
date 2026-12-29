@@ -299,13 +299,17 @@ pub fn your_listening_experience_page(app: &mut App, ui: &mut Ui) {
         return;
     }
     for (idx, (id, title, artist, plays)) in data.top_tracks.iter().enumerate() {
+        let dsd_declined = crate::local::is_dsd_declined(id);
         let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 46.0), Sense::click());
-        ui.painter().rect_filled(r, CornerRadius::same(8), if resp.hovered() { theme::glass(0.10) } else { theme::glass(0.04) });
+        let resp = if dsd_declined { resp.on_hover_cursor(egui::CursorIcon::NotAllowed) } else { resp };
+        ui.painter().rect_filled(r, CornerRadius::same(8), if !dsd_declined && resp.hovered() { theme::glass(0.10) } else { theme::glass(0.04) });
         ui.painter().text(pos2(r.left() + 14.0, r.center().y), Align2::LEFT_CENTER, format!("#{}", idx + 1), theme::bold(14.0), accent);
         ui.painter().text(pos2(r.left() + 50.0, r.top() + 8.0), Align2::LEFT_TOP, title, theme::semibold(13.5), theme::text());
         ui.painter().text(pos2(r.left() + 50.0, r.top() + 26.0), Align2::LEFT_TOP, artist, theme::regular(11.5), theme::text_dim());
         ui.painter().text(pos2(r.right() - 14.0, r.center().y), Align2::RIGHT_CENTER, format!("{plays} plays"), theme::regular(12.0), theme::text_dim());
-        if resp.clicked() {
+        if dsd_declined {
+            ui.painter().rect_filled(r, CornerRadius::same(8), theme::shade(0.58));
+        } else if resp.clicked() {
             let tr = Track {
                 id: id.clone(),
                 title: title.clone(),
@@ -747,10 +751,13 @@ pub fn search_extra_body(app: &mut App, ui: &mut Ui, q: &str) {
                 widgets::text_at(ui, pos2(art.right() + 12.0, rect.top() + 29.0), &format!("{} · {}", meta.track.artist_line(), meta.format_ext), theme::regular(11.5), theme::text_dim(), text_max_w);
                 let stkr = classify_format_sticker(&meta.format_ext, meta.sample_rate, meta.bit_depth);
                 rechord_ui::paint_format_sticker(ui, Rect::from_center_size(pos2(rect.right() - 78.0, rect.center().y), vec2(32.0, 22.0)), stkr);
+                let dsd_declined = crate::local::is_dsd_declined(&meta.track.id);
                 super::glass::popup(widgets::right_click_menu(&resp).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside), |ui| {
                     widgets::song_menu(ui, &meta.track, None, meta.liked, None, None, &mut app.actions);
                 });
-                if resp.clicked() {
+                if dsd_declined {
+                    ui.painter().rect_filled(rect, CornerRadius::same(8), theme::shade(0.58));
+                } else if resp.clicked() {
                     app.actions.push(Action::Play(all_tracks.clone(), idx));
                 }
                 ui.add_space(3.0);

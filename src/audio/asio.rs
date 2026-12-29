@@ -343,6 +343,19 @@ const K_RESYNC_REQUEST: i32 = 5;
 const K_LATENCIES_CHANGED: i32 = 6;
 const K_SUPPORTS_TIME_INFO: i32 = 7;
 
+const K_ASIO_SET_IO_FORMAT: i32 = 0x2311_1961;
+const K_ASIO_PCM_FORMAT: i32 = 0;
+const K_ASIO_DSD_FORMAT: i32 = 1;
+const ASIOST_DSD_INT8_LSB1: i32 = 32;
+const ASIOST_DSD_INT8_MSB1: i32 = 33;
+const ASIOST_DSD_INT8_NER8: i32 = 40;
+
+#[repr(C, packed(4))]
+struct AsioIoFormat {
+    format_type: i32,
+    future: [u8; 508],
+}
+
 #[inline]
 fn is_asio_ok(err: i32) -> bool {
     err == ASE_OK || err == ASE_SUCCESS
@@ -556,6 +569,15 @@ impl AsioCom {
     fn control_panel(&self) -> i32 {
         unsafe { (self.vtbl().control_panel)(self.raw) }
     }
+
+    fn set_io_format(&self, format_type: i32) -> bool {
+        let mut iof = AsioIoFormat {
+            format_type,
+            future: [0u8; 508],
+        };
+        let err = unsafe { (self.vtbl().future)(self.raw, K_ASIO_SET_IO_FORMAT, (&mut iof as *mut AsioIoFormat).cast()) };
+        is_asio_ok(err)
+    }
 }
 
 impl Drop for AsioCom {
@@ -588,6 +610,24 @@ fn map_sample_type(ty: i32) -> Option<SampleFormat> {
 
 // ------------------------------------------------------------------ Real-time callback context
 
+enum AsioDsdBus {
+    Native { lsb_first: bool },
+    Dop24 { sample_format: SampleFormat },
+}
+
+enum AsioSourceMode {
+    Pcm {
+        consumer: pcm::RingConsumer,
+        scratch: Vec<f32>,
+    },
+    Dsd {
+        consumer: super::dsd::DopByteConsumer,
+        ctrl: Arc<super::dsd::DopSharedControl>,
+        bus: AsioDsdBus,
+        interleaved_scratch: Vec<u8>,
+    },
+}
+
 struct CallbackCtx {
     active: AtomicBool,
     in_switch: AtomicBool,
@@ -598,9 +638,7 @@ struct CallbackCtx {
     buffer_size: usize,
     formats: Vec<SampleFormat>,
     buffers: Vec<[*mut u8; 2]>,
-    // Accessed solely under `in_switch` compare_exchange or consumer ownership.
-    consumer: UnsafeCell<pcm::RingConsumer>,
-    scratch: UnsafeCell<Vec<f32>>,
+    source_mode: UnsafeCell<AsioSourceMode>,
     reset_sent: AtomicBool,
     on_lost: Arc<dyn Fn() + Send + Sync>,
 }
@@ -702,23 +740,68 @@ unsafe extern "C" fn cb_buffer_switch<const SLOT: usize>(double_buffer_index: i3
     if ctx.in_switch.compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed).is_err() {
         return;
     }
-    let scratch = unsafe { &mut *ctx.scratch.get() };
-    let consumer = unsafe { &mut *ctx.consumer.get() };
-    consumer.pop_or_zero(&mut scratch[..total]);
-    for ch in 0..ctx.channels {
-        let buf_ptr = ctx.buffers[ch][half];
-        if !buf_ptr.is_null() {
-            unsafe {
-                pcm::write_planar_channel(
-                    &scratch[..total],
-                    ch,
-                    ctx.channels,
-                    ctx.buffer_size,
-                    buf_ptr,
-                    ctx.formats[ch],
-                );
+    match unsafe { &mut *ctx.source_mode.get() } {
+        AsioSourceMode::Pcm { consumer, scratch } => {
+            consumer.pop_or_zero(&mut scratch[..total]);
+            for ch in 0..ctx.channels {
+                let buf_ptr = ctx.buffers[ch][half];
+                if !buf_ptr.is_null() {
+                    unsafe {
+                        pcm::write_planar_channel(
+                            &scratch[..total],
+                            ch,
+                            ctx.channels,
+                            ctx.buffer_size,
+                            buf_ptr,
+                            ctx.formats[ch],
+                        );
+                    }
+                }
             }
         }
+        AsioSourceMode::Dsd { consumer, ctrl, bus, interleaved_scratch } => match *bus {
+            AsioDsdBus::Native { lsb_first } => {
+                let mut ptrs = [ptr::null_mut::<u8>(); 8];
+                let ch_n = ctx.channels.min(8);
+                for (c, slot_p) in ptrs.iter_mut().enumerate().take(ch_n) {
+                    *slot_p = ctx.buffers[c][half];
+                }
+                let byte_frames = (ctx.buffer_size / 8).max(1);
+                consumer.pop_planar_native_dsd(&ptrs[..ch_n], byte_frames, lsb_first, ctrl);
+            }
+            AsioDsdBus::Dop24 { sample_format } => {
+                let packed24 = matches!(sample_format, SampleFormat::I24 | SampleFormat::I24Be);
+                let step = if packed24 { 3 } else { 4 };
+                let need = ctx.buffer_size * ctx.channels * step;
+                if interleaved_scratch.len() < need {
+                    interleaved_scratch.resize(need, 0);
+                }
+                consumer.pop_interleaved_dop(&mut interleaved_scratch[..need], ctx.buffer_size, ctx.channels, packed24, ctrl);
+                for ch in 0..ctx.channels {
+                    let buf_ptr = ctx.buffers[ch][half];
+                    if buf_ptr.is_null() {
+                        continue;
+                    }
+                    let dst_step = sample_format.bytes_per_sample();
+                    let dst = unsafe { std::slice::from_raw_parts_mut(buf_ptr, ctx.buffer_size * dst_step) };
+                    for f in 0..ctx.buffer_size {
+                        let src = &interleaved_scratch[(f * ctx.channels + ch) * step..(f * ctx.channels + ch + 1) * step];
+                        let out = &mut dst[f * dst_step..(f + 1) * dst_step];
+                        match sample_format {
+                            SampleFormat::I24 => out.copy_from_slice(&src[..3]),
+                            SampleFormat::I24Be => out.copy_from_slice(&[src[2], src[1], src[0]]),
+                            SampleFormat::I32 | SampleFormat::I24In32 => out.copy_from_slice(&src[..4]),
+                            SampleFormat::I32Be => out.copy_from_slice(&[src[3], src[2], src[1], src[0]]),
+                            SampleFormat::I32Lsb24 => {
+                                let sign = if (src[3] & 0x80) != 0 { 0xFF } else { 0x00 };
+                                out.copy_from_slice(&[src[1], src[2], src[3], sign]);
+                            }
+                            _ => out.fill(0),
+                        }
+                    }
+                }
+            }
+        },
     }
     ctx.in_switch.store(false, Ordering::Release);
 
@@ -872,8 +955,10 @@ pub fn prepare(
                 buffer_size,
                 formats,
                 buffers: buffer_ptrs,
-                consumer: UnsafeCell::new(consumer),
-                scratch: UnsafeCell::new(scratch_vec),
+                source_mode: UnsafeCell::new(AsioSourceMode::Pcm {
+                    consumer,
+                    scratch: scratch_vec,
+                }),
                 reset_sent: AtomicBool::new(false),
                 on_lost: on_lost.clone(),
             });
@@ -1023,6 +1108,8 @@ fn setup_driver(
         );
     }
 
+    let _ = asio.set_io_format(K_ASIO_PCM_FORMAT);
+
     let (_, out_channels) = asio
         .get_channels()
         .map_err(|e| anyhow::anyhow!("ASIO getChannels failed ({e})"))?;
@@ -1121,6 +1208,257 @@ fn setup_driver(
     };
 
     Ok((asio, infos, callbacks, negotiated, formats))
+}
+
+pub fn open_dsd_direct(
+    preferred: Option<&str>,
+    path: std::path::PathBuf,
+    start_at: std::time::Duration,
+    bit_rate_hz: u32,
+    channels: u16,
+    on_lost: impl Fn() + Send + Sync + 'static,
+) -> Result<(Stream, Arc<super::dsd::DopSharedControl>, bool), super::wasapi::DopOpenError> {
+    let driver = find_driver(preferred).map_err(|e| super::wasapi::DopOpenError::Fatal(e.to_string()))?;
+    let dop_carrier_hz = bit_rate_hz / 16;
+    let (ready_tx, ready_rx) = bounded::<Result<(Negotiated, usize, Arc<super::dsd::DopSharedControl>, bool), super::wasapi::DopOpenError>>(1);
+    let (ctrl_tx, ctrl_rx) = unbounded::<ControlMsg>();
+    let feeder_slot = Arc::new(Mutex::new(None));
+    let panel_state = Arc::new(AtomicU8::new(PANEL_IDLE));
+    let panel_w = panel_state.clone();
+    let stop_flag = Arc::new(AtomicBool::new(false));
+    let stop_w = stop_flag.clone();
+    let on_lost: Arc<dyn Fn() + Send + Sync> = Arc::new(on_lost);
+
+    let join = std::thread::Builder::new()
+        .name("asio-dsd".into())
+        .spawn(move || {
+            let _com = ComStaGuard::init();
+            let mut slot_guard = match acquire_slot() {
+                Ok(g) => g,
+                Err(e) => {
+                    let _ = ready_tx.send(Err(super::wasapi::DopOpenError::Fatal(e.to_string())));
+                    return;
+                }
+            };
+            let slot = slot_guard.index();
+            let asio = match AsioCom::create(&driver.clsid) {
+                Ok(a) => a,
+                Err(e) => {
+                    let _ = ready_tx.send(Err(super::wasapi::DopOpenError::Fatal(e.to_string())));
+                    return;
+                }
+            };
+            if !asio.init(owner_hwnd()) {
+                let _ = ready_tx.send(Err(super::wasapi::DopOpenError::Fatal(format!("couldn't initialize {}", driver.name))));
+                return;
+            }
+            let Ok((_, out_channels)) = asio.get_channels() else {
+                let _ = ready_tx.send(Err(super::wasapi::DopOpenError::Fatal("ASIO getChannels failed".into())));
+                return;
+            };
+            if out_channels < channels as i32 {
+                let _ = ready_tx.send(Err(super::wasapi::DopOpenError::UnsupportedByDac("ASIO channel count unsupported".into())));
+                return;
+            }
+
+            let mut chosen_bus: Option<(AsioDsdBus, u32, SampleFormat, bool)> = None;
+            if asio.set_io_format(K_ASIO_DSD_FORMAT)
+                && asio.can_sample_rate(bit_rate_hz as f64)
+                && is_asio_ok(asio.set_sample_rate(bit_rate_hz as f64))
+                && let Ok(ch0) = asio.get_channel_info(0, false)
+            {
+                match ch0.sample_type {
+                    ASIOST_DSD_INT8_LSB1 => {
+                        chosen_bus = Some((AsioDsdBus::Native { lsb_first: true }, bit_rate_hz, SampleFormat::I24, true));
+                    }
+                    ASIOST_DSD_INT8_MSB1 | ASIOST_DSD_INT8_NER8 => {
+                        chosen_bus = Some((AsioDsdBus::Native { lsb_first: false }, bit_rate_hz, SampleFormat::I24, true));
+                    }
+                    _ => {}
+                }
+            }
+
+            if chosen_bus.is_none() {
+                let _ = asio.set_io_format(K_ASIO_PCM_FORMAT);
+                if dop_carrier_hz >= 176_400
+                    && asio.can_sample_rate(dop_carrier_hz as f64)
+                    && is_asio_ok(asio.set_sample_rate(dop_carrier_hz as f64))
+                    && let Ok(ch0) = asio.get_channel_info(0, false)
+                    && let Some(sf) = map_sample_type(ch0.sample_type)
+                    && matches!(
+                        sf,
+                        SampleFormat::I24 | SampleFormat::I24In32 | SampleFormat::I32 | SampleFormat::I32Lsb24 | SampleFormat::I24Be | SampleFormat::I32Be
+                    )
+                {
+                    chosen_bus = Some((AsioDsdBus::Dop24 { sample_format: sf }, dop_carrier_hz, sf, false));
+                }
+            }
+
+            let Some((bus, active_rate, rep_fmt, is_native)) = chosen_bus else {
+                let _ = asio.set_io_format(K_ASIO_PCM_FORMAT);
+                let _ = ready_tx.send(Err(super::wasapi::DopOpenError::UnsupportedByDac(format!(
+                    "{} rejected Native DSD ({bit_rate_hz} Hz) and DoP ({dop_carrier_hz} Hz)",
+                    driver.name
+                ))));
+                return;
+            };
+
+            let Ok((min_sz, max_sz, pref_sz, gran)) = asio.get_buffer_size() else {
+                let _ = ready_tx.send(Err(super::wasapi::DopOpenError::Fatal("ASIO getBufferSize failed".into())));
+                return;
+            };
+            let primary_sz = pick_buffer_size(min_sz, max_sz, pref_sz, gran);
+            let mut infos: Vec<AsioBufferInfo> = (0..channels as i32)
+                .map(|ch| AsioBufferInfo { is_input: 0, channel_num: ch, buffers: [ptr::null_mut(); 2] })
+                .collect();
+            let mut callbacks = Box::new(make_callbacks(slot));
+            let mut buffer_size = primary_sz;
+            let mut created = false;
+            for sz in [primary_sz, pref_sz, min_sz, max_sz] {
+                if sz <= 0 || (is_native && sz % 8 != 0) {
+                    continue;
+                }
+                for i in &mut infos {
+                    i.buffers = [ptr::null_mut(); 2];
+                }
+                if is_asio_ok(asio.create_buffers(&mut infos, sz, &mut callbacks)) {
+                    buffer_size = sz;
+                    created = true;
+                    break;
+                }
+            }
+            if !created {
+                let _ = ready_tx.send(Err(super::wasapi::DopOpenError::Fatal("ASIO createBuffers failed for DSD".into())));
+                return;
+            }
+
+            let transport_fps = if is_native { bit_rate_hz / 8 } else { dop_carrier_hz };
+            let ctrl = super::dsd::DopSharedControl::new(transport_fps, channels, start_at.as_millis() as u64);
+            let packed24 = matches!(rep_fmt, SampleFormat::I24 | SampleFormat::I24Be);
+            let (consumer, feeder_join) = match super::dsd::spawn_direct_dsd_feeder(
+                path,
+                start_at,
+                is_native,
+                packed24,
+                ctrl.clone(),
+            ) {
+                Ok(p) => p,
+                Err(e) => {
+                    let _ = asio.dispose_buffers();
+                    let _ = ready_tx.send(Err(super::wasapi::DopOpenError::Fatal(e)));
+                    return;
+                }
+            };
+
+            let buffer_ptrs: Vec<[*mut u8; 2]> = infos
+                .iter()
+                .map(|i| [i.buffers[0].cast::<u8>(), i.buffers[1].cast::<u8>()])
+                .collect();
+            let ctx = Box::new(CallbackCtx {
+                active: AtomicBool::new(true),
+                in_switch: AtomicBool::new(false),
+                iasio_raw: AtomicUsize::new(asio.raw as usize),
+                use_output_ready: AtomicBool::new(true),
+                active_rate,
+                channels: channels as usize,
+                buffer_size: buffer_size as usize,
+                formats: vec![rep_fmt; channels as usize],
+                buffers: buffer_ptrs,
+                source_mode: UnsafeCell::new(AsioSourceMode::Dsd {
+                    consumer,
+                    ctrl: ctrl.clone(),
+                    bus,
+                    interleaved_scratch: Vec::with_capacity(buffer_size as usize * channels as usize * 4),
+                }),
+                reset_sent: AtomicBool::new(false),
+                on_lost: on_lost.clone(),
+            });
+            let ctx_ptr = Box::into_raw(ctx);
+            SLOT_CTXS[slot].store(ctx_ptr, Ordering::SeqCst);
+
+            if !is_asio_ok(asio.start()) {
+                let owned_slot = slot_guard.disarm();
+                unsafe { teardown_asio(owned_slot, asio, ctx_ptr, infos, callbacks); }
+                ctrl.signal_stop();
+                let _ = feeder_join.join();
+                let _ = ready_tx.send(Err(super::wasapi::DopOpenError::Fatal("ASIO DSD Start() failed".into())));
+                return;
+            }
+
+            let buffer_ms = ((buffer_size as u64) * 1000 / active_rate.max(1) as u64) as u32;
+            let negotiated = Negotiated {
+                device_id: driver.id.clone(),
+                device_name: driver.name.clone(),
+                rate: active_rate,
+                channels,
+                format: rep_fmt,
+                min_precision_bits: 24,
+                buffer_frames: buffer_size as usize,
+                latency_ms: buffer_ms,
+                ring_ms: 200,
+            };
+            if ready_tx.send(Ok((negotiated, slot, ctrl.clone(), is_native))).is_err() {
+                let owned_slot = slot_guard.disarm();
+                unsafe { teardown_asio(owned_slot, asio, ctx_ptr, infos, callbacks); }
+                ctrl.signal_stop();
+                let _ = feeder_join.join();
+                return;
+            }
+
+            let mut msg = MSG::default();
+            'wait: loop {
+                while unsafe { PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE) }.as_bool() {
+                    unsafe {
+                        let _ = TranslateMessage(&msg);
+                        DispatchMessageW(&msg);
+                    }
+                }
+                if stop_w.load(Ordering::Acquire) {
+                    break 'wait;
+                }
+                match ctrl_rx.recv_timeout(Duration::from_millis(25)) {
+                    Ok(ControlMsg::OpenPanel) => {
+                        if panel_w.compare_exchange(PANEL_IDLE, PANEL_OPEN, Ordering::AcqRel, Ordering::Acquire).is_ok() {
+                            let _ = asio.control_panel();
+                            let _ = panel_w.compare_exchange(PANEL_OPEN, PANEL_IDLE, Ordering::AcqRel, Ordering::Acquire);
+                        }
+                    }
+                    Ok(ControlMsg::Stop) | Err(crossbeam_channel::RecvTimeoutError::Disconnected) => break 'wait,
+                    Err(crossbeam_channel::RecvTimeoutError::Timeout) => {}
+                }
+            }
+
+            ctrl.signal_stop();
+            let _ = feeder_join.join();
+            let owned_slot = slot_guard.disarm();
+            unsafe { teardown_asio(owned_slot, asio, ctx_ptr, infos, callbacks); }
+        })
+        .map_err(|e| super::wasapi::DopOpenError::Fatal(format!("ASIO DSD thread spawn failed: {e}")))?;
+
+    match ready_rx.recv() {
+        Ok(Ok((info, slot, ctrl, is_native))) => Ok((
+            Stream {
+                info,
+                slot,
+                ctrl_tx,
+                flusher: None,
+                feeder_slot,
+                panel_state,
+                stop_flag,
+                join: Some(join),
+            },
+            ctrl,
+            is_native,
+        )),
+        Ok(Err(e)) => {
+            let _ = join.join();
+            Err(e)
+        }
+        Err(_) => {
+            let _ = join.join();
+            Err(super::wasapi::DopOpenError::Fatal("ASIO DSD initialization terminated unexpectedly".into()))
+        }
+    }
 }
 
 /// Opens the driver's native ASIO Control Panel when no ASIO stream is currently open.
